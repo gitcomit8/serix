@@ -38,13 +38,24 @@ impl FsDriver for Ext2Driver {
 	 *
 	 * Superblock spans sectors 2-3. The magic field is at byte offset 56
 	 * from the start of the superblock (i.e. byte 56 within sector 2).
+	 *
+	 * Volumes carrying the EXTENTS incompatible feature are ext4, not ext2:
+	 * the ext2 driver has no extent support, so claiming them would hand
+	 * back a root that misparses every directory. The ext4 driver (which
+	 * requires extents) gets its chance instead.
 	 */
 	fn probe(&self, dev: &dyn BlockDev) -> bool {
 		let mut buf = [0u8; 512];
 		if !dev.read_block(2, &mut buf) {
 			return false;
 		}
-		u16::from_le_bytes([buf[56], buf[57]]) == superblock::EXT2_MAGIC
+		if u16::from_le_bytes([buf[56], buf[57]]) != superblock::EXT2_MAGIC {
+			return false;
+		}
+		/* feature_incompat lives at superblock offset 0x60 (byte 96), which
+		 * is still inside sector 2 (the superblock starts at byte 1024). */
+		let feature_incompat = u32::from_le_bytes(buf[96..100].try_into().unwrap());
+		feature_incompat & superblock::INCOMPAT_EXTENTS == 0
 	}
 
 	/*

@@ -29,6 +29,15 @@ pub struct Superblock {
 	pub first_ino: u32,
 	pub feature_incompat: u32,
 	pub feature_compat: u32,
+	/*
+	 * s_journal_inum (superblock offset 0xE0): inode number of the journal
+	 * inode, or 0 on a journal-less filesystem. This is the authoritative
+	 * "has journal" signal — mke2fs only sets it when -O has_journal is in
+	 * effect. Callers must not assume a journal exists from geometry alone:
+	 * the block right after the inode table is ordinary data on a
+	 * journal-less volume, and writing a journal there corrupts it.
+	 */
+	pub journal_inum: u32,
 	pub desc_size: u16, /* size of each BGDT entry (32 or 64 bytes) */
 }
 
@@ -74,6 +83,7 @@ impl Superblock {
 			first_ino: u32::from_le_bytes(raw[84..88].try_into().ok()?),
 			feature_incompat,
 			feature_compat: u32::from_le_bytes(raw[92..96].try_into().ok()?),
+			journal_inum: u32::from_le_bytes(raw[224..228].try_into().ok()?),
 			desc_size,
 		})
 	}
@@ -100,7 +110,25 @@ impl Superblock {
 
 	/* Calculate the journal block position (after inode table) */
 	pub fn journal_block(&self) -> Option<u32> {
-		/* Inode table blocks = inode_count * inode_size / block_size */
+		/*
+		 * A journal only exists when the superblock names a journal inode
+		 * (s_journal_inum != 0, offset 0xE0). On a journal-less volume the
+		 * block right after the inode table holds ordinary file data — the
+		 * historical "compute a journal position" heuristic below would
+		 * hand that data block back as a journal, and any transaction
+		 * write would silently corrupt it. Return None instead so callers
+		 * skip journaling entirely.
+		 */
+		if self.journal_inum == 0 {
+			return None;
+		}
+		/*
+		 * Heuristic journal position (ext4 reserves the block after the
+		 * inode table when it creates an inline journal, and mke2fs places
+		 * an external journal inode's data there by convention). Used only
+		 * when a journal inode exists; the authoritative location would be
+		 * the journal inode's extent tree.
+		 */
 		let inode_size = 256u32;
 		let inode_table_blocks = ((self.inodes_count as u32) * inode_size / self.block_size() as u32)
 			.max(1);

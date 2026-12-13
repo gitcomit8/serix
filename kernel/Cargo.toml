@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 limine = "0.5.0"
 acpi = { path = "../acpi" }
-x86_64 = "0.15.2"
+x86_64 = "0.15.5"
 apic = { path = "../apic" }
 graphics = { path = "../graphics" }
 hal = { path = "../hal" }
