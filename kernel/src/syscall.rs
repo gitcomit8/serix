@@ -289,7 +289,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 		SYS_MMAP => SyscallAuthorization::Capability { rights: Rights::MMAP },
 		SYS_MUNMAP => SyscallAuthorization::Capability { rights: Rights::MUNMAP },
 		SYS_FILE_READ => SyscallAuthorization::Capability { rights: Rights::READ },
-		SYS_POLICY_RELOAD => SyscallAuthorization::Unprotected,
+		SYS_POLICY_RELOAD => SyscallAuthorization::Capability { rights: Rights::PLATFORM_ADMIN },
 		SYS_SEND => SyscallAuthorization::Capability { rights: Rights::SEND },
 		SYS_RECV | SYS_RECV_BLOCK => SyscallAuthorization::Capability { rights: Rights::RECV },
 		SYS_CREATE_PORT | SYS_CREATE_NOTIFICATION_PORT => SyscallAuthorization::Capability { rights: Rights::CONTROL },
@@ -434,6 +434,10 @@ fn resolve_path_capability(
  * - Sets SFMASK to mask interrupts during syscall entry
  */
 pub fn init_syscalls() {
+	task::USER_FAULT_HOOK.call_once(|| |code| {
+		syscall_dispatcher(SYS_EXIT, code as u64, 0, 0, 0, 0);
+		unreachable!()
+	});
 	/* Enable System Call Extensions (SCE) in EFER */
 	unsafe {
 		let mut efer = Efer::read();
@@ -883,6 +887,14 @@ extern "C" fn syscall_dispatcher(
 			let envp: alloc::vec::Vec<&str> = envs.iter().map(|e| e.as_str()).collect();
 
 			let parent_id = task::scheduler::current_task_id();
+			if !task::scheduler::current_task_arc().is_some_and(|t| t.lock().name == "init") {
+				let Some(name) = path.strip_prefix("/bin/").or_else(|| path.strip_prefix("/usr/bin/")) else {
+					return ERRNO_EPERM;
+				};
+				if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+					return ERRNO_EPERM;
+				}
+			}
 			match crate::process::spawn_user_process_args(&path, parent_id, &argv, &envp) {
 				Ok(child_id) => child_id,
 				Err(msg) => {
@@ -1819,6 +1831,10 @@ extern "C" fn syscall_dispatcher(
 		}
 
 		SYS_POLICY_RELOAD => {
+			if let Err(errno) = authorize_current_inode(arg1 as usize, arg2 as u32,
+				capability::Rights::PLATFORM_ADMIN) {
+				return errno;
+			}
 			/*
 			 * Reload policy from config file.
 			 * arg1: parent_cap_slot, arg2: parent_cap_gen

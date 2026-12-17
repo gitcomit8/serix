@@ -54,6 +54,7 @@ pub const MAX_CPUS: usize = 16;
  */
 pub static CURRENT_TASKS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
+pub static USER_FAULT_HOOK: Once<fn(i32) -> !> = Once::new();
 pub static SWITCH_HOOK: Once<fn(VirtAddr)> = Once::new();
 
 /* register_switch_hook - Set callback invoked before every context switch
