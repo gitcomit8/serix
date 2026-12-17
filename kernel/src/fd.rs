@@ -1,8 +1,8 @@
 /*
  * fd.rs - Global File Descriptor Table
  *
- * Maps (task_id, fd) pairs to open file state. FDs 0-2 are reserved
- * (stdin, stdout, stderr); user files start at fd 3.
+ * Maps task IDs and C-space slots to open file state. IPC grants share
+ * the slot namespace. Dynamic handles include the generation in bits 32..62.
  */
 
 extern crate alloc;
@@ -162,8 +162,6 @@ pub fn cleanup(task_id: u64) {
 pub fn init_stdio(task_id: u64, cspace: &Arc<spin::Mutex<capability::cspace::CapabilitySpace>>) {
 	use crate::stdio::{StderrINode, StdinINode, StdoutINode};
 
-	let mut table = FD_TABLE.lock();
-
 	// Stdin — READ only
 	let stdin_arc: Arc<dyn INode> = Arc::new(StdinINode);
 	let stdin_cap = mint_stdio_cap(cspace, Arc::clone(&stdin_arc), capability::Rights::READ);
@@ -176,6 +174,7 @@ pub fn init_stdio(task_id: u64, cspace: &Arc<spin::Mutex<capability::cspace::Cap
 	let stderr_arc: Arc<dyn INode> = Arc::new(StderrINode);
 	let stderr_cap = mint_stdio_cap(cspace, Arc::clone(&stderr_arc), capability::Rights::WRITE);
 
+	let mut table = FD_TABLE.lock();
 	table.insert(
 		(task_id, 0),
 		Arc::new(OpenFile {
@@ -249,13 +248,22 @@ pub fn grant_inode(
 		.lock()
 		.insert_with_generation(record.id, false, 1)
 		.ok_or("bootstrap: full capability space")?;
+	bind_grant(task.id.0, slot, inode, record.id);
+	Ok(())
+}
+
+pub fn bind_grant(
+	pid: u64,
+	slot: usize,
+	inode: Arc<dyn INode>,
+	id: capability::types::CapabilityId,
+) {
 	FD_TABLE.lock().insert(
-		(task.id.0, slot as u64),
+		(pid, slot as u64),
 		Arc::new(OpenFile {
 			inode,
 			offset: Mutex::new(0),
-			cap_id: Some(record.id),
+			cap_id: Some(id),
 		}),
 	);
-	Ok(())
 }

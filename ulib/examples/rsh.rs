@@ -2,7 +2,7 @@
 #![no_main]
 
 extern crate alloc;
-use alloc::{format, vec::Vec};
+use alloc::vec::Vec;
 use ulib::*;
 
 #[global_allocator]
@@ -47,11 +47,10 @@ extern "C" fn main(_: usize) -> ! {
 /* run - Resolve a single program name and decode its wait status. */
 fn run(command: &str, args: Vec<&str>) -> i32 {
 	if !command.is_empty() && !command.contains('/') && args.len() < 16 {
-		for dir in ["/bin", "/usr/bin"] {
-			let path = format!("{}/{}", dir, command);
-			let mut argv = alloc::vec![path.as_str()];
+		for dir in SEARCH_DIRS {
+			let mut argv = alloc::vec![command];
 			argv.extend(args.iter().copied());
-			let pid = serix_spawn_args(&path, &argv);
+			let pid = spawn_at(dir, command, &argv, &[]);
 			if pid > 0 {
 				let (_, status) = serix_wait(pid);
 				return status >> 8;

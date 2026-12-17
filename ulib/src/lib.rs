@@ -27,6 +27,9 @@ const SYS_SEEK: usize = 14;
 const SYS_DUP: usize = 15;
 const SYS_DUP2: usize = 16;
 const SYS_PIPE: usize = 17;
+const SYS_OPENDIR: usize = 19;
+const SYS_READDIR: usize = 24;
+const SYS_GRANT: usize = 36;
 const SYS_GETDENTS: usize = 18;
 
 const SYS_MKDIR: usize = 20;
@@ -177,9 +180,9 @@ unsafe fn syscall6(nr: usize, arg1: usize, arg2: usize, arg3: usize, arg4: usize
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapabilityRef { pub slot: usize, pub generation: u32 }
 
-/// Root directory capability granted to all user processes at spawn time.
+/// Root lookup for init, shell and ordinary programs.
 /// Used to open files relative to / (e.g., /hello.txt).
-/// Slot 3 for non-ext4d; slot 5 for ext4d (after IPC caps at 3, 4).
+/// Daemons instead receive IPC and specific device/configuration grants.
 pub const ROOT_CAP: CapabilityRef = CapabilityRef { slot: 3, generation: 1 };
 
 pub const EXT4_REQUEST_CAP: CapabilityRef = CapabilityRef { slot: 3, generation: 1 };
@@ -459,6 +462,9 @@ pub fn serix_yield() {
  * Return: Bytes read on success, -1 on error (errno encoded)
  */
 pub fn file_read(parent_cap: CapabilityRef, path: &str, buf: &mut [u8]) -> isize {
+	if buf.len() < 4096 {
+		return -22;
+	}
 	let ret = unsafe {
 		syscall6(SYS_FILE_READ, parent_cap.slot, parent_cap.generation as usize,
 			path.as_ptr() as usize, path.len(),
@@ -484,7 +490,7 @@ pub fn serix_getppid() -> u64 {
  * Return: child pid (> 0) on success, negative errno on failure
  */
 pub fn serix_spawn(path: &str) -> i64 {
-	unsafe { syscall4(SYS_SPAWN, path.as_ptr() as usize, path.len(), 0, 0) as i64 }
+	serix_spawn_args(path, &[path])
 }
 
 /* Mount flags accepted by serix_mount() */
@@ -603,31 +609,61 @@ pub fn arg(index: usize) -> Option<&'static [u8]> {
  * Return: child pid on success, negative errno on failure
  */
 pub fn serix_spawn_args(path: &str, argv: &[&str]) -> i64 {
-	#[repr(C)]
-	#[derive(Clone, Copy)]
-	struct Arg {
-		ptr: u64,
-		len: u64,
-	}
+	spawn_at(ROOT_CAP, path, argv, &[])
+}
 
-	let mut array = [Arg { ptr: 0, len: 0 }; 16];
-	let count = if argv.len() > 16 { 16 } else { argv.len() };
-	for i in 0..count {
-		array[i] = Arg {
-			ptr: argv[i].as_ptr() as u64,
-			len: argv[i].len() as u64,
-		};
-	}
-
+pub const SEARCH_DIRS: [CapabilityRef; 2] = [
+	CapabilityRef {
+		slot: 4,
+		generation: 1,
+	},
+	CapabilityRef {
+		slot: 5,
+		generation: 1,
+	},
+];
+pub const EXEC_RIGHTS: u32 = (1 << 6) | (1 << 13);
+pub fn grant(dir: DirHandle, pid: i64, rights: u32) -> i64 {
+	let cap = dir.0.cap();
 	unsafe {
-		syscall6(
+		syscall4(
+			SYS_GRANT,
+			cap.slot,
+			cap.generation as usize,
+			pid as usize,
+			rights as usize,
+		) as i64
+	}
+}
+
+pub fn spawn_at(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str]) -> i64 {
+	if argv.len() > 16 || envp.len() > 16 {
+		return -22;
+	}
+	fn descriptors(strings: &[&str]) -> [[usize; 2]; 16] {
+		let mut out = [[0; 2]; 16];
+		for (entry, s) in out.iter_mut().zip(strings) {
+			*entry = [s.as_ptr() as usize, s.len()];
+		}
+		out
+	}
+	let args = descriptors(argv);
+	let env = descriptors(envp);
+	let req = [
+		path.as_ptr() as usize,
+		path.len(),
+		args.as_ptr() as usize,
+		argv.len(),
+		env.as_ptr() as usize,
+		envp.len(),
+	];
+	unsafe {
+		syscall4(
 			SYS_SPAWN,
-			path.as_ptr() as usize,
-			path.len(),
-			array.as_ptr() as usize,
-			count,
-			0,
-			0,
+			dir.slot,
+			dir.generation as usize,
+			req.as_ptr() as usize,
+			core::mem::size_of_val(&req),
 		) as i64
 	}
 }
@@ -641,11 +677,10 @@ pub fn serix_spawn_args(path: &str, argv: &[&str]) -> i64 {
 pub fn serix_wait(pid: i64) -> (i64, i32) {
 	let mut status: i32 = 0;
 	let ret = unsafe {
-		syscall4(
-			SYS_WAIT,
+		syscall5(
+			SYS_WAIT, ROOT_CAP.slot, ROOT_CAP.generation as usize,
 			pid as usize,
 			&mut status as *mut i32 as usize,
-			0,
 			0,
 		) as i64
 	};
@@ -707,7 +742,14 @@ pub fn serix_pipe(
  * Return: Port ID on success, negative errno on error
  */
 pub fn serix_create_port(cap_handle: &mut [u64; 2]) -> i64 {
-	unsafe { syscall1(SYS_CREATE_PORT, cap_handle.as_mut_ptr() as usize) as i64 }
+	unsafe {
+		syscall3(
+			SYS_CREATE_PORT,
+			ROOT_CAP.slot,
+			ROOT_CAP.generation as usize,
+			cap_handle.as_mut_ptr() as usize,
+		) as i64
+	}
 }
 
 /*
@@ -720,7 +762,15 @@ pub fn serix_create_port(cap_handle: &mut [u64; 2]) -> i64 {
  * Return: Port ID on success, negative errno on error
  */
 pub fn serix_create_notification_port(cap_handle: &mut [u64; 2], bitmask: u64) -> i64 {
-	unsafe { syscall2(SYS_CREATE_NOTIFICATION_PORT, cap_handle.as_mut_ptr() as usize, bitmask as usize) as i64 }
+	unsafe {
+		syscall4(
+			SYS_CREATE_NOTIFICATION_PORT,
+			ROOT_CAP.slot,
+			ROOT_CAP.generation as usize,
+			cap_handle.as_mut_ptr() as usize,
+			bitmask as usize,
+		) as i64
+	}
 }
 
 /*
@@ -747,7 +797,14 @@ pub fn serix_notify(cap: CapabilityRef, event_mask: u64) -> i64 {
  */
 pub fn serix_format(admin_cap: CapabilityRef, dev_path: &str) -> i64 {
 	unsafe {
-		syscall2(SYS_FORMAT, admin_cap.slot, admin_cap.generation as usize) as i64
+		syscall5(
+			SYS_FORMAT,
+			admin_cap.slot,
+			admin_cap.generation as usize,
+			dev_path.as_ptr() as usize,
+			dev_path.len(),
+			4096,
+		) as i64
 	}
 }
 
@@ -775,29 +832,86 @@ pub fn try_recv(cap: CapabilityRef, data: &mut [u8; IPC_MAX_DATA]) -> i64 {
 
 /* Dynamic handles are opaque outside ulib. */
 #[repr(transparent)]
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Handle(u64);
 pub type Errno = isize;
 impl Handle {
-	pub fn result(value:isize)->Result<Self,Errno>{
-		if value<0 {Err(value)} else {Ok(Self(value as u64))}
+	pub fn result(value: isize) -> Result<Self, Errno> {
+		if value < 0 {
+			Err(value)
+		} else {
+			Ok(Self(value as u64))
+		}
 	}
-	pub fn cap(self)->CapabilityRef{
-		CapabilityRef{slot:self.0 as u32 as usize,generation:(self.0>>32) as u32}
+	pub fn cap(self) -> CapabilityRef {
+		CapabilityRef {
+			slot: self.0 as u32 as usize,
+			generation: (self.0 >> 32) as u32,
+		}
 	}
-	pub fn close(self)->isize{serix_close(self.cap())}
-	pub fn dup(self)->Result<Self,Errno>{Self::result(serix_dup(self.cap()))}
-	pub fn dup_to(self,target:Self)->Result<Self,Errno>{Self::result(serix_dup2(self.cap(),target.0 as usize))}
+	pub fn close(self) -> isize {
+		serix_close(self.cap())
+	}
+	pub fn dup(self) -> Result<Self, Errno> {
+		Self::result(serix_dup(self.cap()))
+	}
+	pub fn dup_to(self, target: Self) -> Result<Self, Errno> {
+		Self::result(serix_dup2(self.cap(), target.0 as usize))
+	}
 }
-#[derive(Clone,Copy,Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct DirHandle(pub Handle);
-pub fn opendir(parent:CapabilityRef,path:&str)->Result<DirHandle,Errno>{
-	Handle::result(unsafe{syscall4(19,parent.slot,parent.generation as usize,path.as_ptr() as usize,path.len()) as isize}).map(DirHandle)
+pub fn opendir(parent: CapabilityRef, path: &str) -> Result<DirHandle, Errno> {
+	Handle::result(unsafe {
+		syscall4(
+			SYS_OPENDIR,
+			parent.slot,
+			parent.generation as usize,
+			path.as_ptr() as usize,
+			path.len(),
+		) as isize
+	})
+	.map(DirHandle)
 }
-pub fn open_at(parent:DirHandle,name:&str)->Result<Handle,Errno>{
-	Handle::result(serix_open(parent.0.cap(),name))
+pub fn open_at(parent: DirHandle, name: &str) -> Result<Handle, Errno> {
+	if name.len() > 112 || matches!(name, "" | "." | "..") || name.contains(['/', '\0']) {
+		return Err(-22);
+	}
+	Handle::result(serix_open(parent.0.cap(), name))
 }
-pub fn readdir(dir:DirHandle,buf:&mut[u8])->isize{
-	let cap=dir.0.cap();
-	unsafe{syscall4(24,cap.slot,cap.generation as usize,buf.as_mut_ptr() as usize,buf.len()) as isize}
+pub fn readdir(dir: DirHandle, buf: &mut [u8]) -> isize {
+	let cap = dir.0.cap();
+	unsafe {
+		syscall4(
+			SYS_READDIR,
+			cap.slot,
+			cap.generation as usize,
+			buf.as_mut_ptr() as usize,
+			buf.len(),
+		) as isize
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	#[test]
+	fn handles_preserve_generation_and_errno() {
+		let cap = Handle::result((42 << 32) | 6).unwrap().cap();
+		assert_eq!(
+			cap,
+			CapabilityRef {
+				slot: 6,
+				generation: 42
+			}
+		);
+		assert_eq!(Handle::result(-9), Err(-9));
+	}
+	#[test]
+	fn relative_open_rejects_invalid_components() {
+		let dir = DirHandle(Handle(0));
+		for name in ["", ".", "..", "../a", "a/b", "a\0b", "/root"] {
+			assert_eq!(open_at(dir, name), Err(-22));
+		}
+	}
 }
