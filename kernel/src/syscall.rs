@@ -229,6 +229,8 @@ pub struct MountRequest {
 	pub flags: u64,
 }
 
+pub const SYS_OPENDIR:u64=19;
+pub const SYS_READDIR:u64=24;
 pub const SYS_SEND: u64 = 30;
 pub const SYS_RECV: u64 = 31;
 pub const SYS_RECV_BLOCK: u64 = 32;
@@ -276,9 +278,9 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 		SYS_EXIT | SYS_YIELD | SYS_GETPID | SYS_GETPPID => SyscallAuthorization::Unprotected,
 		SYS_SPAWN => SyscallAuthorization::Capability { rights: Rights::SPAWN },
 		SYS_WAIT => SyscallAuthorization::Capability { rights: Rights::WAIT },
-		SYS_OPEN => SyscallAuthorization::Capability { rights: Rights::LOOKUP },
-		SYS_CLOSE => SyscallAuthorization::Capability { rights: Rights::WRITE },
-		SYS_READ | SYS_GETDENTS => SyscallAuthorization::Capability { rights: Rights::READ },
+		SYS_OPEN | SYS_OPENDIR => SyscallAuthorization::Capability { rights: Rights::LOOKUP },
+		SYS_CLOSE => SyscallAuthorization::Capability { rights: Rights(0) },
+		SYS_READ | SYS_GETDENTS | SYS_READDIR => SyscallAuthorization::Capability { rights: Rights::READ },
 		SYS_WRITE => SyscallAuthorization::Capability { rights: Rights::WRITE },
 		SYS_SEEK => SyscallAuthorization::Capability { rights: Rights::SEEK },
 		SYS_DUP | SYS_DUP2 => SyscallAuthorization::Capability { rights: Rights::DUP },
@@ -313,7 +315,7 @@ fn authorize_current_ipc(slot: u64, generation: u64, rights: capability::Rights)
 	let store = capability::global_cap_store().lock();
 
 	/* Resolve slot → CapabilityId (rejects stale generations) */
-	let id = cspace.resolve(reference).map_err(capability::syscall::capability_error_to_errno)?;
+	let id = cspace.resolve(reference).map_err(|_|ERRNO_EBADF)?;
 	let record = store.lookup(id).ok_or(ERRNO_ENOENT)?;
 
 	/* Extract port_id from capability type */
@@ -352,7 +354,7 @@ fn authorize_current_inode(slot: usize, generation: u32, rights: capability::Rig
 	let store = capability::global_cap_store().lock();
 
 	/* Resolve slot → CapabilityId (rejects stale generations) */
-	let id = cspace.resolve(reference).map_err(capability::syscall::capability_error_to_errno)?;
+	let id = cspace.resolve(reference).map_err(|_|ERRNO_EBADF)?;
 
 	/* Look up record in store */
 	let record = store.lookup(id).ok_or(ERRNO_ENOENT)?;
@@ -906,7 +908,7 @@ extern "C" fn syscall_dispatcher(
 			}
 		}
 
-		SYS_OPEN => {
+		SYS_OPEN | SYS_OPENDIR => {
 			/*
 			 * Open system call: parent_cap_slot, parent_cap_gen, path_ptr, path_len
 			 * Returns: fd on success, ENOENT if path not found
@@ -930,22 +932,32 @@ extern "C" fn syscall_dispatcher(
 				Ok(path) => path,
 				Err(errno) => return errno,
 			};
-			let node = if path.starts_with('/') {
-				if !vfs::lookup_path("/").is_some_and(|root| Arc::ptr_eq(&parent, &root)) {
-					return ERRNO_EPERM;
+			if parent.metadata()!=vfs::FileType::Directory {return ERRNO_ENOTDIR;}
+			if path.is_empty(){return ERRNO_EINVAL;}
+			let root=vfs::lookup_path("/").is_some_and(|r| Arc::ptr_eq(&parent,&r));
+			if path.starts_with('/') && !root {return ERRNO_EPERM;}
+			let mut parts=alloc::vec::Vec::new();
+			for part in path.split('/') {
+				match part {
+					""|"."=>(),
+					".." => if parts.pop().is_none(){return ERRNO_EPERM;},
+					name if name.len()<=112 => parts.push(name),
+					_=>return ERRNO_EINVAL,
 				}
-				vfs::lookup_path(&path)
-			} else if !path.contains('/') {
-				parent.lookup(&path)
-			} else {
-				return ERRNO_EINVAL;
-			};
-			let Some(child) = node else { return ERRNO_ENOENT };
-			/* Raw devices are delegated explicitly at service launch. */
-			if child.metadata() == vfs::FileType::Device {
-				return ERRNO_EPERM;
 			}
-			let rights = capability::Rights::READ | capability::Rights::WRITE | capability::Rights::SEEK;
+			let child = if root {
+				vfs::lookup_path(&alloc::format!("/{}",parts.join("/")))
+			} else {
+				parts.into_iter().try_fold(parent,|dir,name|dir.lookup(name))
+			};
+			let Some(child)=child else{return ERRNO_ENOENT};
+			use capability::Rights;
+			let rights=match child.metadata(){
+				vfs::FileType::Device=>return ERRNO_EPERM,
+				vfs::FileType::Directory=>Rights::READ|Rights::LOOKUP|Rights::SEEK,
+				_ if nr==SYS_OPENDIR || path.ends_with('/')=>return ERRNO_ENOTDIR,
+				_=>Rights::READ|Rights::WRITE|Rights::SEEK,
+			};
 			crate::fd::insert_inode(task::scheduler::current_task_id(), child, rights)
 		}
 
@@ -954,7 +966,7 @@ extern "C" fn syscall_dispatcher(
 			 * Close system call: cap_slot, cap_gen
 			 * Returns: 0 on success, EBADF if fd not found
 			 */
-			match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::WRITE) {
+			match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights(0)) {
 				Ok(_) => {},
 				Err(errno) => return errno,
 			};
@@ -1253,44 +1265,16 @@ extern "C" fn syscall_dispatcher(
 			let task_id = task::scheduler::current_task_id();
 			let (rfd, wfd) = crate::pipe::create_pipe(task_id);
 
-			/* Mint new capability records for pipe ends and insert into caller's cspace */
-			let cap_ptr_r = Arc::as_ptr(&parent_ino) as *const () as usize;
-			let cap_ptr_w = cap_ptr_r;
-			let store = capability::global_cap_store().lock();
-			let rec_r = store.mint_root(
-				capability::CapabilityHandle::generate(),
-				capability::CapabilityType::Inode { ptr: cap_ptr_r as u64 },
-				capability::Rights::READ | capability::Rights::SEEK,
-				0, // no expiry
-			);
-			let rec_w = store.mint_root(
-				capability::CapabilityHandle::generate(),
-				capability::CapabilityType::Inode { ptr: cap_ptr_w as u64 },
-				capability::Rights::WRITE | capability::Rights::SEEK,
-				0,
-			);
-			drop(store);
-
-			let task = match task::scheduler::current_task_arc() {
-				Some(t) => t,
-				None => return ERRNO_EPERM,
-			};
-			/* Clone Arc to release task lock while modifying cspace */
-			let cspace_arc = task.lock().cspace.clone();
-			let mut cspace = cspace_arc.lock();
-			let r_slot = cspace.insert(rec_r.id, false).unwrap_or(0);
-			let w_slot = cspace.insert(rec_w.id, false).unwrap_or(0);
-
 			unsafe {
 				*pipefd_ptr = rfd;
 				*pipefd_ptr.add(1) = wfd;
-				*capfd_ptr = r_slot as u64;
-				*capfd_ptr.add(1) = w_slot as u64;
+				*capfd_ptr = rfd;
+				*capfd_ptr.add(1) = wfd;
 			}
 			0
 		}
 
-		SYS_GETDENTS => {
+		SYS_GETDENTS | SYS_READDIR => {
 			/*
 			 * List directory entries into a user buffer.
 			 * arg1: cap_slot, arg2: cap_gen

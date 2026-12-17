@@ -772,3 +772,32 @@ pub fn serix_policy_reload(cap: CapabilityRef, path: &str) -> i64 {
 pub fn try_recv(cap: CapabilityRef, data: &mut [u8; IPC_MAX_DATA]) -> i64 {
 	unsafe { syscall3(SYS_RECV, cap.slot, cap.generation as usize, data.as_mut_ptr() as usize) as i64 }
 }
+
+/* Dynamic handles are opaque outside ulib. */
+#[repr(transparent)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct Handle(u64);
+pub type Errno = isize;
+impl Handle {
+	pub fn result(value:isize)->Result<Self,Errno>{
+		if value<0 {Err(value)} else {Ok(Self(value as u64))}
+	}
+	pub fn cap(self)->CapabilityRef{
+		CapabilityRef{slot:self.0 as u32 as usize,generation:(self.0>>32) as u32}
+	}
+	pub fn close(self)->isize{serix_close(self.cap())}
+	pub fn dup(self)->Result<Self,Errno>{Self::result(serix_dup(self.cap()))}
+	pub fn dup_to(self,target:Self)->Result<Self,Errno>{Self::result(serix_dup2(self.cap(),target.0 as usize))}
+}
+#[derive(Clone,Copy,Debug)]
+pub struct DirHandle(pub Handle);
+pub fn opendir(parent:CapabilityRef,path:&str)->Result<DirHandle,Errno>{
+	Handle::result(unsafe{syscall4(19,parent.slot,parent.generation as usize,path.as_ptr() as usize,path.len()) as isize}).map(DirHandle)
+}
+pub fn open_at(parent:DirHandle,name:&str)->Result<Handle,Errno>{
+	Handle::result(serix_open(parent.0.cap(),name))
+}
+pub fn readdir(dir:DirHandle,buf:&mut[u8])->isize{
+	let cap=dir.0.cap();
+	unsafe{syscall4(24,cap.slot,cap.generation as usize,buf.as_mut_ptr() as usize,buf.len()) as isize}
+}
