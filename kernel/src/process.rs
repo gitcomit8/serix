@@ -35,9 +35,7 @@ const USER_STACK_SIZE: u64 = 16384;
  * normal execution. KernelGsBase holds PER_CPU_DATA. swapgs only happens
  * inside syscall_entry/syscall_exit to temporarily make PER_CPU_DATA live.
  *
- * Therefore this trampoline must always be reached with GS_BASE=0. Callers
- * in syscall context (SYS_EXIT, SYS_WAIT) must issue swapgs before calling
- * context_switch so that GS is restored before we arrive here.
+ * syscall_entry restores GS before dispatch, including blocking VFS calls.
  */
 #[unsafe(naked)]
 pub unsafe extern "C" fn user_entry_trampoline() -> ! {

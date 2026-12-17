@@ -29,11 +29,7 @@ use core::arch::naked_asm;
  * then restores them from the new context. Records the new task's
  * ID in PER_CPU_DATA (GS_BASE points to the current CPU's data area).
  *
- * Register-mediated IPC: if the new context has ipc_msg_valid set and
- * ipc_msg_ptr non-zero, the message pointer is loaded into rbx, size
- * into r12, and opcode into r13 BEFORE normal register restoration.
- * This places the IPC data in SysV calling-convention argument registers
- * (rdi=rbx, rsi=r12, rdx=r13) so the receiver can access it directly.
+ * Direct IPC stays in CPUContext until consume_direct_message reads it.
  *
  * Stack convention: the saved RSP is the caller's RSP BEFORE the
  * `call context_switch` instruction (i.e., after popping the return
@@ -80,18 +76,6 @@ pub unsafe extern "C" fn context_switch(old: *mut CPUContext, new: *const CPUCon
 		"mov r14, [rsi + 40]",
 		"mov r15, [rsi + 48]",
 
-		/* ---- Register-mediated IPC: load after normal restore ---- */
-		/* Overwrite rbx/r12/r13 with IPC data if flag is set.
-		 * These are the SysV first/second/third integer arg registers,
-		 * so the receiver sees IPC data as function arguments.
-		 * IPC fields stay in CPUContext for consume_direct_message to read. */
-		"mov cl, byte ptr [rsi + 152]", /* ipc_msg_valid */
-		"test cl, cl",
-		"jz 2f",
-		"mov rbx, [rsi + 144]", /* ipc_msg_ptr → rbx (arg1 = msg ptr) */
-		"mov r12, [rsi + 156]", /* padding/size → r12 (arg2 = size) */
-		"mov r13, [rsi + 160]", /* padding → r13 (arg3 = opcode) */
-		"2:",
 
 		/* ---- Restore CR3 — skip if unchanged to avoid TLB flush ---- */
 		"mov rax, [rsi + 136]",

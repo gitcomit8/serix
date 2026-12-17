@@ -29,7 +29,12 @@ static STUB_LOCK: Mutex<()> = Mutex::new(());
 const KERNEL_REPLY_PORT: u64 = proto::EXT4_REPLY_BASE; /* +0 for kernel tasks */
 
 fn send_and_recv(req: Message) -> Message {
-	let _g = STUB_LOCK.lock();
+	let _g = loop {
+		if let Some(guard) = STUB_LOCK.try_lock() {
+			break guard;
+		}
+		task::task_yield();
+	};
 	/* Ensure kernel reply port exists */
 	{
 		if IPC_GLOBAL.get_port(KERNEL_REPLY_PORT).is_none() {

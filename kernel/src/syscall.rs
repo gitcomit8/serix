@@ -509,6 +509,10 @@ unsafe extern "C" fn syscall_entry() {
 
 		/* 2. Align stack to 16 bytes */
 		"and rsp, ~0xF",
+		/* Preserve user RSP on this task's stack across blocking dispatch.
+		 * The next syscall on this CPU overwrites the per-CPU scratch slot. */
+		"push qword ptr gs:[16]",
+		"swapgs",
 
 		/* 3. Save User Context (The "Trap Frame") */
 		/* We must save registers that we clobber or that the ABI expects preserved */
@@ -576,8 +580,7 @@ unsafe extern "C" fn syscall_entry() {
 		"pop r11",               /* User RFLAGS */
 
 		/* 7. Return to Userspace */
-		"mov rsp, gs:[16]",      /* Restore User Stack */
-		"swapgs",                /* Restore User GS */
+		"pop rsp",
 		"sysretq",
 		syscall_handler = sym syscall_dispatcher,
 	);
@@ -701,7 +704,7 @@ extern "C" fn syscall_dispatcher(
 				/* Wake parent if it is blocked in SYS_WAIT4 */
 				let parent_id = old_arc.lock().parent_id;
 				if parent_id != 0 {
-					if let Some(par) = task::scheduler::find_task_by_id(parent_id) {
+					if let Some(par) = CHILD_WAITERS.lock().remove(&parent_id) {
 						let waiting = par.lock().waiting_for_child;
 						if waiting {
 							par.lock().waiting_for_child = false;
@@ -749,13 +752,6 @@ extern "C" fn syscall_dispatcher(
 						fx: task::FxSaveArea::new(),
 					};
 					unsafe {
-						/*
-						 * Restore normal kernel GS state before context_switch.
-						 * syscall_entry swapgs'd GS_BASE to PER_CPU_DATA; we must
-						 * swap back (GS_BASE→0, KernelGsBase→PER_CPU_DATA) so that
-						 * user_entry_trampoline always sees GS_BASE=0.
-						 */
-						core::arch::asm!("swapgs");
 						task::context_switch::context_switch(
 							core::ptr::addr_of_mut!(DUMMY_CTX),
 							new_ctx,
@@ -840,25 +836,10 @@ extern "C" fn syscall_dispatcher(
 				x86_64::instructions::interrupts::without_interrupts(|| {
 					if let Some(arc) = task::scheduler::current_task_arc() {
 						arc.lock().waiting_for_child = true;
-					}
-					/*
-					 * Restore normal kernel GS before blocking. syscall_entry
-					 * swapgs'd GS_BASE to PER_CPU_DATA; swap back so that
-					 * user_entry_trampoline (reached via context_switch inside
-					 * block_current_and_switch) always sees GS_BASE=0.
-					 */
-					unsafe {
-						core::arch::asm!("swapgs");
+						CHILD_WAITERS.lock().insert(task_id, arc);
 					}
 					task::block_current_and_switch();
-					/*
-					 * When this task is woken and rescheduled, execution
-					 * resumes here — still inside the syscall handler, so
-					 * we must re-establish the syscall GS state.
-					 */
-					unsafe {
-						core::arch::asm!("swapgs");
-					}
+
 				});
 			}
 		}
@@ -991,7 +972,7 @@ extern "C" fn syscall_dispatcher(
 
 		SYS_YIELD => {
 			/* Yield system call: voluntarily give up CPU */
-			task::preempt_executor();
+			task::task_yield();
 			0 /* Success */
 		}
 		SYS_SEND => {
@@ -1098,16 +1079,7 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 
-			let msg = x86_64::instructions::interrupts::without_interrupts(|| {
-				unsafe {
-					core::arch::asm!("swapgs");
-				}
-				let m = port.receive_blocking();
-				unsafe {
-					core::arch::asm!("swapgs");
-				}
-				m
-			});
+			let msg = port.receive_blocking();
 
 			unsafe {
 				core::ptr::copy_nonoverlapping(
@@ -1921,3 +1893,8 @@ extern "C" fn syscall_dispatcher(
 		}
 	}
 }
+
+
+/* Blocked parents are absent from the runnable queue. */
+static CHILD_WAITERS: spin::Mutex<alloc::collections::BTreeMap<u64, Arc<spin::Mutex<task::TaskCB>>>> =
+	spin::Mutex::new(alloc::collections::BTreeMap::new());
