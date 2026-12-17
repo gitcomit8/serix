@@ -17,19 +17,32 @@ entry!(main);
 
 /* ready - Require a reply from the daemon after its filesystem probe. */
 fn ready() -> bool {
-	let request = CapabilityRef { slot: 4, generation: 1 };
-	let reply = CapabilityRef { slot: 5, generation: 1 };
-	let ping = IpcMsg { id: 11, len: 1, ..Default::default() };
+	let request = CapabilityRef {
+		slot: 4,
+		generation: 1,
+	};
+	let ping = IpcMsg {
+		id: 11,
+		len: 1,
+		..Default::default()
+	};
 	if send_ipc(request, &ping) != 0 {
 		return false;
 	}
+	wait_reply(5, 12).is_some()
+}
+
+/* wait_reply - Bound startup even if a daemon exits before answering. */
+fn wait_reply(slot: usize, expected: i64) -> Option<[u8; IPC_MAX_DATA]> {
+	let reply = CapabilityRef { slot, generation: 1 };
+	let mut data = [0; IPC_MAX_DATA];
 	for _ in 0..1024 {
 		serix_yield();
-		if try_recv(reply, &mut [0; IPC_MAX_DATA]) == 12 {
-			return true;
+		if try_recv(reply, &mut data) == expected {
+			return Some(data);
 		}
 	}
-	false
+	None
 }
 
 /* main - Switch roots, apply policy and supervise the interactive shell. */
@@ -38,7 +51,8 @@ extern "C" fn main(rsp: usize) -> ! {
 	let disk = core::str::from_utf8(arg(1).unwrap()).unwrap();
 	let root = format!("{}2", disk);
 	println!("[init] payload {}", disk);
-	let data = (2..argc()).filter_map(|i| core::str::from_utf8(arg(i)?).ok())
+	let data = (2..argc())
+		.filter_map(|i| core::str::from_utf8(arg(i)?).ok())
 		.find(|path| path.trim_end_matches(|c: char| c.is_ascii_digit()) != disk);
 	let args = ["/sbin/ext4d", &root, data.unwrap_or("")];
 	let ext = serix_spawn_args(args[0], &args[..if data.is_some() { 3 } else { 2 }]);
@@ -56,7 +70,17 @@ extern "C" fn main(rsp: usize) -> ! {
 		println!("[init] policy setup failed");
 		exit(1);
 	}
-	println!("[init] policy applied");
+	/* SYS_POLICY_RELOAD also sends MSG_RELOAD to policyd. Require a
+	 * successful reply with a nonempty rule set before starting the shell. */
+	let rules = wait_reply(7, 0x8000_0004)
+		.filter(|reply| reply[0] == 0)
+		.map(|reply| u16::from_le_bytes([reply[3], reply[4]]))
+		.unwrap_or(0);
+	if rules == 0 {
+		println!("[init] policyd did not confirm policy");
+		exit(1);
+	}
+	println!("[init] policy applied ({} rules)", rules);
 	if !data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0) {
 		println!("[init] no data disk, continuing");
 	}

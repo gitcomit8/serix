@@ -419,8 +419,7 @@ impl Handler {
 		/* Convert config rules to policy rules */
 		let rules = config_rules_to_policy(&config_rules);
 
-		let old_snapshot = unsafe { core::ptr::read(get_store().snapshot.get()) };
-		let old_count = old_snapshot.rule_count() as u16;
+		let old_count = unsafe { (&*get_store().snapshot.get()).rule_count() } as u16;
 
 		let new_snapshot = PolicySnapshot::new(rules);
 		let new_count = new_snapshot.rule_count() as u16;
