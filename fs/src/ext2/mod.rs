@@ -26,7 +26,7 @@ use superblock::Superblock;
 /*  Ext2Driver                                                         */
 /* ------------------------------------------------------------------ */
 
-struct Ext2Driver;
+pub struct Ext2Driver;
 
 impl FsDriver for Ext2Driver {
 	fn name(&self) -> &'static str {

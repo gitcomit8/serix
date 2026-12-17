@@ -6,7 +6,7 @@
  * - Per-CPU run queue setup
  * - Kernel stack region allocation
  * - Boot task creation with IPC ports
- * - Spawning ext4d daemon and kshell
+ * - Starting disk init or the recovery shell
  */
 
 use alloc::sync::Arc;
@@ -20,8 +20,7 @@ use hal::serial_println;
  * context switching. The legacy global `task::Scheduler` is initialized for
  * compatibility only; nothing in the boot path adds tasks to it.
  *
- * Creates the boot task placeholder and spawns the ext4d daemon, kshell,
- * and policyd.
+ * Creates the boot task placeholder before launching init.
  */
 pub fn init_scheduler() {
 	/* Initialize system calls */
@@ -38,55 +37,71 @@ pub fn init_scheduler() {
 	let _boot_task = super::process::init_boot_task();
 	drop(_boot_task); /* boot_task already seeded the run queue */
 
-	/* Spawn the ext4 filesystem daemon */
-	match crate::process::spawn_user_process("/ext4d", 0) {
-		Ok(pid) => {
-			serial_println!("ext4d: daemon spawned PID={}", pid);
-			graphics::kprintln!("ext4d: daemon spawned PID={}", pid);
+	for attempt in 1..=3 {
+		match boot_payload() {
+			Ok(pid) => {
+				serial_println!("[boot] /sbin/init pid={}", pid);
+				return;
+			}
+			Err(reason) => serial_println!("[boot] scan {}/3: {}", attempt, reason),
 		}
-		Err(e) => {
-			serial_println!("ext4d: spawn failed: {}", e);
-			graphics::kprintln!("ext4d: spawn failed");
+		if attempt < 3 {
+			for _ in 0..100_000 {
+				core::hint::spin_loop();
+			}
 		}
 	}
+	serial_println!("[boot] retries exhausted, starting kshell");
+	crate::kshell::spawn_kshell().expect("recovery shell");
+}
 
-	/* Auto-mount: probe /dev/sda for a known filesystem.
-	 * Single-partition assumption: the entire disk.img is one filesystem.
-	 * ext4d must be running first since mount() returns Ext4DirStub
-	 * which requires IPC to handle lookups.
-	 * We mount at /mnt so that embedded ELF files on RamDir (/) remain
-	 * accessible for spawning kshell and policyd.
-	 * If detection fails, fall back to RamDir at / (no breakage). */
-	if let Some(root_ino) = fs::probe_and_mount(Arc::new(fs::VirtioBlockDev::new(0))) {
-		serial_println!("VFS: auto-mounted filesystem at /mnt (single-partition)");
-		graphics::kprintln!("VFS: /mnt mounted (auto-detected)");
-		vfs::mount("/mnt", root_ino);
-	} else {
-		serial_println!("VFS: no filesystem detected on /dev/sda, using RamDir fallback");
-		graphics::kprintln!("VFS: RamDir fallback (run 'mount /dev/sda /mnt' manually)");
+/* boot_payload - Probe private read-only mounts, dropping rejected roots. */
+fn boot_payload() -> Result<u64, &'static str> {
+	use fs::FsDriver;
+	let mut reason = "no ext2 partition with /SERIX.MRK";
+	for index in 0..drivers::virtio::device_count() {
+		let disk = alloc::format!("/dev/{}", fs::disk_name(index));
+		let Some(dev) = fs::lookup_block_device(&disk) else { continue };
+		let Ok(parts) = fs::gpt::read_gpt(&*dev, dev.sector_count()) else { continue };
+		for part in parts {
+			let path = alloc::format!("{}{}", disk, part.number);
+			let Some(dev) = fs::lookup_block_device(&path) else { continue };
+			if !fs::ext2::Ext2Driver.probe(&*dev) {
+				continue;
+			}
+			let Some(root) = fs::ext2::Ext2Driver.mount(dev) else { continue };
+			let root = Arc::new(vfs::ReadOnlyINode::new(root));
+			use vfs::INode;
+			if !root.lookup("SERIX.MRK").is_some_and(|n| n.metadata() == vfs::FileType::File) {
+				continue;
+			}
+			serial_println!("[boot] {} /SERIX.MRK", path);
+			let valid = |name| {
+				let mut magic = [0; 4];
+				root.lookup("sbin").and_then(|dir| dir.lookup(name))
+					.is_some_and(|file| file.metadata() == vfs::FileType::File
+						&& file.read(0, &mut magic) == 4 && magic == *b"\x7fELF")
+			};
+			if !valid("init") {
+				reason = "missing or invalid /sbin/init";
+				continue;
+			}
+			if !valid("ext4d") {
+				reason = "missing or invalid /sbin/ext4d";
+				continue;
+			}
+			let previous = vfs::lookup_path("/").unwrap();
+			vfs::mount_with_flags("/", root, true);
+			match crate::process::spawn_user_process_args(
+				"/sbin/init", 0, &["/sbin/init", &disk], &[],
+			) {
+				Ok(pid) => return Ok(pid),
+				Err(err) => {
+					vfs::mount("/", previous);
+					reason = err;
+				}
+			}
+		}
 	}
-
-	/* Spawn the built-in kernel shell */
-	match crate::kshell::spawn_kshell() {
-		Ok(pid) => {
-			serial_println!("Kernel shell spawned: PID={}", pid);
-			graphics::kprintln!("kshell: spawned PID={}", pid);
-		}
-		Err(e) => {
-			serial_println!("Failed to spawn kshell: {}", e);
-			graphics::kprintln!("kshell: spawn failed");
-		}
-	}
-
-	/* Spawn the policy daemon */
-	match crate::process::spawn_user_process("/policyd", 0) {
-		Ok(pid) => {
-			serial_println!("policyd: daemon spawned PID={}", pid);
-			graphics::kprintln!("policyd: daemon spawned PID={}", pid);
-		}
-		Err(e) => {
-			serial_println!("policyd: spawn failed: {}", e);
-			graphics::kprintln!("policyd: spawn failed");
-		}
-	}
+	Err(reason)
 }

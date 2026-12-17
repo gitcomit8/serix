@@ -41,10 +41,10 @@ policyd:
 	RUSTFLAGS="-C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem -p policyd --release --target x86_64-unknown-none
 
-kernel: ext4d policyd
+kernel:
 	cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --manifest-path kernel/Cargo.toml --release --target x86_64-unknown-none
 
-kernel-gdb: ext4d policyd
+kernel-gdb:
 	cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem --manifest-path kernel/Cargo.toml --target x86_64-unknown-none
 
 limine:
@@ -188,10 +188,10 @@ QEMU_COMMON = -machine q35,accel=$(QEMU_ACCEL) -cpu $(QEMU_CPU) -m 4G \
 	-boot d -cdrom $(QEMU_ISO) \
 	-drive file=disk.img,if=none,format=raw,id=x0 \
 	-device virtio-blk-pci,drive=x0,disable-legacy=on,disable-modern=off \
-	-drive file=$(GPT_IMG),if=none,format=raw,id=x1 \
+	-drive file=$(PAYLOAD_IMG),readonly=on,if=none,format=raw,id=x1 \
 	-device virtio-blk-pci,drive=x1,disable-legacy=on,disable-modern=off $(QEMU_IOMMU)
 
-run: iso disk gptdisk
+run: iso disk payload
 	qemu-system-x86_64 $(QEMU_COMMON) -serial stdio
 
 # KVM host CPU passthrough with the host's socket/core/thread counts. The

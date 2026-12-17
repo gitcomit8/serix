@@ -304,7 +304,7 @@ pub fn spawn_user_process_args(
 	while off < size {
 		let n = inode.read(off, &mut data[off..]);
 		if n == 0 {
-			break;
+			return Err("spawn: short ELF read");
 		}
 		off += n;
 	}
