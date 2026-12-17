@@ -13,7 +13,7 @@
 - [7. Hardware & Driver Ecosystem](#7-hardware--driver-ecosystem)
 - [8. Zero-Copy Networking Stack](#8-zero-copy-networking-stack)
 - [9. Security Model — POSIX-to-Capability Bridge](#9-security-model--posix-to-capability-bridge)
-- [10. Initialization — Server Manager (PID 1)](#10-initialization--server-manager-pid-1)
+- [10. Initialization — Boot Task and Kernel Shell](#10-initialization--boot-task-and-kernel-shell)
 - [11. Subsystem Documentation Index](#11-subsystem-documentation-index)
 - [12. Crate Map](#12-crate-map)
 
@@ -243,7 +243,7 @@ The intended architecture:
 
 ## 10. Initialization — Boot Task and Kernel Shell
 
-There is **no Server Manager (PID 1)** in the current implementation. The kernel initializes all subsystems in `_start()` and spawns a fixed set of tasks:
+The boot task takes PID 1. The kernel starts one user process, normally PID 2, from the bootstrap disk. Init manages the live session.
 
 ### 10.1 Actual Bootstrap Sequence
 
@@ -253,11 +253,11 @@ There is **no Server Manager (PID 1)** in the current implementation. The kernel
 4. **Audit ring:** `capability::init_audit()` — initializes the ~6KB audit buffer
 5. **Graphics:** Framebuffer console with blue background
 6. **Drivers:** VirtIO block device enumeration via PCI
-7. **Filesystem:** VFS and filesystem registration, mount setup, `/mnt`, and the ext4d executable image
-8. **LES policy:** Default deny rules loaded (`/etc/shadow`, `/proc/serix/cap-audit`)
-9. **Scheduler:** Per-CPU run queues initialized; core type detected
+7. Register filesystems and mount RAM directories independently of the temporary root.
+8. Set up the scheduler, boot task and daemon IPC ports.
+9. Scan GPT partitions for the marker and both bootstrap ELFs. Mount ext2 read-only and enqueue init, or run kshell after three failed scans.
 10. **SMP:** LAPIC timer started; AP bootstrap callbacks registered; `AP_READY_PTR` signaled
-11. **User tasks:** `ext4d` and `policyd` are spawned where configured; ext4 support remains partial and does not claim complete JBD2 recovery. kshell is kernel-resident.
+11. Init starts ext4d, switches to read-only ext4, starts policyd, reloads policy, mounts optional data and supervises rsh.
 12. **Idle loop:** `hlt()` in a loop; preempted by LAPIC timer interrupts (~625 Hz)
 
 ## 11. Subsystem Documentation Index
@@ -291,7 +291,7 @@ serix/
 ├── drivers/       # PCI enumeration, VirtIO-blk, ConsoleDevice
 ├── keyboard/      # PS/2 scancode translation, key event queue
 ├── ulib/          # Userspace syscall wrappers, capability refs, fmt, heap
-├── ext4d/         # Ring-3 ext4 filesystem daemon (embedded in kernel binary)
+├── ext4d/         # Ring-3 ext4 filesystem daemon on the bootstrap disk
 ├── policyd/       # Ring-3 policy service daemon (embedded in kernel binary, spawned at boot, TOML config, hot-reload)
 └── util/          # Panic handler, shared utilities
 ```

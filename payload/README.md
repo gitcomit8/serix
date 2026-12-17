@@ -18,7 +18,9 @@ read-only.
 ## Building
 
 ```bash
-make payload        # builds ext4d and init first, then the image
+make payload        # rebuild live programs and both payload partitions
+make data           # create data.img only if absent
+make run            # attach data and read-only payload, then boot the ISO
 ```
 
 Both partitions are populated with `mke2fs -d`, so the target needs no loop
@@ -58,6 +60,10 @@ Checked in under `payload/`:
 - `payload/userland/etc/serix/policy.toml` — the policy `init` applies with
   `SYS_POLICY_RELOAD`.
 
-Everything else in the image is copied from build output:
-`target/x86_64-unknown-none/release/ext4d` and
-`target/x86_64-unknown-none/release/examples/init`.
+## Programs and persistence
+
+The image builder places `init` and `ext4d` on ext2 and `policyd`, `rsh`, `hello` and `core` on ext4. The host creates hardlinks for `ls`, `cat` and `echo` before populating ext4. The default shell is `ulib/examples/rsh.rs`. To package a compatible external ELF, pass `RSH_BIN=/path/to/rsh` to make.
+
+The persistent 64 MiB `data.img` has one journal-free ext4 partition starting at sector 2048. Use `DATA_IMG` to choose another file. Init selects the first supported ext4 partition on another GPT disk. Without one, the shell still starts. The legacy `disk.img` and `gpt.img` fixtures are separate.
+
+Run `python3 scripts/userland-smoke.py` after `make iso data payload` for keyboard, mount and recovery checks on disposable images.

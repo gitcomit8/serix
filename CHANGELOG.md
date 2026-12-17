@@ -10,7 +10,9 @@
 - GPT support (`fs/src/gpt.rs`): validated primary-GPT parsing with signature, revision, header-size, header CRC32, entry-array CRC32, and entry-bound checks. A table failing any check is rejected whole. 11 host unit tests cover the parser and every rejection path.
 - `fs::PartitionDev`: an offset `BlockDev` that presents a partition's own sector 0 to filesystem drivers and refuses I/O past the partition end.
 - Boot enumerates every disk as `/dev/sda`, `/dev/sdb`, ... and every GPT entry as `/dev/sda1`, `/dev/sda2`, ...; disks without a GPT keep only the whole-disk node.
-- `make gptdisk` target creates a 64 MiB two-partition GPT image, attached as a second virtio-blk disk by every `make run` variant.
+- B4 and B5 live boot. The kernel validates an ext2 bootstrap, starts disk init and falls back to kshell on failure. Init waits for ext4d, switches roots, verifies policy reload and supervises rsh.
+- `make run` attaches a persistent GPT data disk and a read-only payload. The legacy `make disk` and `make gptdisk` targets remain available for manual tests.
+- QEMU checks for reversed and missing disks, corrupted bootstrap files, user faults, mount isolation and shell respawn in `scripts/userland-smoke.py`.
 
 ### Changed
 
