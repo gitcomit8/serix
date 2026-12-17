@@ -2,9 +2,10 @@
 name    = "ext4d"
 version = "0.1.0"
 edition = "2021"
+build = "../scripts/link-user.rs"
 
 [dependencies]
 ulib = { path = "../ulib" }
-fs   = { path = "../fs" }
+fs   = { package = "fs-user", path = "../fs/user" }
 vfs  = { path = "../vfs" }
 

@@ -41,11 +41,11 @@ PAYLOAD_ROOT_SECTORS = 159744
 all: iso
 
 ext4d:
-	RUSTFLAGS="-C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
+	RUSTFLAGS="-C relocation-model=static" \
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem -p ext4d --release --target x86_64-unknown-none
 
 policyd:
-	RUSTFLAGS="-C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
+	RUSTFLAGS="-C relocation-model=static" \
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem -p policyd --release --target x86_64-unknown-none
 
 kernel:
