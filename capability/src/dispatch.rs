@@ -192,7 +192,7 @@ pub fn authorize(
 			(port_id, rights, "ipc")
 		}
 		(SyscallAuthorization::Port { rights }, CapabilityType::AsyncNotification { port_id })
-			if rights == crate::Rights::NOTIFY =>
+			if rights == crate::Rights::NOTIFY || rights == crate::Rights::RECV =>
 		{
 			(port_id, rights, "notify")
 		}
