@@ -343,31 +343,17 @@ mod tests {
 			result: AuditResult::Denied(3),
 			parent_generation: 0,
 		};
-		// Emit RATE_LIMIT_THRESHOLD - 1 denials (should all pass)
-		for _ in 0..(RATE_LIMIT_THRESHOLD - 2) {
+		/* The ring wraps before the rate limit. Check the sequence instead of its length. */
+		for _ in 0..RATE_LIMIT_THRESHOLD {
 			ring.emit(denial.clone());
 		}
-		let entries = ring.iter();
-		assert_eq!(entries.len(), (RATE_LIMIT_THRESHOLD - 2) as usize);
-		// The next denial should be the threshold (suppressed)
+		let limit = u64::from(RATE_LIMIT_THRESHOLD);
+		assert_eq!(ring.iter().last().unwrap().sequence, limit);
 		ring.emit(denial.clone());
-		// One more success to break the streak
-		ring.emit(AuditRecord {
-			sequence: 0,
-			ticks: 2,
-			cpu: 0,
-			caller: 42,
-			operation: "test",
-			object_kind: "port",
-			object_id: 1,
-			requested_rights: 0,
-			result: AuditResult::Ok,
-			parent_generation: 0,
-		});
-		// After reset, another denial should be allowed
-		ring.emit(denial.clone());
-		let entries = ring.iter();
-		assert!(entries.len() > 0);
+		assert_eq!(ring.iter().last().unwrap().sequence, limit);
+		ring.reset_rate_limit(denial.caller);
+		ring.emit(denial);
+		assert_eq!(ring.iter().last().unwrap().sequence, limit + 1);
 	}
 
 	#[test]
