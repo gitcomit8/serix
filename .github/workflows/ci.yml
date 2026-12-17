@@ -57,10 +57,13 @@ jobs:
         run: make limine
 
       - name: Build kernel, daemons, ISO and boot disks
-        run: make iso disk gptdisk
+        run: make iso data payload
 
       - name: QEMU boot smoke
         run: ./scripts/boot-smoke.sh serix.iso boot-smoke.log 120
+
+      - name: Check userland, recovery and respawn
+        run: python3 scripts/userland-smoke.py
 
       - name: Upload boot log
         if: always()

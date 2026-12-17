@@ -98,7 +98,7 @@ init:
 	RUSTFLAGS="-C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
 	    -p ulib \
-	    --example init --example rsh --example coreutils \
+	    --example init --example rsh --example coreutils --example volumetest \
 	    --release \
 	    --target x86_64-unknown-none
 
