@@ -16,16 +16,42 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 entry!(main);
 
 extern "C" fn main(_: usize) -> ! {
+	/* Every protected number must reject a stale token before touching pointers. */
+	for nr in [
+		4usize, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 30, 31, 32, 33, 34,
+		35, 36, 90, 91, 92, 93, 94, 95, 999,
+	] {
+		let result: isize;
+		unsafe {
+			core::arch::asm!("syscall",inlateout("rax") nr=>result,in("rdi") 3usize,in("rsi") 99usize,
+				in("rdx") 0usize,in("r10") 0usize,in("r8") 0usize,out("rcx") _,out("r11") _);
+		}
+		assert_eq!(result, if nr == 999 { -38 } else { -9 });
+	}
+	assert!(serix_spawn("/sbin/policyd") < 0);
+	assert!(serix_wait(1).0 < 0);
+	assert!(try_recv(ROOT_CAP, &mut [0; IPC_MAX_DATA]) < 0);
+	println!("[probe] syscall gate verified");
 	let dir = opendir(ROOT_CAP, "/bin").unwrap();
 	let mut data = [0; 256];
 	assert!(readdir(dir, &mut data) > 0);
 	assert!(open_at(dir, "../etc").is_err());
+	for name in ["../etc", "/sbin", "a/b", ".", ".."] {
+		assert_eq!(serix_open(dir.0.cap(), name), -2);
+	}
+	assert_eq!(serix_open(dir.0.cap(), "ls\0junk"), -22);
+	assert!(opendir(ROOT_CAP, "/bin//../usr/./bin/").is_ok());
 	assert!(opendir(dir.0.cap(), "ls").is_err());
 	let elf = open_at(dir, "ls").unwrap();
 	let alias = elf.dup().unwrap();
 	assert_eq!(read(elf.cap(), &mut data[..1]), 1);
 	assert_eq!(read(alias.cap(), &mut data[..3]), 3);
 	assert_eq!(&data[..3], b"ELF");
+	let target = open_at(dir, "cat").unwrap();
+	let replacement = alias.dup_to(target).unwrap();
+	assert_eq!(read(target.cap(), &mut data) as isize, -9);
+	assert!(alias.dup_to(target).is_err());
+	assert_eq!(replacement.close(), 0);
 	assert_eq!(dir.0.close(), 0);
 	let fresh = opendir(ROOT_CAP, "/bin").unwrap();
 	assert_eq!(fresh.0.cap().slot, dir.0.cap().slot);
