@@ -898,7 +898,9 @@ extern "C" fn syscall_dispatcher(
 			match crate::process::spawn_user_process_args(&path, parent_id, &argv, &envp) {
 				Ok(child_id) => child_id,
 				Err(msg) => {
-					hal::serial_println!("[SPAWN] failed: {}", msg);
+					if msg != "spawn: path not found" {
+						hal::serial_println!("[SPAWN] failed: {}", msg);
+					}
 					ERRNO_ENOENT
 				}
 			}
@@ -919,36 +921,32 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 
-			let parent_ino = match resolve_path_capability(
-				arg1 as usize, arg2 as u32,
-				path_ptr, path_len,
-				capability::Rights::LOOKUP,
-			) {
-				Ok(inode) => inode,
+			let parent = match authorize_current_inode(arg1 as usize, arg2 as u32,
+				capability::Rights::LOOKUP) {
+				Ok(node) => node,
 				Err(errno) => return errno,
 			};
-
-			let path_str = match core::str::from_utf8(unsafe { core::slice::from_raw_parts(path_ptr, path_len) }) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
+			let path = match copy_user_string(arg3, path_len) {
+				Ok(path) => path,
+				Err(errno) => return errno,
 			};
-
-			/* Extract filename from path */
-			let filename = match path_str.rfind('/') {
-				Some(0) => &path_str[1..],
-				Some(pos) => &path_str[pos + 1..],
-				None => path_str,
-			};
-
-			/* Try to open existing file in parent directory */
-			match parent_ino.lookup(filename) {
-				Some(child) => {
-					let task_id = task::scheduler::current_task_id();
-					let fd = crate::fd::insert_inode(task_id, child, capability::Rights::READ | capability::Rights::WRITE | capability::Rights::SEEK);
-					fd
+			let node = if path.starts_with('/') {
+				if !vfs::lookup_path("/").is_some_and(|root| Arc::ptr_eq(&parent, &root)) {
+					return ERRNO_EPERM;
 				}
-				None => ERRNO_ENOENT,
+				vfs::lookup_path(&path)
+			} else if !path.contains('/') {
+				parent.lookup(&path)
+			} else {
+				return ERRNO_EINVAL;
+			};
+			let Some(child) = node else { return ERRNO_ENOENT };
+			/* Raw devices are delegated explicitly at service launch. */
+			if child.metadata() == vfs::FileType::Device {
+				return ERRNO_EPERM;
 			}
+			let rights = capability::Rights::READ | capability::Rights::WRITE | capability::Rights::SEEK;
+			crate::fd::insert_inode(task::scheduler::current_task_id(), child, rights)
 		}
 
 		SYS_CLOSE => {
@@ -1340,7 +1338,7 @@ extern "C" fn syscall_dispatcher(
 				let (ref name, ref ft) = entries[index];
 				let name_bytes = name.as_bytes();
 				/* reclen = 8+8+2+1 + name + nul, aligned to 8 */
-				let base = 19usize + name_bytes.len();
+				let base = 20usize + name_bytes.len();
 				let reclen = (base + 7) & !7;
 
 				if written + reclen > buf_len {
@@ -1356,7 +1354,9 @@ extern "C" fn syscall_dispatcher(
 				slot.fill(0);
 
 				/* d_ino (u64 at offset 0) */
-				slot[0..8].copy_from_slice(&(index as u64 + 1).to_le_bytes());
+				let ino = file.inode.lookup(name).and_then(|n| n.ino())
+					.map(u64::from).unwrap_or(index as u64 + 1);
+				slot[0..8].copy_from_slice(&ino.to_le_bytes());
 				/* d_off (u64 at offset 8) — offset to next entry */
 				slot[8..16].copy_from_slice(&((index + 1) as u64).to_le_bytes());
 				/* d_reclen (u16 at offset 16) */

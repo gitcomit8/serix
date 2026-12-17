@@ -98,7 +98,7 @@ init:
 	RUSTFLAGS="-C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
 	    -p ulib \
-	    --example init --example rsh \
+	    --example init --example rsh --example coreutils \
 	    --release \
 	    --target x86_64-unknown-none
 
@@ -168,6 +168,10 @@ payload: ext4d policyd init
 	cp $(INIT_BIN) $(PAYLOAD_STAGE)/boot/sbin/init
 	cp target/x86_64-unknown-none/release/policyd $(PAYLOAD_STAGE)/root/sbin/policyd
 	cp $(RSH_BIN) $(PAYLOAD_STAGE)/root/usr/bin/rsh
+	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/bin/core
+	for name in ls cat echo; do ln $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/bin/$$name; done
+	cp $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/usr/bin/hello
+	mkdir -p $(PAYLOAD_STAGE)/root/dev $(PAYLOAD_STAGE)/root/proc $(PAYLOAD_STAGE)/root/root
 	cp payload/userland/etc/serix/policy.toml $(PAYLOAD_STAGE)/root/etc/serix/
 	dd if=/dev/zero of=$(PAYLOAD_IMG) bs=512 count=$(PAYLOAD_SECTORS) 2>/dev/null
 	printf '%s\n' \
