@@ -454,6 +454,52 @@ The matrix also boots with one CPU, swaps disk order, removes disks, changes boo
 
 ---
 
+## Next two implementation steps
+
+The default shell currently uses the in-tree compatibility shell. The cloned sibling repository at `../rsh` contains a richer shell, but its current draft proposes embedding it in the kernel and assumes a different integration model. Keep the disk-loaded Ring 3 init and make `rsh` a normal payload ELF. Do not embed it in the kernel. These steps make the cloned shell the default while keeping capability scope and process lifetime as explicit gates.
+
+### Step 1 — B7 usable directory handles and stable file tokens
+
+**Architecture.** Keep one kernel-owned handle table per task. Each public `u64` token encodes or indexes a slot plus a generation. Validate the generation on every operation and increment it when a slot closes. A handle entry stores an `Arc<dyn INode>`, shared `OpenFile` state where applicable, rights, and file-versus-directory kind. `opendir` returns a directory handle. Relative lookup is resolved beneath that handle. Absolute lookup remains available to bootstrap init. Descriptor inheritance (B9) is not part of this step.
+
+**Functions and interfaces to implement.**
+
+1. `kernel/fd.rs::HandleTable::insert(inode, rights, kind) -> Result<u64, Errno>` allocates/reuses a slot and returns a generation-bearing token.
+2. `HandleTable::get(token, required_rights, expected_kind) -> Result<Arc<HandleEntry>, Errno>` checks slot bounds, generation, kind and rights before returning a cloned entry.
+3. `HandleTable::close(token) -> Result<(), Errno>` removes one entry, revokes its per-task grant, advances generation and makes stale tokens fail.
+4. `HandleTable::close_all()` supports task exit and later address-space reap.
+5. `HandleTable::inherit_stdio_from(parent)` is deliberately deferred until B9. For this step, retain fresh stdio setup and use explicit root/directory grants.
+6. Add `SYS_OPENDIR` and `SYS_READDIR` dispatch handlers. `sys_opendir(parent, path_ptr, path_len)` copies the path with `copy_user_string`, validates `LOOKUP`, resolves one child, verifies `FileType::Directory`, and inserts a directory handle. `sys_readdir(handle, buffer, length)` validates `READ`, serializes bounded dirents and advances a per-handle cursor.
+7. Change `SYS_OPEN` to accept a directory handle plus relative name. Preserve the absolute-root path only for init/bootstrap. Add `vfs::lookup_child(parent, name)` or equivalent and reject `.`/`..`, empty names, embedded NUL, and slash in a single-component relative name.
+8. Replace `fd::insert_inode` and hardcoded generation 1 at call sites with handle-table insertion results. Update `SYS_READ`, `SYS_WRITE`, `SYS_SEEK`, `SYS_CLOSE`, `SYS_DUP`, `SYS_DUP2`, `SYS_GETDENTS`, `SYS_MMAP` and `SYS_MUNMAP` to resolve tokens through one validator. `dup` must mint a new token while sharing the same `Arc<OpenFile>` and offset.
+9. In `ulib`, expose `Handle`, `DirHandle`, `open_at`, `opendir`, `readdir`, `read`, `write`, `seek`, `dup`, `close` and `Errno`. Remove public assumptions that fd number equals capability slot or that generation is 1.
+10. In `../rsh`, change `ShellState` cwd from a string-only convention to a `DirHandle` plus display path. Implement `cd`, path normalization, and `ls` using `opendir`/`readdir`; resolve commands through `/bin` then `/usr/bin`. `src/main.rs` should call the shared ulib entry shim and `read_line`; keep tokenizer and pure shell state logic syscall-free for host tests.
+
+**Validation.** Add kernel tests for token reuse, stale generation, wrong kind, missing rights and directory traversal. Add `ulib` tests for path validation. Boot `make run`, start the cloned RSH from `/usr/bin/rsh`, run `pwd`, `cd /bin`, `ls`, `cd /usr/bin`, run `hello Ayaan`, and verify attempts to traverse outside the granted directories fail. Add a QEMU smoke scenario that closes a directory and proves its old token returns `EBADF`.
+
+**Done when.** RSH runs unchanged from the payload build, lists and opens paths relative to its directory handle, and stale or out-of-scope handles are rejected on QEMU.
+
+### Step 2 — B10 scoped delegation and table-driven syscall authorization
+
+**Architecture.** Make one dispatcher gate authoritative. A syscall descriptor declares required rights and object class. Resolve the presented token once, verify generation, revocation, expiry, type and requested rights, then pass the validated object into the syscall implementation. Process launch receives a delegated executable-directory capability and a specific parent `WAIT` capability. Init retains platform administration. RSH receives `SPAWN` only through `/bin` and `/usr/bin` directory grants. Avoid path-string allowlists as the authority boundary.
+
+**Functions and interfaces to implement.**
+
+1. `authorization_for(nr)` returns a complete `SyscallDescriptor { rights, object_type, handler_class }` for every supported syscall, plus explicit unprotected and unknown-number cases.
+2. `authorize_syscall_context(task, descriptor, raw_handle) -> Result<AuthorizedObject, Errno>` centralizes token generation, C-space membership, capability type, rights, revocation and expiry checks. It must not trust numeric fd, PID, port or path as authority.
+3. Restructure `syscall_dispatcher` into `authorize_dispatch(nr, args)`, then `dispatch_authorized(AuthorizedCall)`. Remove duplicated, inconsistent per-arm authorization once every arm consumes a validated object.
+4. Add `SYS_GRANT` in `kernel/src/syscall.rs` and a `ulib::grant` wrapper. It accepts a source capability, a target child PID and rights subset, verifies the caller owns `DELEGATE`, checks rights attenuation and child relationship, then inserts the derived record into the child's C-space and returns its fresh token.
+5. `process::spawn_user_process_args` accepts a `SpawnRequest` containing executable-directory token, relative executable path, argv and envp. Validate and copy the entire request before allocation. Resolve the ELF through the authorized directory and pass the parent identity to the resulting task.
+6. `fd::grant_inode` and `grant_bootstrap_ipc` take explicit delegated rights and return the minted capability reference. Give init `SPAWN`, `WAIT`, `PLATFORM_ADMIN`, root lookup and service IPC. Give policyd and ext4d only their configuration/device and IPC rights. Give RSH directory-scoped spawn and wait rights only.
+7. Update `SYS_WAIT` to require a wait token bound to the calling task's child set. Update `SYS_MOUNT`, `SYS_UMOUNT`, `SYS_POLICY_RELOAD`, `SYS_SEND`, `SYS_RECV`, `SYS_CREATE_PORT` and filesystem mutation calls to consume authorized objects from the shared gate.
+8. Return stable `Errno` values from every failure and log denied authority with task, syscall, object class and required rights. Avoid logging user-provided buffers or secrets.
+9. In RSH, make `run` use the granted executable directory handles and pass argv without reconstructing privileged absolute paths. Keep the kernel's init-only bootstrap spawn separate and explicit.
+10. Add table-driven tests covering every syscall number, required right, wrong object type, revoked token, stale token, child-versus-nonchild wait, root mount by unprivileged shell, `/sbin/policyd` spawn denial and permitted `/bin/hello` launch. Add QEMU adversarial checks for each denial and expected errno.
+
+**Validation.** First run `cargo test -p capability -p vfs -p ulib` where supported, then `cargo build --release`, `make iso data payload`, `scripts/boot-smoke.sh` and `python3 scripts/userland-smoke.py`. Extend the QEMU script to launch real RSH, verify `/bin/hello` works, prove `/sbin/policyd` and mount/policy admin calls fail, and verify authorized init operations still succeed. Run `make run` for interactive terminal and framebuffer checks.
+
+**Done when.** Every syscall is gated by the central table or explicitly declared unprotected. Init can delegate reduced rights to RSH, RSH can run allowed user programs, and kernel tests plus QEMU show denied operations return the documented errno without changing system state.
+
 ### B13 — Extended CPU state (x87/SSE)
 
 **State.** ✅ Done. Every `CPUContext` carries a 512-byte, 16-byte-aligned `FxSaveArea` at offset 160 (pinned by compile-time assertions), and `context_switch()` saves and restores it with `fxsave64`/`fxrstor64` on every switch — eagerly, so no lazy-restore bookkeeping and no `#XF` path is needed. `hal::cpu::enable_sse()` clears `CR0.EM`, sets `CR0.MP`, and sets `CR4.OSFXSR`/`CR4.OSXMMEXCPT` on the BSP and on each AP in `init/cpu.rs`. `ulib/examples/fputest.rs` is the stress program: a naked `_start` that forwards the entry RSP so `argc` survives, a parent that spawns two workers, and workers that write distinct x87/MMX/SSE patterns, spin long enough to be preempted, then verify every register.

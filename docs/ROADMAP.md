@@ -522,7 +522,7 @@ Existing Rust shell to be ported from `std` to `#![no_std]` + `ulib` for Serix u
 | **5** | LES (Least-Elevated Security) Policy Bridge | ✅ Policy engine + audit ring + `policyd` integration; hot-reload implemented; audit pagination pending |
 | **6** | Security Bridge & Capability Enforcement | 🔄 Core enforcement operational (24 of 29 syscalls classified capability-gated); process-control gating and adversarial validation pending |
 | **7** | Hardware Enablement (SMP, IOMMU, ACPI, NVMe, XHCI) | 🔄 SMP operational; ACPI MADT/FADT/DMAR decoding, x2APIC, IPI mailboxes, MSI-X inventory; IOMMU/power/NVMe/XHCI pending |
-| **0.1.0** | **Live Userspace CLI** (multi-disk + GPT, `SYS_MOUNT`, init, `rsh`, argv, enforcement) | 🔄 **In progress.** Design locked in [USERLAND.md](USERLAND.md); B1–B2 and B13 done, B3–B12 pending |
+| **0.1.0** | **Live Userspace CLI** (multi-disk + GPT, `SYS_MOUNT`, init, `rsh`, argv, enforcement) | 🔄 **In progress.** B1–B8, B13 and the B4/B5 boot slice verified; B7, B9–B12 remain. See [next implementation plan](USERLAND.md#next-two-implementation-steps) and [QEMU evidence](USERLAND.md#b5--init-orchestration-switch-root-respawn) |
 | **8** | Userspace & MVP Deliverables (rsh shell, /proc, demo) | 📋 Re-scoped: follows the v0.1.0 milestone (kshell Ring-0 shell exists with 14 commands) |
 | **9** | Networking (VirtIO-net, zero-copy, TCP/IP) | 📋 Planned |
 | **10** | Optimization & Tooling (perf, debug, CI/CD) | 📋 Planned |
