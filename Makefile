@@ -7,8 +7,7 @@ ISO_ROOT_GDB = iso_root_gdb
 QEMU_ISO ?= $(ISO)
 LIMINE_DIR = limine
 
-# Second QEMU disk: a GPT image with two partitions, so every boot exercises
-# the multi-device and partition paths (/dev/sda whole-disk, /dev/sdb1-2).
+# Optional partition test fixture for make gptdisk.
 GPT_IMG = gpt.img
 DATA_IMG ?= data.img
 
@@ -58,7 +57,7 @@ limine:
 $(ISO_ROOT)/boot:
 	mkdir -p $@
 
-$(ISO_ROOT)/boot/kernel: kernel ext4d | $(ISO_ROOT)/boot
+$(ISO_ROOT)/boot/kernel: kernel | $(ISO_ROOT)/boot
 	cp $(KERNEL) $@
 
 $(ISO_ROOT_GDB)/boot:
@@ -171,7 +170,7 @@ payload: ext4d policyd init
 	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/bin/core
 	for name in ls cat echo; do ln $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/bin/$$name; done
 	cp $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/usr/bin/hello
-	mkdir -p $(PAYLOAD_STAGE)/root/dev $(PAYLOAD_STAGE)/root/proc $(PAYLOAD_STAGE)/root/root
+	mkdir -p $(PAYLOAD_STAGE)/root/boot $(PAYLOAD_STAGE)/root/dev $(PAYLOAD_STAGE)/root/proc $(PAYLOAD_STAGE)/root/root
 	cp payload/userland/etc/serix/policy.toml $(PAYLOAD_STAGE)/root/etc/serix/
 	dd if=/dev/zero of=$(PAYLOAD_IMG) bs=512 count=$(PAYLOAD_SECTORS) 2>/dev/null
 	printf '%s\n' \

@@ -8,9 +8,9 @@
  * - Registering block devices as /dev/sdX plus GPT partitions /dev/sdXN
  */
 
-use alloc::sync::Arc;
-use vfs::INode;
+use alloc::{string::String, sync::Arc, vec::Vec};
 use hal::serial_println;
+use vfs::INode;
 
 /*
  * init_filesystem - Initialize the filesystem stack
@@ -37,25 +37,17 @@ pub fn init_filesystem() {
 	vfs::page_cache::init_page_cache(256);
 	serial_println!("VFS: page cache initialized (256 pages)");
 
-	/* Initialize /proc/serix/cap-audit */
-	{
-		let serix_dir: Arc<dyn vfs::INode> = Arc::new(vfs::RamDir::new("serix"));
-		let audit_file: Arc<dyn vfs::INode> = Arc::new(crate::procfs::make_audit_file());
-		vfs::mount("/proc", serix_dir);
-		if let Some(serix) = vfs::lookup_path("/proc") {
-			serix.insert("cap-audit", audit_file).ok();
-		}
-		serial_println!("VFS: /proc/serix/cap-audit ready");
-	}
-
-	/* VMA manager is per-task (stored in TaskCB) */
-
-	/* Expose every block device and its GPT partitions */
-	expose_block_devices();
+	/* Mount these independently so both root replacements preserve them. */
+	let proc = Arc::new(vfs::RamDir::new("proc"));
+	let serix = Arc::new(vfs::RamDir::new("serix"));
+	serix
+		.insert("cap-audit", Arc::new(crate::procfs::make_audit_file()))
+		.unwrap();
+	proc.insert("serix", serix).unwrap();
+	vfs::mount_with_flags("/proc", proc, true);
 	for name in ["/tmp", "/root"] {
 		vfs::mount(name, Arc::new(vfs::RamDir::new(name)));
 	}
-
 }
 
 /*
@@ -66,10 +58,11 @@ pub fn init_filesystem() {
  * of the whole disk. Disks without a GPT keep only the whole-disk node, and a
  * rejected table is reported and never exposed.
  */
-fn expose_block_devices() {
+pub(super) fn expose_block_devices() -> Vec<(String, String)> {
+	let mut paths = Vec::new();
 	let Some(dev_dir) = vfs::lookup_path("/dev/") else {
 		serial_println!("VFS: /dev/ missing, block devices not exposed");
-		return;
+		return paths;
 	};
 
 	let disk_count = drivers::virtio::device_count();
@@ -95,6 +88,10 @@ fn expose_block_devices() {
 				);
 				for part in partitions {
 					let part_name = alloc::format!("{}{}", disk_name, part.number);
+					paths.push((
+						alloc::format!("/dev/{}", disk_name),
+						alloc::format!("/dev/{}", part_name),
+					));
 					let dev: Arc<dyn fs::BlockDev> = Arc::new(fs::PartitionDev::new(
 						Arc::clone(&disk),
 						part.start_lba,
@@ -135,4 +132,5 @@ fn expose_block_devices() {
 			}
 		}
 	}
+	paths
 }

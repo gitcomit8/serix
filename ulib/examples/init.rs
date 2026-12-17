@@ -16,7 +16,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 entry!(main);
 
 /* ready - Require a reply from the daemon after its filesystem probe. */
-fn ready() -> bool {
+fn ready() -> Option<bool> {
 	let request = CapabilityRef {
 		slot: 4,
 		generation: 1,
@@ -27,14 +27,17 @@ fn ready() -> bool {
 		..Default::default()
 	};
 	if send_ipc(request, &ping) != 0 {
-		return false;
+		return None;
 	}
-	wait_reply(5, 12).is_some()
+	wait_reply(5, 12).map(|reply| reply[0] != 0)
 }
 
 /* wait_reply - Bound startup even if a daemon exits before answering. */
 fn wait_reply(slot: usize, expected: i64) -> Option<[u8; IPC_MAX_DATA]> {
-	let reply = CapabilityRef { slot, generation: 1 };
+	let reply = CapabilityRef {
+		slot,
+		generation: 1,
+	};
 	let mut data = [0; IPC_MAX_DATA];
 	for _ in 0..1024 {
 		serix_yield();
@@ -56,10 +59,10 @@ extern "C" fn main(rsp: usize) -> ! {
 		.find(|path| path.trim_end_matches(|c: char| c.is_ascii_digit()) != disk);
 	let args = ["/sbin/ext4d", &root, data.unwrap_or("")];
 	let ext = serix_spawn_args(args[0], &args[..if data.is_some() { 3 } else { 2 }]);
-	if ext < 0 || !ready() {
+	let Some(has_data) = (ext > 0).then(ready).flatten() else {
 		println!("[init] ext4d unavailable or readiness timed out");
 		exit(1);
-	}
+	};
 	println!("[init] ext4d ready");
 	if serix_mount(ROOT_CAP, &root, "/", MOUNT_RDONLY) != 0 {
 		println!("[init] cannot mount {}", root);
@@ -81,7 +84,7 @@ extern "C" fn main(rsp: usize) -> ! {
 		exit(1);
 	}
 	println!("[init] policy applied ({} rules)", rules);
-	if !data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0) {
+	if !has_data || !data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0) {
 		println!("[init] no data disk, continuing");
 	}
 	loop {

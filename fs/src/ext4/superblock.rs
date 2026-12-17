@@ -88,6 +88,17 @@ impl Superblock {
 		})
 	}
 
+	/* supports_live_mount - Only serve the journal-free live disk format. */
+	pub fn supports_live_mount(&self) -> bool {
+		self.feature_incompat & INCOMPAT_EXTENTS != 0
+			&& self.feature_incompat & INCOMPAT_64BIT == 0
+			&& self.journal_inum == 0
+			&& self.log_block_size <= 2
+			&& self.blocks_per_group != 0
+			&& self.inodes_per_group != 0
+			&& matches!(self.inode_size, 128 | 256)
+	}
+
 	pub fn block_size(&self) -> usize {
 		1024 << self.log_block_size
 	}

@@ -6,7 +6,7 @@
  *
  * Port topology:
  *   Listens on:  EXT4_REQ_PORT  (0x4E00)
- *   Replies to:  EXT4_REPLY_BASE + sender_id (kernel always uses +0)
+ *   Replies to:  EXT4_REPLY_BASE (shared kernel reply port)
  */
 
 #![no_std]
@@ -620,10 +620,7 @@ ulib::entry!(main);
 /* volume - Keep journal-free live volumes independent. */
 fn volume(dev: &FdBlockDev) -> Option<State<'_>> {
 	let sb = Superblock::read(dev)?;
-	if sb.feature_incompat & fs::ext4::superblock::INCOMPAT_EXTENTS == 0
-		|| sb.feature_incompat & fs::ext4::superblock::INCOMPAT_64BIT != 0
-		|| sb.journal_block().is_some()
-	{
+	if !sb.supports_live_mount() {
 		return None;
 	}
 	let bgdt = BgDescTable::read(dev, &sb);
@@ -652,17 +649,17 @@ extern "C" fn main(rsp: usize) -> ! {
 				handle(volume, &req, &mut resp);
 			}
 		} else {
-		match req.id {
-			proto::MSG_PING => { resp.id = proto::MSG_PONG; resp.len = 1; }
-			proto::MSG_LOOKUP | proto::MSG_READ | proto::MSG_STAT |
-			proto::MSG_SIZE | proto::MSG_READDIR => handle(&mut state, &req, &mut resp),
-			_ => resp.id = u64::MAX,
-		}
+			match req.id {
+				proto::MSG_PING => {
+					resp.id = proto::MSG_PONG;
+					resp.data[0] = u8::from(data.is_some());
+				}
+				proto::MSG_LOOKUP | proto::MSG_READ | proto::MSG_STAT |
+				proto::MSG_SIZE | proto::MSG_READDIR => handle(&mut state, &req, &mut resp),
+				_ => resp.id = u64::MAX,
+			}
 		}
 		resp.len = resp.len.max(1);
-		resp.sender_id = ulib::getpid() as u64;
-		let reply_port = proto::EXT4_REPLY_BASE + req.sender_id;
-		let _ = reply_port; /* bootstrap reply capability names this fixed port */
 		send_ipc(EXT4_REPLY_CAP, &resp);
 		HEAP_POS.store(scratch, Ordering::Relaxed);
 	}

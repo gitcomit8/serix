@@ -10,8 +10,8 @@
  */
 
 use alloc::sync::Arc;
-use task::Scheduler;
 use hal::serial_println;
+use task::Scheduler;
 
 /*
  * init_scheduler - Initialize the task scheduler and spawn initial processes
@@ -58,75 +58,65 @@ pub fn init_scheduler() {
 /* boot_payload - Probe private read-only mounts, dropping rejected roots. */
 fn boot_payload() -> Result<u64, &'static str> {
 	use fs::FsDriver;
+	use vfs::INode;
 	let mut reason = "no ext2 partition with /SERIX.MRK";
-	for index in 0..drivers::virtio::device_count() {
-		let disk = alloc::format!("/dev/{}", fs::disk_name(index));
-		let Some(dev) = fs::lookup_block_device(&disk) else { continue };
-		let Ok(parts) = fs::gpt::read_gpt(&*dev, dev.sector_count()) else { continue };
-		for part in parts {
-			let path = alloc::format!("{}{}", disk, part.number);
-			let Some(dev) = fs::lookup_block_device(&path) else { continue };
-			if !fs::ext2::Ext2Driver.probe(&*dev) {
-				continue;
+	let partitions = super::filesystem::expose_block_devices();
+	for (disk, path) in &partitions {
+		let Some(dev) = fs::lookup_block_device(path) else {
+			continue;
+		};
+		if !fs::ext2::Ext2Driver.probe(&*dev) {
+			continue;
+		}
+		let Some(root) = fs::ext2::Ext2Driver.mount(dev) else {
+			continue;
+		};
+		let root = Arc::new(vfs::ReadOnlyINode::new(root));
+		if !root
+			.lookup("SERIX.MRK")
+			.is_some_and(|n| n.metadata() == vfs::FileType::File)
+		{
+			continue;
+		}
+		serial_println!("[boot] {} /SERIX.MRK", path);
+		let valid = |name| {
+			let mut magic = [0; 4];
+			root.lookup("sbin")
+				.and_then(|dir| dir.lookup(name))
+				.is_some_and(|file| {
+					file.metadata() == vfs::FileType::File
+						&& file.read(0, &mut magic) == 4
+						&& magic == *b"\x7fELF"
+				})
+		};
+		if !valid("init") {
+			reason = "missing or invalid /sbin/init";
+			continue;
+		}
+		if !valid("ext4d") {
+			reason = "missing or invalid /sbin/ext4d";
+			continue;
+		}
+		let previous = vfs::lookup_path("/").unwrap();
+		vfs::mount_with_flags("/", root, true);
+
+		let mut args = alloc::vec!["/sbin/init", disk.as_str()];
+		/* Init selects the first compatible data partition on another disk. */
+		args.extend(partitions.iter().filter_map(|(parent, candidate)| {
+			if parent == disk {
+				return None;
 			}
-			let Some(root) = fs::ext2::Ext2Driver.mount(dev) else { continue };
-			let root = Arc::new(vfs::ReadOnlyINode::new(root));
-			use vfs::INode;
-			if !root.lookup("SERIX.MRK").is_some_and(|n| n.metadata() == vfs::FileType::File) {
-				continue;
-			}
-			serial_println!("[boot] {} /SERIX.MRK", path);
-			let valid = |name| {
-				let mut magic = [0; 4];
-				root.lookup("sbin").and_then(|dir| dir.lookup(name))
-					.is_some_and(|file| file.metadata() == vfs::FileType::File
-						&& file.read(0, &mut magic) == 4 && magic == *b"\x7fELF")
-			};
-			if !valid("init") {
-				reason = "missing or invalid /sbin/init";
-				continue;
-			}
-			if !valid("ext4d") {
-				reason = "missing or invalid /sbin/ext4d";
-				continue;
-			}
-			let previous = vfs::lookup_path("/").unwrap();
-			vfs::mount_with_flags("/", root, true);
-			let partitions = ext4_partitions();
-			let mut args = alloc::vec!["/sbin/init", disk.as_str()];
-			args.extend(partitions.iter().map(|path| path.as_str()));
-			match crate::process::spawn_user_process_args(
-				"/sbin/init", 0, &args, &[],
-			) {
-				Ok(pid) => return Ok(pid),
-				Err(err) => {
-					vfs::mount("/", previous);
-					reason = err;
-				}
+			let dev = fs::lookup_block_device(candidate)?;
+			let sb = fs::ext4::Superblock::read(&*dev)?;
+			sb.supports_live_mount().then_some(candidate.as_str())
+		}));
+		match crate::process::spawn_user_process_args("/sbin/init", 0, &args, &[]) {
+			Ok(pid) => return Ok(pid),
+			Err(err) => {
+				vfs::mount("/", previous);
+				reason = err;
 			}
 		}
 	}
 	Err(reason)
-}
-
-/* ext4_partitions - Advertise supported GPT partitions in enumeration order. */
-fn ext4_partitions() -> alloc::vec::Vec<alloc::string::String> {
-	use fs::FsDriver;
-	let mut paths = alloc::vec::Vec::new();
-	for index in 0..drivers::virtio::device_count() {
-		let disk = alloc::format!("/dev/{}", fs::disk_name(index));
-		let Some(dev) = fs::lookup_block_device(&disk) else { continue };
-		let Ok(parts) = fs::gpt::read_gpt(&*dev, dev.sector_count()) else { continue };
-		for part in parts {
-			let path = alloc::format!("{}{}", disk, part.number);
-			if let Some(dev) = fs::lookup_block_device(&path) {
-				if fs::ext4::Ext4Driver.probe(&*dev)
-					&& fs::ext4::Superblock::read(&*dev).is_some_and(|sb| sb.journal_block().is_none())
-				{
-					paths.push(path);
-				}
-			}
-		}
-	}
-	paths
 }
