@@ -646,7 +646,7 @@ extern "C" fn main(_: usize) -> ! {
 		let mut resp = IpcMsg::default();
 		recv_ipc_blocking(EXT4_REQUEST_CAP, &mut req);
 		match req.id {
-			proto::MSG_PING => resp.id = proto::MSG_PONG,
+			proto::MSG_PING => { resp.id = proto::MSG_PONG; resp.len = 1; }
 			proto::MSG_LOOKUP | proto::MSG_READ | proto::MSG_STAT |
 			proto::MSG_SIZE | proto::MSG_READDIR => handle(&mut state, &req, &mut resp),
 			_ => resp.id = u64::MAX,

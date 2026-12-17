@@ -21,6 +21,10 @@ pub fn read_line() -> Option<String> {
 	let mut buf = [0u8; 1];
 	loop {
 		let n = read(STDIN_CAP, &mut buf);
+		if n > buf.len() {
+			crate::serix_yield();
+			continue;
+		}
 		if n == 0 {
 			return None;
 		}

@@ -18,6 +18,7 @@ LIMINE_URL = https://github.com/limine-bootloader/limine.git
 
 EXT4D_BIN = target/x86_64-unknown-none/release/ext4d
 INIT_BIN = target/x86_64-unknown-none/release/examples/init
+RSH_BIN ?= target/x86_64-unknown-none/release/examples/rsh
 
 # Payload disk (docs/USERLAND.md §3): partition 1 is a bootstrap volume the
 # kernel can read before ext4d exists, partition 2 is the ext4 userland that
@@ -96,7 +97,7 @@ init:
 	RUSTFLAGS="-C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
 	    -p ulib \
-	    --example init \
+	    --example init --example rsh \
 	    --release \
 	    --target x86_64-unknown-none
 
@@ -142,16 +143,18 @@ gptdisk:
 		echo "$(GPT_IMG) exists, skipping"; \
 	fi
 
-payload: ext4d init
+payload: ext4d policyd init
 	rm -rf $(PAYLOAD_STAGE)
 	mkdir -p $(PAYLOAD_STAGE)/boot/sbin \
-	         $(PAYLOAD_STAGE)/root/bin \
+	         $(PAYLOAD_STAGE)/root/sbin $(PAYLOAD_STAGE)/root/mnt $(PAYLOAD_STAGE)/root/bin \
 	         $(PAYLOAD_STAGE)/root/usr/bin \
 	         $(PAYLOAD_STAGE)/root/etc/serix \
 	         $(PAYLOAD_STAGE)/root/tmp
 	cp payload/bootstrap/SERIX.MRK $(PAYLOAD_STAGE)/boot/
 	cp $(EXT4D_BIN) $(PAYLOAD_STAGE)/boot/sbin/ext4d
 	cp $(INIT_BIN) $(PAYLOAD_STAGE)/boot/sbin/init
+	cp target/x86_64-unknown-none/release/policyd $(PAYLOAD_STAGE)/root/sbin/policyd
+	cp $(RSH_BIN) $(PAYLOAD_STAGE)/root/usr/bin/rsh
 	cp payload/userland/etc/serix/policy.toml $(PAYLOAD_STAGE)/root/etc/serix/
 	dd if=/dev/zero of=$(PAYLOAD_IMG) bs=512 count=$(PAYLOAD_SECTORS) 2>/dev/null
 	printf '%s\n' \
@@ -202,12 +205,12 @@ run-host: iso disk
 	  QEMU_CORES=$(HOST_QEMU_CORES) QEMU_THREADS=$(HOST_QEMU_THREADS) \
 	  QEMU_MAXCPUS=$(HOST_QEMU_MAXCPUS)
 
-run-nographic: iso disk gptdisk
+run-nographic: iso disk payload
 	qemu-system-x86_64 $(QEMU_COMMON) -nographic
 
 run-gdb: QEMU_ISO = $(ISO_GDB)
 
-run-gdb: $(ISO_GDB) disk gptdisk
+run-gdb: $(ISO_GDB) disk payload
 	qemu-system-x86_64 $(QEMU_COMMON) -serial stdio \
 		-s -S -d int,cpu_reset -no-reboot
 
