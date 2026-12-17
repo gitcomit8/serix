@@ -115,7 +115,7 @@ def test(work):
     ]:
         disks = [DATA] if path is None else [replace_file(work, path, replacement)]
         with guest(work, disks) as (expect, _):
-            boot = expect("starting kshell")
+            boot = expect("recovery kshell ready")
             assert boot.count(reason) == 3 and "[SPAWN]" not in boot
         print("PASS recovery", path or "without payload", flush=True)
     probe = "target/x86_64-unknown-none/release/examples/volumetest"
@@ -139,7 +139,7 @@ def test(work):
         expect("rsh exited 132, restarting", 2)
     print("PASS user fault and respawn", flush=True)
     with guest(work, [replace_file(work, "/sbin/ext4d", crash)]) as (expect, _):
-        assert "ext4d unavailable" in expect("starting recovery kshell")
+        assert "ext4d unavailable" in expect("recovery kshell ready")
     print("PASS daemon failure before readiness", flush=True)
 
 

@@ -63,6 +63,7 @@ pub unsafe extern "C" fn kshell_task() -> ! {
 	x86_64::instructions::interrupts::enable();
 
 	graphics::kprintln!();
+	hal::serial_println!("[boot] recovery kshell ready");
 	graphics::kprintln!("=== Serix kshell ===");
 	graphics::kprintln!("Type 'help' for commands.");
 	graphics::kprintln!();
