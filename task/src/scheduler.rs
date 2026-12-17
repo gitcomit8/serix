@@ -562,13 +562,11 @@ pub fn restore_priority(task: &Arc<Mutex<TaskCB>>) {
  */
 pub fn inject_direct_message(receiver: &Arc<Mutex<TaskCB>>, msg: Arc<ipc_types::Message>) {
 	/* Store message pointer in receiver's CPUContext for register transfer */
-	let msg_ptr = Arc::into_raw(Arc::clone(&msg)) as u64;
+	let msg_ptr = Arc::into_raw(msg) as u64;
 	let mut task = receiver.lock();
 	task.context.ipc_msg_ptr = msg_ptr;
 	task.context.ipc_msg_valid = true;
 	drop(task);
-	/* Forget the Arc — context_switch + consumer will reclaim it */
-	core::mem::forget(msg);
 }
 
 /*

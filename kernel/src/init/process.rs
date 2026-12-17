@@ -210,6 +210,8 @@ pub fn init_boot_task() -> Arc<spin::Mutex<task::TaskCB>> {
 	task::scheduler::get_per_cpu_run_queue(0).lock().current = Some(Arc::clone(&boot_task));
 
 	/* Pre-create IPC ports for ext4d (auto-inserts into boot task's cspace) */
+	ipc::IPC_GLOBAL.create_port(0x5000);
+	ipc::IPC_GLOBAL.create_port(0x5001);
 	let (ext4_req_port, _ext4_req_cap) =
 		ipc::IPC_GLOBAL.create_port(fs::ext4::ipc::EXT4_REQ_PORT);
 	let (ext4_reply_port, _ext4_reply_cap) =

@@ -9,6 +9,17 @@ use crate::BlockDev;
 
 pub const EXT2_MAGIC: u16 = 0xEF53;
 
+/*
+ * Incompatible feature flags (feature_incompat, superblock offset 0x60).
+ *
+ * EXTENTS tells us the volume was formatted for ext4-style block mapping.
+ * The ext2 driver cannot parse extents, and ext4 uses this bit as its
+ * primary discriminator, so the ext2 probe must reject it — otherwise an
+ * ext4 volume gets claimed by ext2 (registry order: fat32, ext2, ext4)
+ * and every later read misinterprets extent trees as indirect blocks.
+ */
+pub const INCOMPAT_EXTENTS: u32 = 0x0040;
+
 /* Superblock lives at byte offset 1024 = sector 2 */
 const SUPERBLOCK_SECTOR: u64 = 2;
 
@@ -33,6 +44,7 @@ pub struct Superblock {
 	pub magic: u16,      /* 0xEF53 */
 	pub inode_size: u16, /* 128 for ext2 rev 0, ≥128 for rev 1 */
 	pub first_ino: u32,  /* first non-reserved inode (usually 11) */
+	pub feature_incompat: u32, /* incompatible features (extents etc.) */
 }
 
 impl Superblock {
@@ -72,6 +84,7 @@ impl Superblock {
 		let inodes_per_group = u32::from_le_bytes(raw[40..44].try_into().ok()?);
 		let inode_size = u16::from_le_bytes(raw[88..90].try_into().ok()?);
 		let first_ino = u32::from_le_bytes(raw[84..88].try_into().ok()?);
+		let feature_incompat = u32::from_le_bytes(raw[96..100].try_into().ok()?);
 
 		Some(Superblock {
 			inodes_count,
@@ -85,6 +98,7 @@ impl Superblock {
 			magic,
 			inode_size,
 			first_ino,
+			feature_incompat,
 		})
 	}
 

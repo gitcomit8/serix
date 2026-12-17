@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Run after make iso data payload. All disk mutations use private copies."""
+import os
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+PAYLOAD = Path("payload.img")
+DATA = Path("data.img")
+
+
+@contextmanager
+def guest(work, disks, cpus=4):
+    log = work / "serial"
+    log.write_text("")
+    monitor = work / "monitor"
+    cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max",
+           "-m", "4G", "-smp", str(cpus), "-boot", "d", "-cdrom", "serix.iso",
+           "-device", "intel-iommu", "-no-reboot", "-display", "none",
+           "-serial", f"file:{log}", "-monitor", f"unix:{monitor},server,nowait"]
+    for i, disk in enumerate(disks):
+        cmd += ["-drive", f"file={disk},if=none,format=raw,id=d{i},snapshot=on",
+                "-device", f"virtio-blk-pci,drive=d{i},disable-legacy=on"]
+    proc = subprocess.Popen(cmd)
+
+    def expect(marker, count=1):
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            text = log.read_text(errors="replace")
+            if proc.poll() is not None or re.search(r"panic|KERNEL OOPS|double fault", text, re.I):
+                break
+            if text.count(marker) >= count:
+                return text
+            time.sleep(.05)
+        raise AssertionError(f"waiting for {marker!r} x{count}\n{text[-1600:]}")
+
+    try:
+        yield expect, monitor
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+def keyboard(mon, line):
+    special = {" ": "spc", "/": "slash", "-": "minus", "\n": "ret",
+               "$": "shift-4", "?": "shift-slash"}
+    for char in line + "\n":
+        key = special.get(char, "shift-" + char.lower() if char.isupper() else char)
+        mon.sendall(f"sendkey {key} 15\n".encode())
+        mon.recv(4096)
+        time.sleep(.06)
+
+
+def replace_file(work, path, replacement=None, root=False, data=False):
+    start, length = (34816, 159744) if root else (2048, 32768)
+    if data:
+        start, length = 2048, 126976
+    disk = work / ("data.img" if data else "modified.img")
+    part = work / "part.img"
+    shutil.copyfile(DATA if data else PAYLOAD, disk)
+    with disk.open("r+b") as image:
+        image.seek(start * 512)
+        part.write_bytes(image.read(length * 512))
+        commands = [f"rm {path}"]
+        if replacement:
+            commands.append(f"write {replacement} {path}")
+        for command in commands:
+            subprocess.run(["debugfs", "-w", "-R", command, part],
+                           check=True, capture_output=True)
+        image.seek(start * 512)
+        image.write(part.read_bytes())
+    return disk
+
+
+def test(work):
+    with guest(work, [DATA, PAYLOAD]) as (expect, monitor):
+        boot = expect("rsh> ")
+        assert boot.count("[SPAWN]") == 4 and "kshell" not in boot
+        assert "/dev/sdb2 -> / (read-only)" in boot and "/dev/sda1 -> /mnt" in boot
+        assert boot.index("ext4d ready") < boot.index("policy applied")
+        commands = [
+            ("ls -i /bin", " core"), ("ls /usr/bin", "\nrsh\n"),
+            ("ls /", "\nsbin\n"), ("ls /tmp", "status=0"), ("ls /root", "status=0"),
+            ("ls /mnt", "lost+found"), ("run hello Ayaan", "Hello, Ayaan! argc=2"),
+            ("run hello Ayaan again", "Hello, Ayaan! argc=3"),
+            ("run missing", "not found"), ("echo $?", "\n127\n"),
+            ("exit 7", "rsh exited 7, restarting"),
+        ]
+        commands += [("exit", "rsh exited 0, restarting")] * int(os.getenv("RESPAWNS", "0"))
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.connect(str(monitor))
+            mon.recv(4096)
+            for n, (command, result) in enumerate(commands, 2):
+                keyboard(mon, command)
+                output = expect("rsh> ", n).split("rsh> ")[-2]
+                assert result in output, output
+                if command == "ls -i /bin":
+                    inos = re.findall(r"^(\d+) (?:ls|cat|echo|core)$", output, re.M)
+                    assert len(inos) == 4 and len(set(inos)) == 1, output
+    print("PASS normal boot, shell commands and respawn", flush=True)
+    for disks, check in [([PAYLOAD], "no data disk"), ([PAYLOAD, DATA], "/dev/sdb1 -> /mnt")]:
+        with guest(work, disks, 1) as (expect, _):
+            boot = expect("rsh> ")
+            assert "/dev/sda2 -> / (read-only)" in boot and check in boot
+        print("PASS", check, flush=True)
+    for path, replacement, reason in [
+        (None, None, "no ext2 partition"), ("/SERIX.MRK", None, "no ext2 partition"),
+        ("/sbin/init", "payload/bootstrap/SERIX.MRK", "invalid /sbin/init"),
+        ("/sbin/ext4d", None, "invalid /sbin/ext4d"),
+    ]:
+        disks = [DATA] if path is None else [replace_file(work, path, replacement)]
+        with guest(work, disks) as (expect, _):
+            boot = expect("recovery kshell ready")
+            assert boot.count(reason) == 3 and "[SPAWN]" not in boot
+        print("PASS recovery", path or "without payload", flush=True)
+    probe = "target/x86_64-unknown-none/release/examples/volumetest"
+    test_data = replace_file(work, "/probe", "payload/bootstrap/SERIX.MRK", data=True)
+    test_payload = replace_file(work, "/usr/bin/probe", probe, root=True)
+    with guest(work, [test_data, test_payload]) as (expect, monitor):
+        expect("rsh> ")
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.connect(str(monitor))
+            mon.recv(4096)
+            keyboard(mon, "run probe")
+            result = expect("rsh> ", 2)
+            assert "restricted admin verified" in result, result[-800:]
+    print("PASS mount isolation and data write", flush=True)
+    # Exercise an actual user exception via a test ELF, not a production shell command.
+    crash = work / "crash"
+    subprocess.run(["as", "--64", "-o", work / "crash.o"], check=True,
+                   input=b".global _start\n_start: ud2\n")
+    subprocess.run(["ld", "-Ttext=0x200000", "-o", crash, work / "crash.o"], check=True)
+    with guest(work, [replace_file(work, "/usr/bin/rsh", crash, root=True)]) as (expect, _):
+        expect("rsh exited 132, restarting", 2)
+    print("PASS user fault and respawn", flush=True)
+    with guest(work, [replace_file(work, "/sbin/ext4d", crash)]) as (expect, _):
+        assert "ext4d unavailable" in expect("recovery kshell ready")
+    print("PASS daemon failure before readiness", flush=True)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        test(Path(tmp))

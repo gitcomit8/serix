@@ -37,6 +37,16 @@ const EXT4_EXTENTS_FL: u32 = 0x0008_0000;
 const EXT4_FT_DIR: u8 = 2;
 const EXT4_FT_REG_FILE: u8 = 1;
 
+/*
+ * JOURNAL_INO - inode number reserved for the journal inode.
+ *
+ * mke2fs reserves inode 8 for the journal and starts allocating ordinary
+ * inodes at 11 (s_first_ino). We mirror that so Superblock::journal_inum is
+ * non-zero on mkfs'd volumes, which is the authoritative "has journal" signal
+ * read back by Superblock::journal_block().
+ */
+const JOURNAL_INO: u32 = 8;
+
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -169,7 +179,7 @@ fn write_superblock(dev: &dyn BlockDev, layout: &LayoutResult) {
 	raw[16..20].copy_from_slice(
 		&layout
 			.inode_count
-			.saturating_sub(2) /* inodes 1,2 used */
+			.saturating_sub(3) /* inodes 1, 2, 8 reserved (unallocated, root, journal) */
 			.to_le_bytes(),
 	);
 
@@ -197,6 +207,14 @@ fn write_superblock(dev: &dyn BlockDev, layout: &LayoutResult) {
 
 	/* s_feature_compat (offset 92) — has_journal */
 	raw[92..96].copy_from_slice(&super::superblock::COMPAT_HAS_JOURNAL.to_le_bytes());
+
+	/*
+	 * s_journal_inum (offset 0xE0 = 224): inode number of the journal inode.
+	 * This is the authoritative "has journal" signal read back by
+	 * Superblock::journal_block(); without it a journaled mkfs volume would
+	 * be misread as journal-less. Reserve inode 8 (the mke2fs convention).
+	 */
+	raw[224..228].copy_from_slice(&JOURNAL_INO.to_le_bytes());
 
 	/* s_desc_size (offset 254) */
 	raw[254..256].copy_from_slice(&32u16.to_le_bytes());
@@ -265,8 +283,8 @@ fn init_inode_bitmap(dev: &dyn BlockDev, layout: &LayoutResult) {
 	let bsz = layout.block_size;
 	let mut bitmap = alloc::vec![0u8; bsz];
 
-	/* Reserve inodes 1 (unallocated) and 2 (root) */
-	for ino in [1u32, 2] {
+	/* Reserve inodes 1 (unallocated), 2 (root), and 8 (journal) */
+	for ino in [1u32, 2, JOURNAL_INO] {
 		let byte = (ino as usize / 8) % bsz;
 		let bit = (ino as usize % 8) as usize;
 		bitmap[byte] |= 1 << bit;
@@ -452,6 +470,7 @@ impl Superblock {
 			first_ino: layout.first_ino,
 			feature_incompat: INCOMPAT_EXTENTS,
 			feature_compat: 0,
+			journal_inum: JOURNAL_INO,
 			desc_size: 32,
 		}
 	}

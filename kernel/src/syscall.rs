@@ -289,7 +289,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 		SYS_MMAP => SyscallAuthorization::Capability { rights: Rights::MMAP },
 		SYS_MUNMAP => SyscallAuthorization::Capability { rights: Rights::MUNMAP },
 		SYS_FILE_READ => SyscallAuthorization::Capability { rights: Rights::READ },
-		SYS_POLICY_RELOAD => SyscallAuthorization::Unprotected,
+		SYS_POLICY_RELOAD => SyscallAuthorization::Capability { rights: Rights::PLATFORM_ADMIN },
 		SYS_SEND => SyscallAuthorization::Capability { rights: Rights::SEND },
 		SYS_RECV | SYS_RECV_BLOCK => SyscallAuthorization::Capability { rights: Rights::RECV },
 		SYS_CREATE_PORT | SYS_CREATE_NOTIFICATION_PORT => SyscallAuthorization::Capability { rights: Rights::CONTROL },
@@ -434,6 +434,10 @@ fn resolve_path_capability(
  * - Sets SFMASK to mask interrupts during syscall entry
  */
 pub fn init_syscalls() {
+	task::USER_FAULT_HOOK.call_once(|| |code| {
+		syscall_dispatcher(SYS_EXIT, code as u64, 0, 0, 0, 0);
+		unreachable!()
+	});
 	/* Enable System Call Extensions (SCE) in EFER */
 	unsafe {
 		let mut efer = Efer::read();
@@ -509,6 +513,10 @@ unsafe extern "C" fn syscall_entry() {
 
 		/* 2. Align stack to 16 bytes */
 		"and rsp, ~0xF",
+		/* Preserve user RSP on this task's stack across blocking dispatch.
+		 * The next syscall on this CPU overwrites the per-CPU scratch slot. */
+		"push qword ptr gs:[16]",
+		"swapgs",
 
 		/* 3. Save User Context (The "Trap Frame") */
 		/* We must save registers that we clobber or that the ABI expects preserved */
@@ -576,8 +584,7 @@ unsafe extern "C" fn syscall_entry() {
 		"pop r11",               /* User RFLAGS */
 
 		/* 7. Return to Userspace */
-		"mov rsp, gs:[16]",      /* Restore User Stack */
-		"swapgs",                /* Restore User GS */
+		"pop rsp",
 		"sysretq",
 		syscall_handler = sym syscall_dispatcher,
 	);
@@ -679,6 +686,10 @@ extern "C" fn syscall_dispatcher(
 			 * then context-switches away. Never returns to the caller.
 			 */
 			let status = arg1 as i32;
+			if task::scheduler::current_task_arc().is_some_and(|t| t.lock().name == "init") {
+				hal::serial_println!("[boot] init exited, starting recovery kshell");
+				crate::kshell::spawn_kshell().expect("recovery shell");
+			}
 			hal::serial_println!("[SYSCALL] SYS_EXIT status={}", status);
 
 			x86_64::instructions::interrupts::without_interrupts(|| {
@@ -701,7 +712,7 @@ extern "C" fn syscall_dispatcher(
 				/* Wake parent if it is blocked in SYS_WAIT4 */
 				let parent_id = old_arc.lock().parent_id;
 				if parent_id != 0 {
-					if let Some(par) = task::scheduler::find_task_by_id(parent_id) {
+					if let Some(par) = CHILD_WAITERS.lock().remove(&parent_id) {
 						let waiting = par.lock().waiting_for_child;
 						if waiting {
 							par.lock().waiting_for_child = false;
@@ -749,13 +760,6 @@ extern "C" fn syscall_dispatcher(
 						fx: task::FxSaveArea::new(),
 					};
 					unsafe {
-						/*
-						 * Restore normal kernel GS state before context_switch.
-						 * syscall_entry swapgs'd GS_BASE to PER_CPU_DATA; we must
-						 * swap back (GS_BASE→0, KernelGsBase→PER_CPU_DATA) so that
-						 * user_entry_trampoline always sees GS_BASE=0.
-						 */
-						core::arch::asm!("swapgs");
 						task::context_switch::context_switch(
 							core::ptr::addr_of_mut!(DUMMY_CTX),
 							new_ctx,
@@ -840,25 +844,10 @@ extern "C" fn syscall_dispatcher(
 				x86_64::instructions::interrupts::without_interrupts(|| {
 					if let Some(arc) = task::scheduler::current_task_arc() {
 						arc.lock().waiting_for_child = true;
-					}
-					/*
-					 * Restore normal kernel GS before blocking. syscall_entry
-					 * swapgs'd GS_BASE to PER_CPU_DATA; swap back so that
-					 * user_entry_trampoline (reached via context_switch inside
-					 * block_current_and_switch) always sees GS_BASE=0.
-					 */
-					unsafe {
-						core::arch::asm!("swapgs");
+						CHILD_WAITERS.lock().insert(task_id, arc);
 					}
 					task::block_current_and_switch();
-					/*
-					 * When this task is woken and rescheduled, execution
-					 * resumes here — still inside the syscall handler, so
-					 * we must re-establish the syscall GS state.
-					 */
-					unsafe {
-						core::arch::asm!("swapgs");
-					}
+
 				});
 			}
 		}
@@ -898,10 +887,20 @@ extern "C" fn syscall_dispatcher(
 			let envp: alloc::vec::Vec<&str> = envs.iter().map(|e| e.as_str()).collect();
 
 			let parent_id = task::scheduler::current_task_id();
+			if !task::scheduler::current_task_arc().is_some_and(|t| t.lock().name == "init") {
+				let Some(name) = path.strip_prefix("/bin/").or_else(|| path.strip_prefix("/usr/bin/")) else {
+					return ERRNO_EPERM;
+				};
+				if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+					return ERRNO_EPERM;
+				}
+			}
 			match crate::process::spawn_user_process_args(&path, parent_id, &argv, &envp) {
 				Ok(child_id) => child_id,
 				Err(msg) => {
-					hal::serial_println!("[SPAWN] failed: {}", msg);
+					if msg != "spawn: path not found" {
+						hal::serial_println!("[SPAWN] failed: {}", msg);
+					}
 					ERRNO_ENOENT
 				}
 			}
@@ -922,36 +921,32 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 
-			let parent_ino = match resolve_path_capability(
-				arg1 as usize, arg2 as u32,
-				path_ptr, path_len,
-				capability::Rights::LOOKUP,
-			) {
-				Ok(inode) => inode,
+			let parent = match authorize_current_inode(arg1 as usize, arg2 as u32,
+				capability::Rights::LOOKUP) {
+				Ok(node) => node,
 				Err(errno) => return errno,
 			};
-
-			let path_str = match core::str::from_utf8(unsafe { core::slice::from_raw_parts(path_ptr, path_len) }) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
+			let path = match copy_user_string(arg3, path_len) {
+				Ok(path) => path,
+				Err(errno) => return errno,
 			};
-
-			/* Extract filename from path */
-			let filename = match path_str.rfind('/') {
-				Some(0) => &path_str[1..],
-				Some(pos) => &path_str[pos + 1..],
-				None => path_str,
-			};
-
-			/* Try to open existing file in parent directory */
-			match parent_ino.lookup(filename) {
-				Some(child) => {
-					let task_id = task::scheduler::current_task_id();
-					let fd = crate::fd::insert_inode(task_id, child, capability::Rights::READ | capability::Rights::WRITE | capability::Rights::SEEK);
-					fd
+			let node = if path.starts_with('/') {
+				if !vfs::lookup_path("/").is_some_and(|root| Arc::ptr_eq(&parent, &root)) {
+					return ERRNO_EPERM;
 				}
-				None => ERRNO_ENOENT,
+				vfs::lookup_path(&path)
+			} else if !path.contains('/') {
+				parent.lookup(&path)
+			} else {
+				return ERRNO_EINVAL;
+			};
+			let Some(child) = node else { return ERRNO_ENOENT };
+			/* Raw devices are delegated explicitly at service launch. */
+			if child.metadata() == vfs::FileType::Device {
+				return ERRNO_EPERM;
 			}
+			let rights = capability::Rights::READ | capability::Rights::WRITE | capability::Rights::SEEK;
+			crate::fd::insert_inode(task::scheduler::current_task_id(), child, rights)
 		}
 
 		SYS_CLOSE => {
@@ -991,7 +986,7 @@ extern "C" fn syscall_dispatcher(
 
 		SYS_YIELD => {
 			/* Yield system call: voluntarily give up CPU */
-			task::preempt_executor();
+			task::task_yield();
 			0 /* Success */
 		}
 		SYS_SEND => {
@@ -1098,16 +1093,7 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 
-			let msg = x86_64::instructions::interrupts::without_interrupts(|| {
-				unsafe {
-					core::arch::asm!("swapgs");
-				}
-				let m = port.receive_blocking();
-				unsafe {
-					core::arch::asm!("swapgs");
-				}
-				m
-			});
+			let msg = port.receive_blocking();
 
 			unsafe {
 				core::ptr::copy_nonoverlapping(
@@ -1352,7 +1338,7 @@ extern "C" fn syscall_dispatcher(
 				let (ref name, ref ft) = entries[index];
 				let name_bytes = name.as_bytes();
 				/* reclen = 8+8+2+1 + name + nul, aligned to 8 */
-				let base = 19usize + name_bytes.len();
+				let base = 20usize + name_bytes.len();
 				let reclen = (base + 7) & !7;
 
 				if written + reclen > buf_len {
@@ -1368,7 +1354,9 @@ extern "C" fn syscall_dispatcher(
 				slot.fill(0);
 
 				/* d_ino (u64 at offset 0) */
-				slot[0..8].copy_from_slice(&(index as u64 + 1).to_le_bytes());
+				let ino = file.inode.lookup(name).and_then(|n| n.ino())
+					.map(u64::from).unwrap_or(index as u64 + 1);
+				slot[0..8].copy_from_slice(&ino.to_le_bytes());
 				/* d_off (u64 at offset 8) — offset to next entry */
 				slot[8..16].copy_from_slice(&((index + 1) as u64).to_le_bytes());
 				/* d_reclen (u16 at offset 16) */
@@ -1843,6 +1831,10 @@ extern "C" fn syscall_dispatcher(
 		}
 
 		SYS_POLICY_RELOAD => {
+			if let Err(errno) = authorize_current_inode(arg1 as usize, arg2 as u32,
+				capability::Rights::PLATFORM_ADMIN) {
+				return errno;
+			}
 			/*
 			 * Reload policy from config file.
 			 * arg1: parent_cap_slot, arg2: parent_cap_gen
@@ -1921,3 +1913,8 @@ extern "C" fn syscall_dispatcher(
 		}
 	}
 }
+
+
+/* Blocked parents are absent from the runnable queue. */
+static CHILD_WAITERS: spin::Mutex<alloc::collections::BTreeMap<u64, Arc<spin::Mutex<task::TaskCB>>>> =
+	spin::Mutex::new(alloc::collections::BTreeMap::new());

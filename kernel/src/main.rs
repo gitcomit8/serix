@@ -134,11 +134,6 @@ pub extern "C" fn _start() -> ! {
 	init::filesystem::init_filesystem();
 
 	/* ------------------------------------------------------------------ */
-	/* LES bridge: load default deny policy (after /proc is created)        */
-	/* ------------------------------------------------------------------ */
-	les_bridge::init_default_policy();
-
-	/* ------------------------------------------------------------------ */
 	/* Phase 5: Scheduler initialization                                    */
 	/* ------------------------------------------------------------------ */
 	let core_info = hal::topology::get_core_type_info();

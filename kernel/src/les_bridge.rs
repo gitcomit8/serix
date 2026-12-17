@@ -157,25 +157,6 @@ pub fn evaluate(path: &str, rights: Rights) -> bool {
 }
 
 /* ------------------------------------------------------------------ */
-/*  Initialize with default deny rules                                   */
-/* ------------------------------------------------------------------ */
-
-/// Set up the default policy at boot.
-///
-/// Denies access to sensitive paths:
-///   - /etc/shadow (password hashes)
-///   - /proc/serix/cap-audit (audit log — admin only)
-///
-/// Allows everything else.
-pub fn init_default_policy() {
-	let rules = vec![
-		PolicyRule::deny("/etc/shadow"),
-		PolicyRule::deny("/proc/serix/cap-audit"),
-	];
-	set_policy(rules);
-}
-
-/* ------------------------------------------------------------------ */
 /*  TOML config parsing                                                */
 /* ------------------------------------------------------------------ */
 

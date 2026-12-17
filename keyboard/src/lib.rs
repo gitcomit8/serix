@@ -94,13 +94,41 @@ static INPUT_BUF: Mutex<RingBuffer> = Mutex::new(RingBuffer::new());
  * Ignores break codes (key release events).
  */
 pub fn handle_scancode(scancode: u8) {
-	// Ignore break codes (bit 7 set)
+	use core::sync::atomic::{AtomicU8, Ordering};
+	static SHIFT: AtomicU8 = AtomicU8::new(0);
+	let key = scancode & 0x7f;
+	if key == 0x2a || key == 0x36 {
+		let bit = if key == 0x2a { 1 } else { 2 };
+		if scancode == key {
+			SHIFT.fetch_or(bit, Ordering::Relaxed);
+		} else {
+			SHIFT.fetch_and(!bit, Ordering::Relaxed);
+		}
+		return;
+	}
 	if scancode & 0x80 != 0 {
 		return;
 	}
 
 	// Translate and buffer printable characters
 	if let Some(&ascii) = SCANDCODE_TO_ASCII.get(scancode as usize) {
+		let ascii = if SHIFT.load(Ordering::Relaxed) == 0 {
+			ascii
+		} else {
+			match scancode {
+				2..=13 => b"!@#$%^&*()_+"[(scancode - 2) as usize],
+				26 => b'{',
+				27 => b'}',
+				39 => b':',
+				40 => b'"',
+				41 => b'~',
+				43 => b'|',
+				51 => b'<',
+				52 => b'>',
+				53 => b'?',
+				_ => ascii.to_ascii_uppercase(),
+			}
+		};
 		if ascii != 0 {
 			// Push to ring buffer (interrupt safe)
 			x86_64::instructions::interrupts::without_interrupts(|| {
