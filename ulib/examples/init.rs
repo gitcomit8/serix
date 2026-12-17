@@ -38,7 +38,10 @@ extern "C" fn main(rsp: usize) -> ! {
 	let disk = core::str::from_utf8(arg(1).unwrap()).unwrap();
 	let root = format!("{}2", disk);
 	println!("[init] payload {}", disk);
-	let ext = serix_spawn_args("/sbin/ext4d", &["/sbin/ext4d", &root]);
+	let data = (2..argc()).filter_map(|i| core::str::from_utf8(arg(i)?).ok())
+		.find(|path| path.trim_end_matches(|c: char| c.is_ascii_digit()) != disk);
+	let args = ["/sbin/ext4d", &root, data.unwrap_or("")];
+	let ext = serix_spawn_args(args[0], &args[..if data.is_some() { 3 } else { 2 }]);
 	if ext < 0 || !ready() {
 		println!("[init] ext4d unavailable or readiness timed out");
 		exit(1);
@@ -48,16 +51,15 @@ extern "C" fn main(rsp: usize) -> ! {
 		println!("[init] cannot mount {}", root);
 		exit(1);
 	}
-	let data = if disk == "/dev/sda" { "/dev/sdb" } else { "/dev/sda" };
-	if serix_mount(ROOT_CAP, data, "/mnt", 0) != 0 {
-		println!("[init] no data disk, continuing");
-	}
 	let policy = serix_spawn("/sbin/policyd");
 	if policy < 0 || serix_policy_reload(ROOT_CAP, "/etc/serix/policy.toml") != 0 {
 		println!("[init] policy setup failed");
 		exit(1);
 	}
 	println!("[init] policy applied");
+	if !data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0) {
+		println!("[init] no data disk, continuing");
+	}
 	loop {
 		let shell = serix_spawn("/usr/bin/rsh");
 		if shell < 0 {

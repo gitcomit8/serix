@@ -617,25 +617,26 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 
 ulib::entry!(main);
 
-extern "C" fn main(_: usize) -> ! {
-	let dev = FdBlockDev { cap: EXT4_DEVICE_CAP };
-
-	/* Parse ext4 superblock */
-	let sb = match Superblock::read(&dev) {
-		Some(s) => s,
-		None => ulib::exit(2),
-	};
-	let bgdt = BgDescTable::read(&dev, &sb);
-
-	/* Live payloads have no journal. Never replay or write to this volume. */
+/* volume - Keep journal-free live volumes independent. */
+fn volume(dev: &FdBlockDev) -> Option<State<'_>> {
+	let sb = Superblock::read(dev)?;
 	if sb.feature_incompat & fs::ext4::superblock::INCOMPAT_EXTENTS == 0
 		|| sb.feature_incompat & fs::ext4::superblock::INCOMPAT_64BIT != 0
 		|| sb.journal_block().is_some()
 	{
-		ulib::exit(3);
+		return None;
 	}
-	let journal = Journal::new(sb.block_size() as u32, 0, proto::JOURNAL_BLOCKS);
-	let mut state = State { dev: &dev, sb, bgdt, journal };
+	let bgdt = BgDescTable::read(dev, &sb);
+	let journal = Journal::new(sb.block_size() as u32, 0, 0);
+	Some(State { dev, sb, bgdt, journal })
+}
+
+extern "C" fn main(rsp: usize) -> ! {
+	unsafe { ulib::capture_args(rsp) };
+	let dev = FdBlockDev { cap: EXT4_DEVICE_CAP };
+	let mut state = volume(&dev).unwrap_or_else(|| ulib::exit(2));
+	let data_dev = FdBlockDev { cap: ulib::CapabilityRef { slot: 6, generation: 1 } };
+	let mut data = if ulib::argc() > 2 { volume(&data_dev) } else { None };
 	/* Requests borrow state and return inline bytes. Reuse their scratch
 	 * allocations after each reply, retaining the superblock and BGDT. */
 	let scratch = HEAP_POS.load(Ordering::Relaxed);
@@ -645,12 +646,20 @@ extern "C" fn main(_: usize) -> ! {
 		let mut req = IpcMsg::default();
 		let mut resp = IpcMsg::default();
 		recv_ipc_blocking(EXT4_REQUEST_CAP, &mut req);
+		if req.id & proto::DATA_VOLUME != 0 {
+			req.id &= !proto::DATA_VOLUME;
+			if let Some(volume) = &mut data {
+				handle(volume, &req, &mut resp);
+			}
+		} else {
 		match req.id {
 			proto::MSG_PING => { resp.id = proto::MSG_PONG; resp.len = 1; }
 			proto::MSG_LOOKUP | proto::MSG_READ | proto::MSG_STAT |
 			proto::MSG_SIZE | proto::MSG_READDIR => handle(&mut state, &req, &mut resp),
 			_ => resp.id = u64::MAX,
 		}
+		}
+		resp.len = resp.len.max(1);
 		resp.sender_id = ulib::getpid() as u64;
 		let reply_port = proto::EXT4_REPLY_BASE + req.sender_id;
 		let _ = reply_port; /* bootstrap reply capability names this fixed port */

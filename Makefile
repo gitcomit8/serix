@@ -10,6 +10,7 @@ LIMINE_DIR = limine
 # Second QEMU disk: a GPT image with two partitions, so every boot exercises
 # the multi-device and partition paths (/dev/sda whole-disk, /dev/sdb1-2).
 GPT_IMG = gpt.img
+DATA_IMG ?= data.img
 
 LIMINE_BRANCH = v10.x-binary
 LIMINE_URL = https://github.com/limine-bootloader/limine.git
@@ -133,6 +134,18 @@ disk:
 		echo "disk.img already ext2, skipping format"; \
 	fi
 
+# Keep the persistent data disk separate from the legacy ext2 test image.
+.PHONY: data
+data:
+	@if [ ! -e "$(DATA_IMG)" ]; then \
+		set -e; tmp="$(DATA_IMG).tmp"; \
+		truncate -s 64M "$$tmp"; \
+		printf 'label: gpt\nstart=2048, size=126976, type=linux, name="serix-data"\n' | sfdisk --quiet "$$tmp"; \
+		mke2fs -q -F -t ext4 -b 1024 -O ^has_journal,^64bit,^metadata_csum,^dir_index \
+		  -E offset=1048576 "$$tmp" 63488; \
+		mv "$$tmp" "$(DATA_IMG)"; \
+	fi
+
 gptdisk:
 	@if [ ! -f $(GPT_IMG) ]; then \
 		dd if=/dev/zero of=$(GPT_IMG) bs=1M count=64 2>/dev/null; \
@@ -189,28 +202,28 @@ HOST_QEMU_MAXCPUS ?= $(shell expr $(HOST_QEMU_SOCKETS) \* $(HOST_QEMU_CORES) \* 
 QEMU_COMMON = -machine q35,accel=$(QEMU_ACCEL) -cpu $(QEMU_CPU) -m 4G \
 	-smp cpus=$(QEMU_SMP_CPUS),sockets=$(QEMU_SOCKETS),cores=$(QEMU_CORES),threads=$(QEMU_THREADS),maxcpus=$(QEMU_MAXCPUS) \
 	-boot d -cdrom $(QEMU_ISO) \
-	-drive file=disk.img,if=none,format=raw,id=x0 \
+	-drive file=$(DATA_IMG),if=none,format=raw,id=x0 \
 	-device virtio-blk-pci,drive=x0,disable-legacy=on,disable-modern=off \
 	-drive file=$(PAYLOAD_IMG),readonly=on,if=none,format=raw,id=x1 \
 	-device virtio-blk-pci,drive=x1,disable-legacy=on,disable-modern=off $(QEMU_IOMMU)
 
-run: iso disk payload
+run: iso data payload
 	qemu-system-x86_64 $(QEMU_COMMON) -serial stdio
 
 # KVM host CPU passthrough with the host's socket/core/thread counts. The
 # kernel currently supports 16 online CPUs; excess host logical CPUs are capped.
-run-host: iso disk
+run-host: iso data
 	$(MAKE) run QEMU_ACCEL=kvm QEMU_CPU=host \
 	  QEMU_SMP_CPUS=$(HOST_QEMU_CPUS) QEMU_SOCKETS=$(HOST_QEMU_SOCKETS) \
 	  QEMU_CORES=$(HOST_QEMU_CORES) QEMU_THREADS=$(HOST_QEMU_THREADS) \
 	  QEMU_MAXCPUS=$(HOST_QEMU_MAXCPUS)
 
-run-nographic: iso disk payload
+run-nographic: iso data payload
 	qemu-system-x86_64 $(QEMU_COMMON) -nographic
 
 run-gdb: QEMU_ISO = $(ISO_GDB)
 
-run-gdb: $(ISO_GDB) disk payload
+run-gdb: $(ISO_GDB) data payload
 	qemu-system-x86_64 $(QEMU_COMMON) -serial stdio \
 		-s -S -d int,cpu_reset -no-reboot
 

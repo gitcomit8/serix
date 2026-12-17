@@ -92,8 +92,11 @@ fn boot_payload() -> Result<u64, &'static str> {
 			}
 			let previous = vfs::lookup_path("/").unwrap();
 			vfs::mount_with_flags("/", root, true);
+			let partitions = ext4_partitions();
+			let mut args = alloc::vec!["/sbin/init", disk.as_str()];
+			args.extend(partitions.iter().map(|path| path.as_str()));
 			match crate::process::spawn_user_process_args(
-				"/sbin/init", 0, &["/sbin/init", &disk], &[],
+				"/sbin/init", 0, &args, &[],
 			) {
 				Ok(pid) => return Ok(pid),
 				Err(err) => {
@@ -104,4 +107,26 @@ fn boot_payload() -> Result<u64, &'static str> {
 		}
 	}
 	Err(reason)
+}
+
+/* ext4_partitions - Advertise supported GPT partitions in enumeration order. */
+fn ext4_partitions() -> alloc::vec::Vec<alloc::string::String> {
+	use fs::FsDriver;
+	let mut paths = alloc::vec::Vec::new();
+	for index in 0..drivers::virtio::device_count() {
+		let disk = alloc::format!("/dev/{}", fs::disk_name(index));
+		let Some(dev) = fs::lookup_block_device(&disk) else { continue };
+		let Ok(parts) = fs::gpt::read_gpt(&*dev, dev.sector_count()) else { continue };
+		for part in parts {
+			let path = alloc::format!("{}{}", disk, part.number);
+			if let Some(dev) = fs::lookup_block_device(&path) {
+				if fs::ext4::Ext4Driver.probe(&*dev)
+					&& fs::ext4::Superblock::read(&*dev).is_some_and(|sb| sb.journal_block().is_none())
+				{
+					paths.push(path);
+				}
+			}
+		}
+	}
+	paths
 }

@@ -405,6 +405,7 @@ pub fn spawn_user_process_args(
 	use fs::ext4::ipc::{EXT4_REQ_PORT, EXT4_REPLY_BASE};
 	let init = parent_id == 0 && path == "/sbin/init";
 	let mut rights = Rights::LOOKUP | Rights::READ;
+	let mut volumes = [None, None];
 	let mut node = vfs::lookup_path("/").ok_or("no root")?;
 	if init {
 		tcb.name = "init";
@@ -415,6 +416,8 @@ pub fn spawn_user_process_args(
 		/* Pin only the requested partition, read-only, in slot 5. */
 		let dev = fs::lookup_block_device(argv.get(1).ok_or("missing ext4 device")?)
 			.ok_or("unknown ext4 device")?;
+		volumes[0] = Some(dev.clone());
+		volumes[1] = argv.get(2).and_then(|path| fs::lookup_block_device(path));
 		node = Arc::new(fs::BlockDevINode(dev));
 		rights = Rights::READ | Rights::SEEK;
 	} else if path == "/sbin/policyd" {
@@ -422,6 +425,13 @@ pub fn spawn_user_process_args(
 		grant_bootstrap_ipc(&mut tcb, 0x5001, Rights::SEND)?;
 	}
 	crate::fd::grant_inode(&tcb, node, rights)?;
+	if volumes[0].is_some() {
+		if let Some(dev) = &volumes[1] {
+			crate::fd::grant_inode(&tcb, Arc::new(fs::BlockDevINode(dev.clone())),
+				Rights::READ | Rights::WRITE | Rights::SEEK)?;
+		}
+		*fs::ext4::DEVICES.lock() = volumes;
+	}
 	if init {
 		for port in [EXT4_REQ_PORT, EXT4_REPLY_BASE, 0x5000, 0x5001] {
 			grant_bootstrap_ipc(&mut tcb, port, Rights::SEND | Rights::RECV)?;
