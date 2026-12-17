@@ -18,6 +18,12 @@ LIMINE_URL = https://github.com/limine-bootloader/limine.git
 
 EXT4D_BIN = target/x86_64-unknown-none/release/ext4d
 INIT_BIN = target/x86_64-unknown-none/release/examples/init
+ifeq ($(origin RSH_BIN),undefined)
+ifneq ($(wildcard ../rsh/Cargo.toml),)
+RSH_BIN := ../rsh/target/x86_64-unknown-none/release/rsh
+RSH_BUILD := rsh
+endif
+endif
 RSH_BIN ?= target/x86_64-unknown-none/release/examples/rsh
 
 # Payload disk (docs/USERLAND.md §3): partition 1 is a bootstrap volume the
@@ -155,7 +161,7 @@ gptdisk:
 		echo "$(GPT_IMG) exists, skipping"; \
 	fi
 
-payload: ext4d policyd init
+payload: ext4d policyd init $(RSH_BUILD)
 	rm -rf $(PAYLOAD_STAGE)
 	mkdir -p $(PAYLOAD_STAGE)/boot/sbin \
 	         $(PAYLOAD_STAGE)/root/sbin $(PAYLOAD_STAGE)/root/mnt $(PAYLOAD_STAGE)/root/bin \
