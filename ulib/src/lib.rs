@@ -185,9 +185,8 @@ pub const ROOT_CAP: CapabilityRef = CapabilityRef { slot: 3, generation: 1 };
 pub const EXT4_REQUEST_CAP: CapabilityRef = CapabilityRef { slot: 3, generation: 1 };
 pub const EXT4_REPLY_CAP: CapabilityRef = CapabilityRef { slot: 4, generation: 1 };
 
-/// Root directory capability for ext4d (slot 5, gen 1).
-/// Used to open files relative to / (e.g., /dev/sda).
-pub const EXT4_ROOT_CAP: CapabilityRef = CapabilityRef { slot: 5, generation: 1 };
+/// Read-only partition descriptor delegated to ext4d.
+pub const EXT4_DEVICE_CAP: CapabilityRef = CapabilityRef { slot: 5, generation: 1 };
 
 /*
  * syscall0 - Generic syscall wrapper for 0 arguments
@@ -485,7 +484,7 @@ pub fn serix_getppid() -> u64 {
  * Return: child pid (> 0) on success, negative errno on failure
  */
 pub fn serix_spawn(path: &str) -> i64 {
-	unsafe { syscall2(SYS_SPAWN, path.as_ptr() as usize, path.len()) as i64 }
+	unsafe { syscall4(SYS_SPAWN, path.as_ptr() as usize, path.len(), 0, 0) as i64 }
 }
 
 /* Mount flags accepted by serix_mount() */
@@ -750,4 +749,26 @@ pub fn serix_format(admin_cap: CapabilityRef, dev_path: &str) -> i64 {
 	unsafe {
 		syscall2(SYS_FORMAT, admin_cap.slot, admin_cap.generation as usize) as i64
 	}
+}
+
+/* entry - Pass the untouched initial stack pointer to a normal Rust function. */
+#[macro_export]
+macro_rules! entry {
+	($main:path) => {
+		#[unsafe(naked)]
+		#[unsafe(no_mangle)]
+		pub extern "C" fn _start() -> ! {
+			core::arch::naked_asm!("mov rdi, rsp", "call {}", sym $main);
+		}
+	};
+}
+
+/* serix_policy_reload - Replace the policy snapshot from a VFS file. */
+pub fn serix_policy_reload(cap: CapabilityRef, path: &str) -> i64 {
+	unsafe { syscall4(93, cap.slot, cap.generation as usize, path.as_ptr() as usize, path.len()) as i64 }
+}
+
+/* try_recv - Return a message ID or a negative errno without blocking. */
+pub fn try_recv(cap: CapabilityRef, data: &mut [u8; IPC_MAX_DATA]) -> i64 {
+	unsafe { syscall3(SYS_RECV, cap.slot, cap.generation as usize, data.as_mut_ptr() as usize) as i64 }
 }

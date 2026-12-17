@@ -375,3 +375,26 @@ fn mint_cap_for_inode(task_id: u64, inode: Arc<dyn INode>, ptr: u64, rights: cap
 
 	Some(cap_id)
 }
+
+/* grant_inode - Keep the bootstrap descriptor and capability slot identical. */
+pub fn grant_inode(
+	task: &task::TaskCB,
+	inode: Arc<dyn INode>,
+	rights: capability::Rights,
+) -> Result<(), &'static str> {
+	let ptr = Arc::as_ptr(&inode) as *const () as usize as u64;
+	let record = capability::global_cap_store().lock().mint_root(
+		capability::CapabilityHandle::generate(),
+		capability::CapabilityType::Inode { ptr },
+		rights,
+		0,
+	);
+	let slot = task.cspace.lock().insert_with_generation(record.id, false, 1)
+		.ok_or("bootstrap: full capability space")?;
+	FD_TABLE.lock().insert((task.id.0, slot as u64), Arc::new(OpenFile {
+		inode,
+		offset: Mutex::new(0),
+		cap_id: Some(record.id),
+	}));
+	Ok(())
+}

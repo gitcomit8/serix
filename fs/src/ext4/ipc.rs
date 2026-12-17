@@ -31,3 +31,6 @@ pub const MSG_SIZE: u64 = 9;
 pub const MSG_RMDIR: u64 = 10;
 pub const MAX_DATA: usize = 112;
 pub const JOURNAL_BLOCKS: u32 = 64;
+
+pub const MSG_PING: u64 = 11;
+pub const MSG_PONG: u64 = 12;

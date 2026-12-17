@@ -682,6 +682,10 @@ extern "C" fn syscall_dispatcher(
 			 * then context-switches away. Never returns to the caller.
 			 */
 			let status = arg1 as i32;
+			if task::scheduler::current_task_arc().is_some_and(|t| t.lock().name == "init") {
+				hal::serial_println!("[boot] init exited, starting recovery kshell");
+				crate::kshell::spawn_kshell().expect("recovery shell");
+			}
 			hal::serial_println!("[SYSCALL] SYS_EXIT status={}", status);
 
 			x86_64::instructions::interrupts::without_interrupts(|| {

@@ -109,8 +109,8 @@ fn panic(_info: &PanicInfo) -> ! {
 	ulib::exit(1);
 }
 
-const POLICY_REQ_PORT: usize = 0x5000;
-const POLICY_REPLY_CAP: usize = 0x5001;
+const POLICY_REQ_PORT: usize = 3;
+const POLICY_REPLY_CAP: usize = 4;
 
 const MSG_LOAD: u64 = 1;
 const MSG_QUERY: u64 = 2;
@@ -458,19 +458,16 @@ unsafe fn syscall_file_read(cap_slot: usize, cap_gen: usize, path: &str, buf: &m
 		lateout("rax") ret,
 		options(nostack),
 	);
-	ret
+	if ret <= buf.len() { ret } else { 0 }
 }
 
 /* ------------------------------------------------------------------ */
 /*  Entry point                                                        */
 /* ------------------------------------------------------------------ */
 
-#[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
-	main();
-}
+ulib::entry!(main);
 
-fn main() -> ! {
+extern "C" fn main(_: usize) -> ! {
 	/* Load config from file at startup */
 	let mut buf = [0u8; 4096];
 	let n = unsafe {
