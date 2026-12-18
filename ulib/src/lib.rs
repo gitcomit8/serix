@@ -39,6 +39,18 @@ const SYS_FORMAT: usize = 23;
 
 const SYS_MOUNT: usize = 94;
 const SYS_UMOUNT: usize = 95;
+const SYS_POWER: usize = 96;
+
+#[repr(usize)]
+#[derive(Clone, Copy)]
+pub enum PowerAction {
+	Shutdown = 0,
+	Reboot = 1,
+}
+
+pub fn serix_power(cap: CapabilityRef, action: PowerAction) -> isize {
+	unsafe { syscall3(SYS_POWER, cap.slot, cap.generation as usize, action as usize) as isize }
+}
 
 const SYS_MMAP: usize = 90;
 const SYS_MUNMAP: usize = 91;

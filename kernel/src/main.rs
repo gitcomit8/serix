@@ -14,6 +14,7 @@ extern crate alloc;
 pub mod fd;
 mod gdt;
 mod kshell;
+mod power;
 pub mod les_bridge;
 pub mod pipe;
 pub mod process;

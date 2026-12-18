@@ -35,7 +35,20 @@ extern "C" fn main(_: usize) -> ! {
 				print!("\x1b[2J\x1b[H");
 				status = 0;
 			}
-			"help" => println!("clear, ls, cat, echo, run PROGRAM [args], exit [status]"),
+			"shutdown" | "reboot" => {
+				let action = if cmd == "shutdown" {
+					PowerAction::Shutdown
+				} else {
+					PowerAction::Reboot
+				};
+				if words.next().is_some() || serix_power(ROOT_CAP, action) < 0 {
+					println!("{} failed", cmd);
+					status = 1;
+				}
+			}
+			"help" => println!(
+				"clear, shutdown, reboot, ls, cat, echo, run PROGRAM [args], exit [status]"
+			),
 			_ => {
 				let command = if cmd == "run" {
 					words.next().unwrap_or("")
