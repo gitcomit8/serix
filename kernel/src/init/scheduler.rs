@@ -67,6 +67,9 @@ fn boot_payload() -> Result<u64, &'static str> {
 	let mut reason = "no ext2 partition with /SERIX.MRK";
 	let partitions = super::filesystem::expose_block_devices();
 	for (disk, path) in &partitions {
+		if disk != super::filesystem::LIVE_DISK {
+			continue;
+		}
 		let Some(dev) = fs::lookup_block_device(path) else {
 			continue;
 		};

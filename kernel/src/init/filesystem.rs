@@ -50,6 +50,47 @@ pub fn init_filesystem() {
 	}
 }
 
+static LIVE_MODULE: limine::request::ModuleRequest = limine::request::ModuleRequest::new();
+pub(super) const LIVE_DISK: &str = "/dev/live";
+
+struct LiveImage(&'static [u8]);
+
+impl fs::BlockDev for LiveImage {
+	fn read_block(&self, sector: u64, buf: &mut [u8; 512]) -> bool {
+		if sector >= self.sector_count() {
+			return false;
+		}
+		let offset = sector as usize * 512;
+		buf.copy_from_slice(&self.0[offset..offset + 512]);
+		true
+	}
+
+	fn write_block(&self, _: u64, _: &[u8; 512]) -> bool {
+		false
+	}
+
+	fn sector_count(&self) -> u64 {
+		(self.0.len() / 512) as u64
+	}
+}
+
+/* live_image - Borrow the resident module. The allocator uses only USABLE frames. */
+fn live_image() -> Option<LiveImage> {
+	let file = LIVE_MODULE
+		.get_response()?
+		.modules()
+		.iter()
+		.copied()
+		.find(|file| file.path().to_bytes().ends_with(b"/boot/payload.img"))?;
+	let len = usize::try_from(file.size()).ok()?;
+	if len == 0 || len > isize::MAX as usize || len % 512 != 0 || file.addr().is_null() {
+		return None;
+	}
+	Some(LiveImage(unsafe {
+		core::slice::from_raw_parts(file.addr(), len)
+	}))
+}
+
 /*
  * expose_block_devices - Publish disks and GPT partitions under /dev
  *
@@ -68,9 +109,15 @@ pub(super) fn expose_block_devices() -> Vec<(String, String)> {
 	let disk_count = drivers::virtio::device_count();
 	serial_println!("VFS: {} block device(s) detected", disk_count);
 
-	for index in 0..disk_count {
-		let disk_name = fs::disk_name(index);
-		let disk: Arc<dyn fs::BlockDev> = Arc::new(fs::VirtioBlockDev::new(index));
+	let physical = (0..disk_count).map(|index| {
+		let dev: Arc<dyn fs::BlockDev> = Arc::new(fs::VirtioBlockDev::new(index));
+		(fs::disk_name(index), dev)
+	});
+	let live = live_image().map(|image| {
+		let dev: Arc<dyn fs::BlockDev> = Arc::new(image);
+		(String::from("live"), dev)
+	});
+	for (disk_name, disk) in live.into_iter().chain(physical) {
 		let sectors = disk.sector_count();
 
 		fs::register_block_device(&alloc::format!("/dev/{}", disk_name), Arc::clone(&disk));
