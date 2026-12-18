@@ -386,10 +386,14 @@ The B10 request carries argv and envp. The kernel copies and checks the UTF-8 st
 | init | Root lookup, spawn, wait, control and platform administration in slot 3. Service ports in slots 4–7. |
 | ext4d | Request and reply ports in slots 3–4. Read-only payload partition in 5 and optional writable partition in 6. |
 | policyd | Request and reply ports in slots 3–4. Read access to the pinned policy file in 5. |
-| rsh | Root lookup and wait in 3. Lookup and spawn for `/bin` and `/usr/bin` in 4 and 5. |
+| rsh | Root lookup, wait and power control in 3. Lookup and spawn for `/bin` and `/usr/bin` in 4 and 5. |
 | Ordinary child | Root lookup in 3. No spawn, wait, delegation or administration. |
 
 Init's admin spawn accepts the three bootstrap service paths. Init opens `/bin` and `/usr/bin` with delegable launch authority. `SYS_GRANT` (36) takes the source token, direct child PID and rights mask. It derives a live subset and returns the child's token. The kernel stages one shell until both grants are installed, so a newly scheduled shell cannot race init. Other launches resolve a single leaf through the authorized directory inode. `SYS_WAIT` (5) takes the wait token, PID, status pointer and options. It checks the caller's child set.
+
+The interactive shell uses `SYS_POWER` (96) with its slot 3 token and an action of 0 for shutdown or 1 for reboot. The POWER right is independent of PLATFORM_ADMIN. Ordinary children receive neither right. Recovery kshell uses the same kernel power functions. Reboot uses the ACPI reset register when it supports byte writes in I/O space. Shutdown currently assumes the QEMU Q35 S5 sleep type at PM1a port 0x604. It does not implement general AML sleep-state discovery or a filesystem shutdown protocol.
+
+`clear` sends ANSI erase-display and cursor-home sequences to stdout. The serial terminal receives them unchanged. The framebuffer TTY tracks escape sequences across writes and resets its cursor. The smoke test captures QEMU pixels and checks that only the new prompt remains, then requires a second daemon startup after reboot and a successful QEMU exit after shutdown.
 
 Port creation requires CONTROL and writes a slot and generation pair to the output buffer. File mutation takes a METADATA grant and one child name. Mount, unmount, format and policy reload require PLATFORM_ADMIN. The legacy policy reader uses the granted inode and requires a 4096-byte output buffer.
 

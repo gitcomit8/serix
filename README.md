@@ -12,7 +12,7 @@ Serix is an experimental x86_64 operating system written in `#![no_std]` Rust. I
 | PIT / HPET | **Planned / Stubbed** | No PIT or HPET timer driver; scheduling ticks use the LAPIC timer. |
 | SMP AP startup | **Implemented & Tested in QEMU** | Limine MP starts AP callbacks; APs initialize per-CPU state, per-CPU WFQ run queues, and priority inheritance, then enter the idle loop. Maximum configured per-CPU slots: 16; work stealing is not validated. |
 | PCI enumeration | **Implemented & Tested in QEMU** | Configuration-space scan enumerates PCI devices, supplies VirtIO block discovery, and provides bounded MSI-X layout metadata for NVMe/xHCI inventory. MSI-X is not enabled or assigned, and there is no hotplug or resource manager. |
-| ACPI | **Partial** | RSDP/root-table validation plus MADT, FADT, and DMAR decoding are used for boot-time topology discovery. Not yet used for APIC routing, power control, or IOMMU programming. |
+| ACPI | **Partial** | RSDP/root-table validation plus MADT, FADT, and DMAR decoding are used for boot-time topology discovery. FADT supplies the reset register and QEMU Q35 power control port. APIC routing and IOMMU programming remain separate. |
 | Capability enforcement | **Partial** | Per-task capability spaces with `(slot, generation)` references, a central per-syscall authorization table, transitive revocation, validation epochs, and a bounded audit ring at `/proc/serix/cap-audit`. File, memory, and IPC send/receive paths validate authority; process-control and port-creation paths are not fully gated yet. |
 | LES policy bridge | **Implemented & Tested in QEMU** | Explicit allow/deny path rules from `/etc/serix/policy.toml` are evaluated in-kernel; unmatched paths and no-policy boots default to allow. `policyd` answers queries when no local snapshot is loaded, and `SYS_POLICY_RELOAD` swaps snapshots transactionally. Audit pagination and device/IPC rules are pending. |
 | VFS & mount table | **Implemented & Tested in QEMU** | Init replaces the ext2 bootstrap root with read-only ext4 and mounts optional writable data at `/mnt`. Independent mounts preserve `/dev`, `/proc`, `/tmp` and `/root`. |
@@ -61,7 +61,7 @@ cd serix
 make run
 ```
 
-Build with `make iso`. The release artifact is **`serix.iso`**. Write it as a raw image to your boot USB or boot it directly in QEMU with `make run`. Limine loads the kernel and the bundled system image from that same medium. It fetches no programs at boot. The normal session uses a read-only root with RAM-backed `/tmp` and `/root`, which reset on reboot.
+Build with `make iso`. The release artifact is **`serix.iso`**. Write it as a raw image to your boot USB or boot it directly in QEMU with `make run`. Limine loads the kernel and the bundled system image from that same medium. It fetches no programs at boot. The normal session uses a read-only root with RAM-backed `/tmp` and `/root`, which reset on reboot. Use `clear` to erase both displays, `reboot` to restart the guest, or `shutdown` to power off QEMU.
 
 At the framebuffer prompt, try `ls -i /bin`, `run hello Ayaan`, and `exit 7`. Init reports the exit status and starts a new shell. Input currently uses the PS/2 driver. A laptop whose keyboard requires USB HID or I²C input may display the prompt without accepting keystrokes.
 

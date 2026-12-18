@@ -15,7 +15,7 @@ DATA = Path("data.img")
 
 
 @contextmanager
-def guest(work, disks, cpus=4, iso="serix.iso"):
+def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False):
     log = work / "serial"
     log.write_text("")
     monitor = work / "monitor"
@@ -23,6 +23,8 @@ def guest(work, disks, cpus=4, iso="serix.iso"):
            "-m", "4G", "-smp", str(cpus), "-boot", "d", "-cdrom", str(iso),
            "-device", "intel-iommu", "-no-reboot", "-display", "none",
            "-serial", f"file:{log}", "-monitor", f"unix:{monitor},server,nowait"]
+    if power_cycle:
+        cmd.remove("-no-reboot")
     for i, disk in enumerate(disks):
         cmd += ["-drive", f"file={disk},if=none,format=raw,id=d{i},snapshot=on",
                 "-device", f"virtio-blk-pci,drive=d{i},disable-legacy=on"]
@@ -41,9 +43,22 @@ def guest(work, disks, cpus=4, iso="serix.iso"):
 
     try:
         yield expect, monitor
+        if power_cycle:
+            assert proc.wait(timeout=10) == 0
+            assert "[power] Shutting down" in log.read_text(errors="replace")
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def monitor_reply(mon):
+    mon.settimeout(10)
+    reply = bytearray()
+    while not reply.endswith(b"(qemu) "):
+        chunk = mon.recv(4096)
+        if not chunk:
+            raise AssertionError("QEMU monitor closed before prompt")
+        reply.extend(chunk)
 
 
 def keyboard(mon, line):
@@ -52,7 +67,7 @@ def keyboard(mon, line):
     for char in line + "\n":
         key = special.get(char, "shift-" + char.lower() if char.isupper() else char)
         mon.sendall(f"sendkey {key} 15\n".encode())
-        mon.recv(4096)
+        monitor_reply(mon)
         time.sleep(.06)
 
 
@@ -95,7 +110,39 @@ def image_with_module(work, module):
     return iso
 
 
+def test_console_power(work):
+    with guest(work, [], power_cycle=True) as (expect, monitor):
+        expect("rsh> ")
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.settimeout(10)
+            mon.connect(str(monitor))
+            monitor_reply(mon)
+            keyboard(mon, "echo Ayaan")
+            expect("rsh> ", 2)
+            keyboard(mon, "clear")
+            serial = expect("rsh> ", 3)
+            assert re.search(r"\x1b\[2J\x1b\[(?:1;1)?Hrsh> ", serial)
+            frame = work / "clear.ppm"
+            mon.sendall(f"screendump {frame}\n".encode())
+            monitor_reply(mon)
+            fmt, size, depth, pixels = frame.read_bytes().split(b"\n", 3)
+            width, height = map(int, size.split())
+            assert fmt == b"P6" and depth == b"255" and len(pixels) == width * height * 3
+            # Only the prompt may occupy the first 5 cells of the first 8x16 row.
+            pitch = width * 3
+            assert any(pixels[:16 * pitch]) and not any(pixels[16 * pitch:])
+            for y in range(16):
+                assert not any(pixels[y * pitch + 40 * 3:(y + 1) * pitch])
+            keyboard(mon, "reboot")
+            expect("[power] Rebooting")
+            expect("[init] ext4d ready", 2)
+            expect("rsh> ", 4)
+            keyboard(mon, "shutdown")
+    print("PASS serial and framebuffer clear, guest reboot and poweroff", flush=True)
+
+
 def test(work):
+    test_console_power(work)
     with guest(work, []) as (expect, monitor):
         boot = expect("rsh> ")
         assert boot.count("[SPAWN]") == 4 and "kshell" not in boot
@@ -123,7 +170,7 @@ def test(work):
         commands += [("exit", "rsh exited 0, restarting")] * int(os.getenv("RESPAWNS", "0"))
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))
-            mon.recv(4096)
+            monitor_reply(mon)
             for n, (command, result) in enumerate(commands, 2):
                 keyboard(mon, command)
                 output = expect("rsh> ", n).split("rsh> ")[-2]
@@ -154,7 +201,7 @@ def test(work):
         expect("rsh> ")
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))
-            mon.recv(4096)
+            monitor_reply(mon)
             keyboard(mon, "run probe")
             result = expect("rsh> ", 2)
             assert "syscall gate verified" in result and "directory and duplicate handles verified" in result
