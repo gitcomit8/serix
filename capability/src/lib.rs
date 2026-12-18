@@ -21,6 +21,7 @@ extern crate alloc;
 
 pub mod audit;
 pub mod cspace;
+pub mod dispatch;
 pub mod object;
 pub mod rights;
 pub mod store;

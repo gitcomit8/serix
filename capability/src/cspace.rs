@@ -81,7 +81,7 @@ impl CapabilitySpace {
 	pub fn new() -> Self {
 		CapabilitySpace {
 			slots: Vec::with_capacity(INITIAL_CAPACITY),
-			next_generation: Cell::new(1), // 0 = uninitialized
+			next_generation: Cell::new(2), // generation 1 is reserved for bootstrap grants
 		}
 	}
 
@@ -128,6 +128,9 @@ impl CapabilitySpace {
 	 * placed (e.g., delegation depth exceeded).
 	 */
 	pub fn insert(&mut self, cap_id: CapabilityId, close_on_exec: bool) -> Option<usize> {
+		if self.next_generation.get() >= 0x7fff_ffff {
+			return None;
+		}
 		// Find first empty slot
 		let slots = &mut self.slots;
 		for (i, slot) in slots.iter_mut().enumerate() {
@@ -185,6 +188,23 @@ impl CapabilitySpace {
 		Ok(cap_id)
 	}
 
+	/* replace - Rotate the generation of a live dup2 destination. */
+	pub fn replace(&mut self, index: usize, id: CapabilityId) -> Option<u32> {
+		let generation = self.next_generation.get();
+		if generation >= 0x7fff_ffff {
+			return None;
+		}
+		let slot = self.slots.get_mut(index)?;
+		slot.cap_id?;
+		self.next_generation.set(generation + 1);
+		*slot = Slot {
+			cap_id: Some(id),
+			generation,
+			close_on_exec: false,
+		};
+		Some(generation)
+	}
+
 	/*
 	 * remove - Remove a capability from a slot
 	 */
@@ -194,7 +214,7 @@ impl CapabilitySpace {
 			/* A closed slot must never validate after it is reused. */
 			s.generation = self.next_generation.get();
 			self.next_generation
-				.set(s.generation.wrapping_add(1).max(1));
+				.set(s.generation.saturating_add(1));
 			s.close_on_exec = false;
 		}
 	}

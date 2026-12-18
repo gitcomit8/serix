@@ -48,8 +48,18 @@ pub fn authorize_syscall(
 ) -> Result<usize, u64> {
 	use crate::validate::validate;
 
-	match validate(store, cspace, caller_id, reference, &request, now) {
-		Ok(ref validated) => {
+	let result = validate(store, cspace, caller_id, reference, &request, now);
+	audit_result(result, caller_id, request, now).map(|validated| validated.slot)
+}
+
+pub(crate) fn audit_result(
+	result: Result<crate::ValidatedCapability, CapabilityError>,
+	caller_id: u64,
+	request: crate::CapabilityRequest,
+	now: u64,
+) -> Result<crate::ValidatedCapability, u64> {
+	match result {
+		Ok(validated) => {
 			crate::audit::global_audit().reset_rate_limit(caller_id);
 			crate::audit::global_audit().emit(crate::AuditRecord {
 				sequence: 0,
@@ -57,13 +67,13 @@ pub fn authorize_syscall(
 				cpu: 0,
 				caller: caller_id,
 				operation: request.operation,
-				object_kind: "inode",
+				object_kind: request.operation,
 				object_id: validated.record.cap_type.object_id(),
 				requested_rights: request.required_rights.0,
 				result: crate::AuditResult::Ok,
 				parent_generation: 0,
 			});
-			Ok(validated.slot)
+			Ok(validated)
 		}
 		Err(ref err) => {
 			crate::audit::global_audit().emit(crate::AuditRecord {
@@ -72,7 +82,7 @@ pub fn authorize_syscall(
 				cpu: 0,
 				caller: caller_id,
 				operation: request.operation,
-				object_kind: "inode",
+				object_kind: request.operation,
 				object_id: request.object.as_u64(),
 				requested_rights: request.required_rights.0,
 				result: crate::AuditResult::Denied(*err as u8),

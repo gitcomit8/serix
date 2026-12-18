@@ -62,7 +62,7 @@ Checked in under `payload/`:
 
 ## Programs and persistence
 
-The image builder places `init` and `ext4d` on ext2 and `policyd`, `rsh`, `hello` and `core` on ext4. The host creates hardlinks for `ls`, `cat` and `echo` before populating ext4. The default shell is `ulib/examples/rsh.rs`. To package a compatible external ELF, pass `RSH_BIN=/path/to/rsh` to make.
+The image builder places `init` and `ext4d` on ext2 and `policyd`, `rsh`, `hello` and `core` on ext4. The host creates hardlinks for `ls`, `cat` and `echo` before populating ext4. When `../rsh/Cargo.toml` exists, Make builds that sibling with the Serix linker script and installs it at `/usr/bin/rsh`. Without the checkout, Make uses `ulib/examples/rsh.rs`. To package a compatible external ELF, pass `RSH_BIN=/path/to/rsh` to make.
 
 The persistent 64 MiB `data.img` has one journal-free ext4 partition starting at sector 2048. Use `DATA_IMG` to choose another file. Init selects the first supported ext4 partition on another GPT disk. Without one, the shell still starts. The legacy `disk.img` and `gpt.img` fixtures are separate.
 

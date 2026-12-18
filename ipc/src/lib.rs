@@ -96,9 +96,11 @@ impl Port {
 			let task = task_arc.lock();
 			Arc::clone(&task.cspace)
 		};
-		let cap_store = capability::global_cap_store().lock();
-		let cspace_guard = task_cspace.lock();
-		check_send_capability(&cspace_guard, self.id, &cap_store)?;
+		{
+			let cspace_guard = task_cspace.lock();
+			let cap_store = capability::global_cap_store().lock();
+			check_send_capability(&cspace_guard, self.id, &cap_store)?;
+		}
 
 		/* 2. Direct delivery is legal only while the queued stream is empty.
 		 * This preserves FIFO ordering if a stale waiter and queued messages

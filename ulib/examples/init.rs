@@ -87,9 +87,37 @@ extern "C" fn main(rsp: usize) -> ! {
 	if !has_data || !data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0) {
 		println!("[init] no data disk, continuing");
 	}
+	if option_env!("SERIX_TEST_GRANTS").is_some() {
+		let mut pair = [0; 2];
+		assert!(serix_create_port(&mut pair) > 0);
+		let port = CapabilityRef {
+			slot: pair[0] as usize,
+			generation: pair[1] as u32,
+		};
+		assert!(serix_notify(port, 1) < 0);
+		assert!(serix_create_notification_port(&mut pair, 0) > 0);
+		assert_eq!(
+			serix_notify(
+				CapabilityRef {
+					slot: pair[0] as usize,
+					generation: pair[1] as u32
+				},
+				1
+			),
+			0
+		);
+		println!("[init] IPC grants verified");
+	}
+	let bin = opendir(ROOT_CAP, "/bin").unwrap();
+	let usr = opendir(ROOT_CAP, "/usr/bin").unwrap();
 	loop {
 		let shell = serix_spawn("/usr/bin/rsh");
-		if shell < 0 {
+		if option_env!("SERIX_TEST_GRANTS").is_some() {
+			assert_eq!(grant(bin, shell, EXEC_RIGHTS | (1 << 16)), -2);
+			assert_eq!(grant(bin, 1, EXEC_RIGHTS), -2);
+			assert_eq!(serix_wait(1).0, -10);
+		}
+		if shell < 0 || grant(bin, shell, EXEC_RIGHTS) < 0 || grant(usr, shell, EXEC_RIGHTS) < 0 {
 			println!("[init] cannot start /usr/bin/rsh");
 			exit(1);
 		}

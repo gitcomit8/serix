@@ -202,6 +202,7 @@ impl Rights {
 	pub const MMAP: Self = Self(1 << 11);
 	pub const MUNMAP: Self = Self(1 << 12);
 	pub const SPAWN: Self = Self(1 << 13);
+	pub const DELEGATE: Self = Self(1 << 17);
 	pub const WAIT: Self = Self(1 << 14);
 	pub const DUP: Self = Self(1 << 15);
 	pub const PLATFORM_ADMIN: Self = Self(1 << 16); // reboot/format/power

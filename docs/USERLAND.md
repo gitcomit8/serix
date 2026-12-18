@@ -23,7 +23,7 @@ A recorded session that does all of the following on one boot:
 3. `init` starts `policyd`, loads `/etc/serix/policy.toml`, and starts `/usr/bin/rsh`.
 4. `rsh` reaches a prompt with no kernel shell involvement; `ls /bin` shows `ls`, `cat`, `echo`, and `core` as names for the same inode.
 5. `ls /usr/bin`, `ls /`, `ls /tmp`, and `ls /root` resolve to the partitions and RAM directories defined below.
-6. `run hello Ayaan` prints `Hello, Ayaan! argc=2`. The shell consumes `run`. The child receives the executable path and `Ayaan`. Add `again` to exercise `argc=3`.
+6. `run hello Ayaan` prints `Hello, Ayaan! argc=2`. The shell consumes `run`. The child receives `hello` and `Ayaan`. Add `again` to exercise `argc=3`.
 7. `run missing` prints `not found` and returns to the prompt; `echo $?` reports the decoded exit status.
 8. Exiting `rsh` restarts it; killing `ext4d` or `policyd` is visible in the log.
 9. Removing the payload disk boots to `kshell` after a retry, with a message explaining why.
@@ -45,10 +45,10 @@ These came from the design interview and are not open for reinterpretation here.
 | Payload access | Mounted read-only; never written at runtime. |
 | Payload identification | Marker file on the bootstrap partition. |
 | Init | `/sbin/init` from the payload; owns shell, daemons, policy, mounts. |
-| Shell | `/usr/bin/rsh` defaults to the in-tree live shell. Set `RSH_BIN` to package an external build. |
+| Shell | `/usr/bin/rsh` comes from `../rsh` when present. The in-tree shell is the fallback. Set `RSH_BIN` to select a built ELF. |
 | Shell respawn | Always restart after exit or crash. |
 | Spawn rights | Shell may start programs only from `/bin` and `/usr/bin`. |
-| Descriptor inheritance | All open descriptors; parent and child share the same `OpenFile`. |
+| Descriptor inheritance | Each process receives fresh stdio. B9 covers sharing open files across processes. |
 | Exit status | POSIX wait-status encoding, code in bits 8–15. |
 | Capability enforcement | Full `authorization_for` table enforced before dispatch. |
 | Handle identity | Open returns an opaque `u64` token; the kernel validates generation internally (section 11, decision 1). |
@@ -80,7 +80,7 @@ The kernel does **not** mount ext4, spawn `ext4d`, spawn `policyd`, or synthesiz
 2. Mount partition 2 of the payload disk read-only at `/`. The current mount syscall returns zero on success. Init retains its bootstrap admin capability, and later spawns receive the new root.
 3. Spawn `/sbin/policyd` from the ext4 root, read `/etc/serix/policy.toml`, and apply it with `SYS_POLICY_RELOAD`.
 4. Locate the data disk: the first GPT disk other than the payload disk with an ext4 partition; mount it at `/mnt`. Failure only logs.
-5. Spawn `/usr/bin/rsh` and loop forever: wait for it, log its status, start it again.
+5. Open the two executable directories. Spawn `/usr/bin/rsh`, delegate both search grants, wait for exit, log its status and repeat.
 
 ### 3.3 Why the bootstrap partition exists
 
@@ -185,16 +185,16 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 | Entry | ELF `e_entry` |
 | Text base | `0x200000` |
 | Stack | 16-byte aligned at entry (System V layout): `argc` at `[rsp]`, `argv[0..argc]` from `[rsp+8]`, a NULL, then `envp[]` and its NULL, strings above |
-| Arguments | `argc`/`argv`/`envp` copied from the parent at spawn; `envp` is empty (`envp[0] = NULL`) |
+| Arguments | `argc`/`argv`/`envp` copied at spawn. The shell passes an empty environment. |
 | Exit | `SYS_EXIT(0..255)`; parent receives wait-status, code in bits 8–15 |
-| Capability slots | 0 stdin, 1 stdout, 2 stderr, 3 root directory; new grants append only |
+| Capability slots | 0 stdin, 1 stdout, 2 stderr, 3 root lookup for ordinary programs. Daemon slots are described in B10. |
 | Open handles | Returned as one opaque `u64` token, presented on every later call (section 11, decision 1) |
-| Descriptor inheritance | All open descriptors; parent and child share the same `OpenFile`, including offset |
-| Stdio | fd 0 keyboard, fd 1 framebuffer console, fd 2 serial; inheritable |
+| Descriptor inheritance | Fresh stdio per child. Inheritance is deferred to B9. |
+| Stdio | fd 0 keyboard, fd 1 framebuffer console, fd 2 serial |
 | cwd | None in the kernel. `rsh` holds an opendir handle and resolves relative paths itself |
 | Runtime | `ulib`-compatible ABI. `rsh` is built in its own repo and must target this ABI |
 
-Capability slot numbering is load-bearing: `ulib` currently hardcodes slots 0–5 and generation 1. Opaque handle tokens (section 11, decision 1) retire the generation constant, so the constants and the return path must change together.
+Generation 1 is reserved for startup grants. Dynamic handles carry their actual generation. Use `Handle::cap()` to pass a validated token back through the split syscall arguments.
 
 ---
 
@@ -226,9 +226,9 @@ Capability slot numbering is load-bearing: `ulib` currently hardcodes slots 0–
 | ext4 read/write through `ext4d` | `fs/src/ext4/` | Separate read-only payload and writable data states. Existing hardlinks resolve to the same inode. |
 | Mount table | `vfs/src/lib.rs` | Longest-prefix lookup, replacement on remount, `SYS_MOUNT` and `SYS_UMOUNT` |
 | ELF loading | `kernel/src/process.rs` | Disk ELFs, initial argument block and bootstrap grants |
-| `SYS_SPAWN` | `kernel/src/syscall.rs` | Path and argv. Programs outside init can start direct children of `/bin` and `/usr/bin`. |
+| `SYS_SPAWN` | `kernel/src/syscall.rs` | A directory token, executable leaf, argv and envp. Only init and RSH have startup launch grants. |
 | `SYS_WAIT` | `kernel/src/syscall.rs` | works, wait-status encoding |
-| Descriptor handling | `kernel/src/fd.rs` | per-task fds, fresh stdio per spawn, cleanup on exit |
+| Descriptor handling | `kernel/src/fd.rs` | Generation-checked handles, shared duplicate offsets and fresh stdio per spawn |
 | RamDir/RamFile | `vfs/src/lib.rs` | Temporary root and independent `/dev`, `/proc`, `/tmp`, `/root` mounts |
 | Policy | `ulib/examples/init.rs` | Init requests a reload from the payload and checks the daemon response. |
 | kshell | `kernel/src/kshell.rs` | Ring 0 fallback only |
@@ -346,42 +346,17 @@ The matrix also boots with one CPU, swaps disk order, removes disks, changes boo
 
 **Done when.** `ls -i`-equivalent reporting shows identical inode numbers for `core` and `ls`, both execute, and deleting one name on the writable data filesystem leaves the other readable with the count decremented.
 
-### B7 — Open handles: slot, generation, and opendir
+### B7 — File and directory handles
 
-**State.** `SYS_OPEN` returns a bare fd; capability generations increase on every insert while `ulib` hardcodes 1; directories can be opened but their handles cannot be safely reused. No `opendir`, no relative open.
+Implemented in `kernel/src/fd.rs`, `capability/src/cspace.rs` and `ulib`. The C-space allocates slots. A task ID and slot identify the open file, whose capability ID and inode pointer must match the authorized record. Open and duplicate return a positive token with the generation in the high word. Close frees the slot. Reuse and `dup2` replacement change its generation. Aliases share the offset through an `Arc<OpenFile>`.
 
-**Why it blocks.** `rsh` must open `/bin`, list it, and start `/bin/ls`; today a handle's generation is unknowable.
+`opendir` (19) checks directory type. `readdir` (24) shares the aligned dirent format and cursor with `getdents` (18). A non-root directory accepts one UTF-8 component up to 112 bytes. Empty names, NUL, slash, dot and dot-dot fail. Root lookup supports normalized paths across mounts and rejects traversal above root. Ordinary programs retain root lookup for file browsing. Executing a file requires a separate grant.
 
-**Work.**
-
-- [ ] Return an opaque `u64` handle token from open and opendir (section 11, decision 1); the kernel validates a per-task generation table on every use.
-- [ ] `SYS_OPENDIR(parent_handle, name)` returning a directory handle; `SYS_GETDENTS` takes one.
-- [ ] `SYS_OPEN(dir_handle, name)` for relative opens; absolute form retained for the bootstrap.
-- [ ] Path normalization: `.`, `..`, duplicate slashes, trailing slash.
-- [ ] Update `ulib` constants and every caller in the same change as the ABI.
-- [ ] Reject using a generation that was closed and reused.
-
-**Done when.** A program opens `/`, opendirs `bin`, lists it, opens `ls` relative to it, and repeats after closing and reopening, with stale generations rejected.
+The sibling shell stores a directory handle and a display path. It opens a new directory before closing the old one, rewinds for repeated listings and rejects traversal above root. A disposable Ring 3 probe checks duplicate offsets, replacement, stale handles after reuse and relative lookup.
 
 ### B8 — Arguments for spawn
 
-**State.** `argv` reaches the child stack: `SYS_SPAWN` copies a `UserArg[]` array into kernel-owned buffers and lays out `argc`, `argv[]`, `envp[]` and the strings. Two gaps remain — `envp` is always empty and `argv[0]` is the resolved path rather than the invoked name — plus the directory-handle form of the call.
-
-**Why it blocks.** `rsh` cannot pass a filename to `cat` or a name to a program, and argv[0] dispatch cannot work.
-
-**Work.**
-
-- [x] Copy user strings into kernel-owned buffers with per-string and total caps; validate every pointer and validate UTF-8 on the kernel copy, never on user memory.
-- [x] The copy must be fault-safe: an unmapped user pointer returns `EFAULT` instead of faulting in Ring 0.
-- [x] Reject interior NULs (they would truncate the NUL-terminated copy on the stack) and accept empty `""` arguments.
-- [x] Build the stack: `argc`, `argv[]`, `envp[]`, strings, 16-byte alignment at entry, and refuse a block that does not fit the 16 KiB stack.
-- [x] `envp` empty: one NULL pointer.
-- [x] `ulib`: `argc()`/`arg()` and a spawn wrapper taking `&[&str]`.
-- [x] Path plus `argv[]` in the spawn ABI.
-- [ ] Directory handle plus name, and `envp[]`, in the spawn ABI.
-- [ ] `SYS_SPAWN` must set `argv[0]` to the invoked name, not the resolved path, so hardlinks dispatch.
-
-**Done when.** `/bin/ls` and `/bin/core` invoked as `ls` behave as `ls`, and a test program prints correct `argc` and `argv`.
+The B10 request carries argv and envp. The kernel copies and checks the UTF-8 strings, rejects interior NULs, and sets argv[0] to the invoked leaf for scoped launches. The combined strings including terminators fit within 8192 bytes. The ulib wrapper allows 16 entries per vector. The kernel accepts up to 64 per vector. See section 6 for the child stack layout.
 
 ### B9 — Descriptor inheritance
 
@@ -402,40 +377,25 @@ The matrix also boots with one CPU, swaps disk order, removes disks, changes boo
 
 **Done when.** `ls /bin > /tmp/list` writes the listing through an inherited descriptor, and a pipe to a child delivers data with a shared offset.
 
-### B10 — Full authorization enforcement
+### B10 — Syscall authorization and delegation
 
-**State.** Syscall arms check rights individually. Spawn restricts executable paths for non-init callers. The central authorization table and general delegation still need integration.
+`capability/src/dispatch.rs` classifies every supported number. Only exit, yield, getpid and getppid bypass the gate. Unknown numbers return -38. Protected calls begin with slot and generation. The gate validates membership, object class, expiry, revocation and rights before dispatch. Serial denial records contain task, number, authorization class, rights and error. Serix currently encodes EBADF as -9, EPERM as -2, ENOENT as -3 and ECHILD as -10.
 
-**Why it blocks.** The decision is full enforcement, and init must hand the shell rights scoped to two directories.
+| Process | Startup authority beyond stdio |
+|---|---|
+| init | Root lookup, spawn, wait, control and platform administration in slot 3. Service ports in slots 4–7. |
+| ext4d | Request and reply ports in slots 3–4. Read-only payload partition in 5 and optional writable partition in 6. |
+| policyd | Request and reply ports in slots 3–4. Read access to the pinned policy file in 5. |
+| rsh | Root lookup and wait in 3. Lookup and spawn for `/bin` and `/usr/bin` in 4 and 5. |
+| Ordinary child | Root lookup in 3. No spawn, wait, delegation or administration. |
 
-**Work.**
+Init's admin spawn accepts the three bootstrap service paths. Init opens `/bin` and `/usr/bin` with delegable launch authority. `SYS_GRANT` (36) takes the source token, direct child PID and rights mask. It derives a live subset and returns the child's token. The kernel stages one shell until both grants are installed, so a newly scheduled shell cannot race init. Other launches resolve a single leaf through the authorized directory inode. `SYS_WAIT` (5) takes the wait token, PID, status pointer and options. It checks the caller's child set.
 
-- [ ] Call `authorization_for` once before dispatch; make exceptions explicit and exhaustive.
-- [ ] Define the right required for each arm, including spawn, wait, mount, and the bootstrap grants.
-- [ ] Replace path-keyed grants with a real delegation mechanism, or a documented spawn policy table.
-- [ ] Grant init `SPAWN`, `WAIT`, `PLATFORM_ADMIN`, and directory rights for `/sbin`, `/bin`, `/usr/bin`.
-- [ ] Grant `rsh` `SPAWN` scoped to `/bin` and `/usr/bin` only; verify it cannot start `/sbin/policyd`.
-- [ ] Audit every denial path for errno correctness and serial logging.
-- [ ] Remove the blanket root `READ` once delegation exists.
-
-**Done when.** `rsh` starts `/bin/ls`, is refused when starting `/sbin/policyd`, and a table-driven test exercises allow and deny for every gated syscall.
+Port creation requires CONTROL and writes a slot and generation pair to the output buffer. File mutation takes a METADATA grant and one child name. Mount, unmount, format and policy reload require PLATFORM_ADMIN. The legacy policy reader uses the granted inode and requires a 4096-byte output buffer.
 
 ### B11 — `ulib` and the `rsh` contract
 
-**State.** `ulib` has syscall wrappers and a `write` helper but no formatting, no arguments, no allocator, and `rsh` lives in another repository.
-
-**Why it blocks.** `rsh` must be written against a stable ABI, or it will be rewritten twice.
-
-**Work.**
-
-- [ ] Publish the ABI: syscall numbers, handle encoding, spawn signature, argument layout, error encoding.
-- [ ] Shared bump allocator and `_start` shim with `main(argc, argv)`.
-- [ ] `print!`/`println!`, string helpers, `args()`, `spawn`, `wait`, `opendir`.
-- [ ] Panic handler that prints and exits nonzero.
-- [ ] A hello-world built only against the published ABI, used as the compatibility test for `rsh`.
-- [ ] Decide where `ulib` lives relative to the `rsh` repository and how both consume it.
-
-**Done when.** A program compiled against the published ABI runs unmodified, and `rsh` builds against the same crate version.
+The sibling checkout uses `../serix/ulib` for entry, arguments, I/O, directory handles, spawn and wait. RSH uses a reclaiming heap for persistent shell state and keeps 64 history lines. The fallback shell uses a resettable bump allocator. The entry shim forwards the initial stack pointer. Programs that need argv call `capture_args`.
 
 ### B12 — Lifecycle and reclamation
 
@@ -454,51 +414,34 @@ The matrix also boots with one CPU, swaps disk order, removes disks, changes boo
 
 ---
 
-## Next two implementation steps
+## Reproducing B7 and B10 checks
 
-The default shell currently uses the in-tree compatibility shell. The cloned sibling repository at `../rsh` contains a richer shell, but its current draft proposes embedding it in the kernel and assumes a different integration model. Keep the disk-loaded Ring 3 init and make `rsh` a normal payload ELF. Do not embed it in the kernel. These steps make the cloned shell the default while keeping capability scope and process lifetime as explicit gates.
+Run these commands from Serix with matching Serix and RSH checkouts in sibling directories. The workspace uses `fs/user/Cargo.toml` to compile the shared filesystem sources without kernel-only features. The kernel and the two daemons select their linker scripts in separate build scripts.
 
-### Step 1 — B7 usable directory handles and stable file tokens
+```sh
+cargo build --release
+SERIX_TEST_GRANTS=1 make iso data payload
+scripts/boot-smoke.sh
+RESPAWNS=50 python3 scripts/userland-smoke.py
+make run
+```
 
-**Architecture.** Keep one kernel-owned handle table per task. Each public `u64` token encodes or indexes a slot plus a generation. Validate the generation on every operation and increment it when a slot closes. A handle entry stores an `Arc<dyn INode>`, shared `OpenFile` state where applicable, rights, and file-versus-directory kind. `opendir` returns a directory handle. Relative lookup is resolved beneath that handle. Absolute lookup remains available to bootstrap init. Descriptor inheritance (B9) is not part of this step.
+The optional build variable enables init checks for notification and ordinary ports, grant amplification, unrelated targets and nonchild wait. The smoke script uses disposable disks. It checks boot recovery, daemon readiness, shell crashes, mount isolation and all protected syscall numbers with stale generations. The sibling shell banner enables additional keyboard checks. Use `make payload RSH_BIN=target/x86_64-unknown-none/release/examples/rsh` to exercise the fallback.
 
-**Functions and interfaces to implement.**
+Run host library tests outside the workspace to avoid the bare-metal Cargo configuration.
 
-1. `kernel/fd.rs::HandleTable::insert(inode, rights, kind) -> Result<u64, Errno>` allocates/reuses a slot and returns a generation-bearing token.
-2. `HandleTable::get(token, required_rights, expected_kind) -> Result<Arc<HandleEntry>, Errno>` checks slot bounds, generation, kind and rights before returning a cloned entry.
-3. `HandleTable::close(token) -> Result<(), Errno>` removes one entry, revokes its per-task grant, advances generation and makes stale tokens fail.
-4. `HandleTable::close_all()` supports task exit and later address-space reap.
-5. `HandleTable::inherit_stdio_from(parent)` is deliberately deferred until B9. For this step, retain fresh stdio setup and use explicit root/directory grants.
-6. Add `SYS_OPENDIR` and `SYS_READDIR` dispatch handlers. `sys_opendir(parent, path_ptr, path_len)` copies the path with `copy_user_string`, validates `LOOKUP`, resolves one child, verifies `FileType::Directory`, and inserts a directory handle. `sys_readdir(handle, buffer, length)` validates `READ`, serializes bounded dirents and advances a per-handle cursor.
-7. Change `SYS_OPEN` to accept a directory handle plus relative name. Preserve the absolute-root path only for init/bootstrap. Add `vfs::lookup_child(parent, name)` or equivalent and reject `.`/`..`, empty names, embedded NUL, and slash in a single-component relative name.
-8. Replace `fd::insert_inode` and hardcoded generation 1 at call sites with handle-table insertion results. Update `SYS_READ`, `SYS_WRITE`, `SYS_SEEK`, `SYS_CLOSE`, `SYS_DUP`, `SYS_DUP2`, `SYS_GETDENTS`, `SYS_MMAP` and `SYS_MUNMAP` to resolve tokens through one validator. `dup` must mint a new token while sharing the same `Arc<OpenFile>` and offset.
-9. In `ulib`, expose `Handle`, `DirHandle`, `open_at`, `opendir`, `readdir`, `read`, `write`, `seek`, `dup`, `close` and `Errno`. Remove public assumptions that fd number equals capability slot or that generation is 1.
-10. In `../rsh`, change `ShellState` cwd from a string-only convention to a `DirHandle` plus display path. Implement `cd`, path normalization, and `ls` using `opendir`/`readdir`; resolve commands through `/bin` then `/usr/bin`. `src/main.rs` should call the shared ulib entry shim and `read_line`; keep tokenizer and pure shell state logic syscall-free for host tests.
+```sh
+root=$PWD
+toolchain=$(rustup show active-toolchain | cut -d' ' -f1)
+(cd /tmp && cargo +"$toolchain" test --lib --manifest-path "$root/Cargo.toml" \
+    --target x86_64-unknown-linux-gnu -p capability -p ulib -p vfs)
+rustc --edition 2024 --test ../rsh/src/paths.rs -o /tmp/rsh-paths
+/tmp/rsh-paths
+rustc --edition 2024 --test ../rsh/src/tokenizer.rs -o /tmp/rsh-tokens
+/tmp/rsh-tokens
+```
 
-**Validation.** Add kernel tests for token reuse, stale generation, wrong kind, missing rights and directory traversal. Add `ulib` tests for path validation. Boot `make run`, start the cloned RSH from `/usr/bin/rsh`, run `pwd`, `cd /bin`, `ls`, `cd /usr/bin`, run `hello Ayaan`, and verify attempts to traverse outside the granted directories fail. Add a QEMU smoke scenario that closes a directory and proves its old token returns `EBADF`.
-
-**Done when.** RSH runs unchanged from the payload build, lists and opens paths relative to its directory handle, and stale or out-of-scope handles are rejected on QEMU.
-
-### Step 2 — B10 scoped delegation and table-driven syscall authorization
-
-**Architecture.** Make one dispatcher gate authoritative. A syscall descriptor declares required rights and object class. Resolve the presented token once, verify generation, revocation, expiry, type and requested rights, then pass the validated object into the syscall implementation. Process launch receives a delegated executable-directory capability and a specific parent `WAIT` capability. Init retains platform administration. RSH receives `SPAWN` only through `/bin` and `/usr/bin` directory grants. Avoid path-string allowlists as the authority boundary.
-
-**Functions and interfaces to implement.**
-
-1. `authorization_for(nr)` returns a complete `SyscallDescriptor { rights, object_type, handler_class }` for every supported syscall, plus explicit unprotected and unknown-number cases.
-2. `authorize_syscall_context(task, descriptor, raw_handle) -> Result<AuthorizedObject, Errno>` centralizes token generation, C-space membership, capability type, rights, revocation and expiry checks. It must not trust numeric fd, PID, port or path as authority.
-3. Restructure `syscall_dispatcher` into `authorize_dispatch(nr, args)`, then `dispatch_authorized(AuthorizedCall)`. Remove duplicated, inconsistent per-arm authorization once every arm consumes a validated object.
-4. Add `SYS_GRANT` in `kernel/src/syscall.rs` and a `ulib::grant` wrapper. It accepts a source capability, a target child PID and rights subset, verifies the caller owns `DELEGATE`, checks rights attenuation and child relationship, then inserts the derived record into the child's C-space and returns its fresh token.
-5. `process::spawn_user_process_args` accepts a `SpawnRequest` containing executable-directory token, relative executable path, argv and envp. Validate and copy the entire request before allocation. Resolve the ELF through the authorized directory and pass the parent identity to the resulting task.
-6. `fd::grant_inode` and `grant_bootstrap_ipc` take explicit delegated rights and return the minted capability reference. Give init `SPAWN`, `WAIT`, `PLATFORM_ADMIN`, root lookup and service IPC. Give policyd and ext4d only their configuration/device and IPC rights. Give RSH directory-scoped spawn and wait rights only.
-7. Update `SYS_WAIT` to require a wait token bound to the calling task's child set. Update `SYS_MOUNT`, `SYS_UMOUNT`, `SYS_POLICY_RELOAD`, `SYS_SEND`, `SYS_RECV`, `SYS_CREATE_PORT` and filesystem mutation calls to consume authorized objects from the shared gate.
-8. Return stable `Errno` values from every failure and log denied authority with task, syscall, object class and required rights. Avoid logging user-provided buffers or secrets.
-9. In RSH, make `run` use the granted executable directory handles and pass argv without reconstructing privileged absolute paths. Keep the kernel's init-only bootstrap spawn separate and explicit.
-10. Add table-driven tests covering every syscall number, required right, wrong object type, revoked token, stale token, child-versus-nonchild wait, root mount by unprivileged shell, `/sbin/policyd` spawn denial and permitted `/bin/hello` launch. Add QEMU adversarial checks for each denial and expected errno.
-
-**Validation.** First run `cargo test -p capability -p vfs -p ulib` where supported, then `cargo build --release`, `make iso data payload`, `scripts/boot-smoke.sh` and `python3 scripts/userland-smoke.py`. Extend the QEMU script to launch real RSH, verify `/bin/hello` works, prove `/sbin/policyd` and mount/policy admin calls fail, and verify authorized init operations still succeed. Run `make run` for interactive terminal and framebuffer checks.
-
-**Done when.** Every syscall is gated by the central table or explicitly declared unprotected. Init can delegate reduced rights to RSH, RSH can run allowed user programs, and kernel tests plus QEMU show denied operations return the documented errno without changing system state.
+The host matrix checks correct and incorrect object classes and rights, stale generations, revocation and expiry. The restart test checks continued operation. Frame reclamation remains B12.
 
 ### B13 — Extended CPU state (x87/SSE)
 
@@ -544,8 +487,9 @@ The live shell exercises the current path-based ABI. Relative handles, descripto
 
 Settled 2026-11-14. These constrain implementation; do not reopen them mid-step.
 
-1. **Handle encoding — opaque `u64` token.** Not `(slot, generation)`. The kernel keeps a per-task generation table and validates the token on every use, so `ulib` carries no generation constant and a closed-then-reused handle fails in exactly one place.
-2. **Spawn shape — path plus vectors today, `SpawnRequest` when the sixth field lands.** `SYS_SPAWN(path_ptr, path_len, argv_ptr, argc)`, where `argv_ptr` points at an array of `UserArg { ptr, len }`; a zero `argv_ptr` means "argv is just the path". `envp` and a parent directory handle do not fit the five argument registers the dispatcher receives, so once they arrive the call becomes `SYS_SPAWN(request_ptr)` with a `SpawnRequest` read through the usual user-pointer validation, as `SYS_MOUNT` does with `MountRequest`. The absolute-path form survives only for the kernel's bootstrap spawn of `/sbin/init`.
+1. **Handle encoding** uses a 64-bit token with a 32-bit slot and generation. The sign bit is reserved for errors.
+2. **Spawn** uses `SYS_SPAWN(slot, generation, request_ptr, 48)`. Six consecutive 64-bit words hold the name pointer and length, argv pointer and count, and envp pointer and count. Each vector entry contains a pointer and byte length.
+
 3. **Delegation — `SYS_GRANT`.** Explicit transfer of rights on a capability, with the receiver's slot chosen by the kernel. A path-keyed spawn table cannot express "this shell may spawn from `/bin` and `/usr/bin`" without duplicating the policy engine.
 4. **Daemon readiness.** Init sends a ping and yields between reply checks. The bounded wait lets a failed daemon trigger recovery.
 5. **Bootstrap volume and marker — `/SERIX.MRK` containing `serix-payload 1\n`.** The marker's only job is to identify the volume; the version line lets a future boot refuse a payload it cannot read.

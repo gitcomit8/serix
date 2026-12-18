@@ -293,6 +293,77 @@ pub fn spawn_user_process_args(
 ) -> Result<u64, &'static str> {
 	/* 1. Read ELF from VFS */
 	let inode = vfs::lookup_path(path).ok_or("spawn: path not found")?;
+	spawn_inode(inode, path, parent_id, argv, envp)
+}
+
+/* Keep the shell off the run queue until init installs both search directories. */
+static STARTING: Mutex<Option<Arc<Mutex<task::TaskCB>>>> = Mutex::new(None);
+
+pub fn cancel_pending(parent: u64) {
+	let mut pending = STARTING.lock();
+	if pending
+		.as_ref()
+		.is_some_and(|t| t.lock().parent_id == parent)
+	{
+		let task = pending.take().unwrap();
+		crate::fd::cleanup(task.lock().id.0);
+	}
+}
+
+/* grant_child - Attenuate a live grant and install it before publishing the child. */
+pub fn grant_child(
+	pid: u64,
+	inode: Arc<dyn vfs::INode>,
+	source: capability::types::CapabilityId,
+	rights: capability::Rights,
+) -> Result<u64, u64> {
+	use crate::syscall::{ERRNO_ENOMEM, ERRNO_EPERM};
+	let parent = task::scheduler::current_task_id();
+	let pending = STARTING.lock().clone().filter(|t| t.lock().id.0 == pid);
+	let target = pending
+		.clone()
+		.or_else(|| task::scheduler::find_task_by_id(pid))
+		.ok_or(ERRNO_EPERM)?;
+	let child = target.lock();
+	if child.parent_id != parent || child.state == task::TaskState::Zombie {
+		return Err(ERRNO_EPERM);
+	}
+	let mut space = child.cspace.lock();
+	let store = capability::global_cap_store().lock();
+	let record = store
+		.delegate_checked(source, rights, 0, apic::timer::ticks())
+		.map_err(|_| ERRNO_EPERM)?;
+	let slot = if pending.is_some() {
+		space.insert_with_generation(record.id, false, 1)
+	} else {
+		space.insert(record.id, false)
+	}
+	.ok_or_else(|| {
+		store.remove(record.id);
+		ERRNO_ENOMEM
+	})?;
+	let generation = space.get(slot).unwrap().1;
+	crate::fd::bind_grant(pid, slot, inode, record.id);
+	drop(store);
+	drop(space);
+	drop(child);
+	if pending.is_some() && slot == 5 {
+		STARTING.lock().take();
+		task::scheduler::enqueue_task(target);
+	}
+	Ok((generation as u64) << 32 | slot as u64)
+}
+
+pub fn spawn_inode(
+	inode: Arc<dyn vfs::INode>,
+	path: &str,
+	parent_id: u64,
+	argv: &[&str],
+	envp: &[&str],
+) -> Result<u64, &'static str> {
+	if path == "/usr/bin/rsh" && STARTING.lock().is_some() {
+		return Err("shell launch pending");
+	}
 	let size = inode.size();
 	if size == 0 {
 		return Err("spawn: ELF is empty");
@@ -404,12 +475,14 @@ pub fn spawn_user_process_args(
 	use capability::Rights;
 	use fs::ext4::ipc::{EXT4_REQ_PORT, EXT4_REPLY_BASE};
 	let init = parent_id == 0 && path == "/sbin/init";
-	let mut rights = Rights::LOOKUP | Rights::READ;
+	let mut rights = Rights::LOOKUP;
 	let mut volumes = [None, None];
 	let mut node = vfs::lookup_path("/").ok_or("no root")?;
 	if init {
 		tcb.name = "init";
-		rights = rights | Rights::PLATFORM_ADMIN;
+		rights = rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL;
+	} else if path=="/usr/bin/rsh" {
+		rights=rights|Rights::WAIT;
 	} else if path == "/sbin/ext4d" {
 		grant_bootstrap_ipc(&mut tcb, EXT4_REQ_PORT, Rights::RECV)?;
 		grant_bootstrap_ipc(&mut tcb, EXT4_REPLY_BASE, Rights::SEND)?;
@@ -421,6 +494,8 @@ pub fn spawn_user_process_args(
 		node = Arc::new(fs::BlockDevINode(dev));
 		rights = Rights::READ | Rights::SEEK;
 	} else if path == "/sbin/policyd" {
+		node=vfs::lookup_path("/etc/serix/policy.toml").ok_or("missing policy")?;
+		rights=Rights::READ;
 		grant_bootstrap_ipc(&mut tcb, 0x5000, Rights::RECV)?;
 		grant_bootstrap_ipc(&mut tcb, 0x5001, Rights::SEND)?;
 	}
@@ -446,7 +521,12 @@ pub fn spawn_user_process_args(
 	}
 
 	/* 12. Enqueue */
-	task::scheduler::enqueue_task(Arc::new(Mutex::new(tcb)));
+	let child = Arc::new(Mutex::new(tcb));
+	if path == "/usr/bin/rsh" {
+		*STARTING.lock() = Some(child);
+	} else {
+		task::scheduler::enqueue_task(child);
+	}
 
 	hal::serial_println!(
 		"[SPAWN] pid={} entry={:#x} cr3={:#x}",
@@ -481,7 +561,7 @@ fn grant_bootstrap_ipc(
 	}.ok_or("bootstrap: IPC root capability missing")?;
 	let child_record = capability::global_cap_store()
 		.lock()
-		.delegate_checked(source.id, rights, 0, 0)
+		.delegate_checked(source.id, rights, 0, apic::timer::ticks())
 		.map_err(|_| "bootstrap: unable to delegate IPC capability")?;
 	child.cspace.lock().insert_with_generation(child_record.id, false, 1).ok_or("bootstrap: C-space full")?;
 	Ok(())

@@ -49,23 +49,18 @@ pub fn validate(
 ) -> Result<ValidatedCapability, CapabilityError> {
 	/* 1. C-space membership — does the slot exist? */
 	let cap_id = cspace.resolve(reference)?;
-	let slot_gen = reference.generation();
-
-	/* 2. Slot generation — has the slot been reused? */
-	// (generation is always valid here since we got it from cspace.get)
-
-	/* 3. Record existence — is the CapabilityId in the store? */
 	let record = store.lookup(cap_id).ok_or(CapabilityError::NotFound)?;
+	validate_resolved(record, reference, request, now)
+}
 
-	/* 4. Record generation — was the record replaced? */
-	// (generation is stored in the record; we'd track this if records
-	//  are ever mutated in-place. For now, records are immutable.)
-
-	/* 5. Ownership — does this handle belong to the caller? */
-	// (In a full implementation, the record would carry a task_id field.
-	//  For now, we assume the cspace lookup already proves ownership
-	//  since each task has its own cspace.)
-
+/* validate_resolved - Check a record resolved under the caller's C-space lock. */
+pub(crate) fn validate_resolved(
+	record: crate::CapabilityRecord,
+	reference: CapabilityRef,
+	request: &CapabilityRequest,
+	now: u64,
+) -> Result<ValidatedCapability, CapabilityError> {
+	let slot_gen = reference.generation();
 	/* 6. Revocation — has the capability been revoked? */
 	if record.revoked {
 		return Err(CapabilityError::Revoked);

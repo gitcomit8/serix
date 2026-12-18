@@ -168,7 +168,6 @@ impl Drop for PipeWriteEnd {
  * Return: (read_fd, write_fd) on success
  */
 pub fn create_pipe(task_id: u64) -> (u64, u64) {
-	use crate::fd::OpenFile;
 	let inner = Arc::new(Mutex::new(PipeInner::new()));
 	let read_end: Arc<dyn INode> = Arc::new(PipeReadEnd(Arc::clone(&inner)));
 	let write_end: Arc<dyn INode> = Arc::new(PipeWriteEnd(inner));

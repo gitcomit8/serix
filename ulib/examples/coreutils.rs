@@ -64,10 +64,7 @@ extern "C" fn main(rsp: usize) -> ! {
 				println!("{}: not found", path);
 				exit(1);
 			}
-			let cap = CapabilityRef {
-				slot: fd as usize,
-				generation: 1,
-			};
+			let cap = Handle::result(fd).unwrap().cap();
 			if name == "ls" {
 				list(cap, show_ino);
 			} else {

@@ -47,7 +47,7 @@ def guest(work, disks, cpus=4):
 
 
 def keyboard(mon, line):
-    special = {" ": "spc", "/": "slash", "-": "minus", "\n": "ret",
+    special = {".": "dot", " ": "spc", "/": "slash", "-": "minus", "\n": "ret",
                "$": "shift-4", "?": "shift-slash"}
     for char in line + "\n":
         key = special.get(char, "shift-" + char.lower() if char.isupper() else char)
@@ -85,12 +85,23 @@ def test(work):
         assert boot.index("ext4d ready") < boot.index("policy applied")
         commands = [
             ("ls -i /bin", " core"), ("ls /usr/bin", "\nrsh\n"),
-            ("ls /", "\nsbin\n"), ("ls /tmp", "status=0"), ("ls /root", "status=0"),
+            ("ls /", "\nsbin\n"), ("ls /tmp", "ls /tmp"), ("echo $?", "\n0\n"),
+            ("ls /root", "ls /root"), ("echo $?", "\n0\n"),
             ("ls /mnt", "lost+found"), ("run hello Ayaan", "Hello, Ayaan! argc=2"),
             ("run hello Ayaan again", "Hello, Ayaan! argc=3"),
             ("run missing", "not found"), ("echo $?", "\n127\n"),
             ("exit 7", "rsh exited 7, restarting"),
         ]
+        if "rsh - Serix shell" in boot:
+            commands[:0] = [
+                ("pwd", "\n/\n"), ("cd bin", "cd bin"), ("pwd", "\n/bin\n"),
+                ("ls", "\ncore\n"), ("ls", "\ncore\n"), ("cd ../usr/bin", "cd ../usr/bin"),
+                ("pwd", "\n/usr/bin\n"), ("ls", "\nhello\n"), ("run ls /bin", "\ncore\n"),
+                ("cd ../../..", "outside root"), ("pwd", "\n/usr/bin\n"),
+                ("run /sbin/policyd", "permission denied"), ("echo $?", "\n126\n"),
+                ("run ../hello", "permission denied"), ("cd /", "cd /"),
+                ("set name Ayaan", "set name"), ("echo $name", "\nAyaan\n"),
+            ]
         commands += [("exit", "rsh exited 0, restarting")] * int(os.getenv("RESPAWNS", "0"))
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))
@@ -128,6 +139,7 @@ def test(work):
             mon.recv(4096)
             keyboard(mon, "run probe")
             result = expect("rsh> ", 2)
+            assert "syscall gate verified" in result and "directory and duplicate handles verified" in result
             assert "restricted admin verified" in result, result[-800:]
     print("PASS mount isolation and data write", flush=True)
     # Exercise an actual user exception via a test ELF, not a production shell command.

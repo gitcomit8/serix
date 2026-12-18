@@ -7,82 +7,14 @@
 
 use alloc::string::String;
 use alloc::sync::Arc;
+pub use capability::dispatch::*;
 use core::arch::naked_asm;
 use hal::serial_println;
+use x86_64::VirtAddr;
 use x86_64::registers::model_specific::{Efer, EferFlags, LStar, SFMask, Star};
 use x86_64::registers::rflags::RFlags;
 use x86_64::structures::paging::mapper::TranslateResult;
 use x86_64::structures::paging::{Page, PageTableFlags, Size4KiB, Translate};
-use x86_64::VirtAddr;
-/*
- * Serix System Call Numbers
- *
- * Grouped by subsystem. These are Serix-native numbers — not Linux-compatible.
- * Both this table and ulib/src/lib.rs must be kept in sync.
- *
- * Process group (0–9):
- *   0  EXIT        Terminate the calling process
- *   1  YIELD       Voluntarily yield the CPU to the scheduler
- *   2  GETPID      Return the calling task's ID
- *   3  GETPPID     Return the parent task's ID
- *   4  SPAWN       Create a new process from an ELF path on the VFS
- *   5  WAIT        Wait for a child process to exit
- *
- * File I/O group (10–19):
- *   10 OPEN        Open a VFS path, return an fd
- *   11 CLOSE       Close an fd
- *   12 READ        Read bytes from an fd into a user buffer
- *   13 WRITE       Write bytes from a user buffer to an fd
- *   14 SEEK        Set the file offset for an fd
- *   15 DUP         Duplicate an fd to the next available descriptor
- *   16 DUP2        Duplicate an fd to a specific descriptor number
- *   17 PIPE        Create a unidirectional pipe, return [read_fd, write_fd]
- *   18 GETDENTS    Read directory entries in dirent64 format
- *
- * Filesystem group (20–29):
- *   20 MKDIR       Create a directory at the given VFS path
- *   21 UNLINK      Delete a file at the given VFS path
- *
- * IPC group (30–39):
- *   30 SEND        Send a message to an IPC port
- *   31 RECV        Receive a message from an IPC port (non-blocking)
- *   32 RECV_BLOCK  Receive a message from an IPC port (blocking)
- */
-pub const SYS_EXIT: u64 = 0;
-pub const SYS_YIELD: u64 = 1;
-pub const SYS_GETPID: u64 = 2;
-pub const SYS_GETPPID: u64 = 3;
-pub const SYS_SPAWN: u64 = 4;
-pub const SYS_WAIT: u64 = 5;
-
-pub const SYS_OPEN: u64 = 10;
-pub const SYS_CLOSE: u64 = 11;
-pub const SYS_READ: u64 = 12;
-pub const SYS_WRITE: u64 = 13;
-pub const SYS_SEEK: u64 = 14;
-pub const SYS_DUP: u64 = 15;
-pub const SYS_DUP2: u64 = 16;
-pub const SYS_PIPE: u64 = 17;
-pub const SYS_GETDENTS: u64 = 18;
-
-pub const SYS_MKDIR: u64 = 20;
-pub const SYS_UNLINK: u64 = 21;
-pub const SYS_RMDIR: u64 = 22;
-pub const SYS_FORMAT: u64 = 23;
-
-/* Memory management group (90-99): */
-pub const SYS_MMAP: u64 = 90;
-pub const SYS_MUNMAP: u64 = 91;
-
-/* File utility group (92): */
-pub const SYS_FILE_READ: u64 = 92;
-
-/* Policy management group (93-94): */
-pub const SYS_POLICY_RELOAD: u64 = 93;
-
-/* Mount group (94-95): */
-pub const SYS_MOUNT: u64 = 94;
-pub const SYS_UMOUNT: u64 = 95;
 
 /* Mount flags */
 pub const MOUNT_FLAG_READ_ONLY: u64 = 1;
@@ -229,13 +161,6 @@ pub struct MountRequest {
 	pub flags: u64,
 }
 
-pub const SYS_SEND: u64 = 30;
-pub const SYS_RECV: u64 = 31;
-pub const SYS_RECV_BLOCK: u64 = 32;
-pub const SYS_CREATE_PORT: u64 = 33;
-pub const SYS_CREATE_NOTIFICATION_PORT: u64 = 34;
-pub const SYS_NOTIFY: u64 = 35;
-
 /* Error codes (negative errno values represented as u64) */
 pub const ERRNO_EBADF: u64 = u64::MAX - 8; /* Bad file descriptor (errno 9) */
 pub const ERRNO_ECHILD: u64 = u64::MAX - 9; /* No child processes (errno 10) */
@@ -251,177 +176,12 @@ pub const ERRNO_ENOTBLK: u64 = u64::MAX - 15; /* Not a block device (errno 16) *
 pub const ERRNO_EBUSY: u64 = u64::MAX - 17; /* Device or resource busy (errno 16) */
 pub const ERRNO_EROFS: u64 = u64::MAX - 31; /* Read-only filesystem (errno 30) */
 
-/* ------------------------------------------------------------------ */
-/*  Capability authorization metadata                                  */
-/* ------------------------------------------------------------------ */
-
-/// The object class a protected syscall must derive from validated
-/// authority. This table is intentionally exhaustive: adding a dispatcher
-/// arm requires deciding whether it is unprotected or which authority it
-/// consumes before implementation can proceed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SyscallAuthorization {
-	Unprotected,
-	Capability { rights: capability::Rights },
-}
-
-/// authorization_for - The mandatory authorization class for a syscall.
-///
-/// Object identity is supplied by the validated capability record, never by
-/// a raw syscall object identifier.  The ABI migration consumes this table
-/// incrementally; keeping it central prevents new raw-authority paths.
-pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
-	use capability::Rights;
-	match nr {
-		SYS_EXIT | SYS_YIELD | SYS_GETPID | SYS_GETPPID => SyscallAuthorization::Unprotected,
-		SYS_SPAWN => SyscallAuthorization::Capability { rights: Rights::SPAWN },
-		SYS_WAIT => SyscallAuthorization::Capability { rights: Rights::WAIT },
-		SYS_OPEN => SyscallAuthorization::Capability { rights: Rights::LOOKUP },
-		SYS_CLOSE => SyscallAuthorization::Capability { rights: Rights::WRITE },
-		SYS_READ | SYS_GETDENTS => SyscallAuthorization::Capability { rights: Rights::READ },
-		SYS_WRITE => SyscallAuthorization::Capability { rights: Rights::WRITE },
-		SYS_SEEK => SyscallAuthorization::Capability { rights: Rights::SEEK },
-		SYS_DUP | SYS_DUP2 => SyscallAuthorization::Capability { rights: Rights::DUP },
-		SYS_PIPE => SyscallAuthorization::Capability { rights: Rights::CONTROL },
-		SYS_MKDIR | SYS_UNLINK | SYS_RMDIR => SyscallAuthorization::Capability { rights: Rights::METADATA },
-		SYS_FORMAT => SyscallAuthorization::Capability { rights: Rights::PLATFORM_ADMIN },
-		SYS_MOUNT | SYS_UMOUNT => SyscallAuthorization::Capability { rights: Rights::PLATFORM_ADMIN },
-		SYS_MMAP => SyscallAuthorization::Capability { rights: Rights::MMAP },
-		SYS_MUNMAP => SyscallAuthorization::Capability { rights: Rights::MUNMAP },
-		SYS_FILE_READ => SyscallAuthorization::Capability { rights: Rights::READ },
-		SYS_POLICY_RELOAD => SyscallAuthorization::Capability { rights: Rights::PLATFORM_ADMIN },
-		SYS_SEND => SyscallAuthorization::Capability { rights: Rights::SEND },
-		SYS_RECV | SYS_RECV_BLOCK => SyscallAuthorization::Capability { rights: Rights::RECV },
-		SYS_CREATE_PORT | SYS_CREATE_NOTIFICATION_PORT => SyscallAuthorization::Capability { rights: Rights::CONTROL },
-		SYS_NOTIFY => SyscallAuthorization::Capability { rights: Rights::NOTIFY },
-		_ => SyscallAuthorization::Unprotected,
-	}
-}
-
 /* Userspace memory validation constants */
 const USER_SPACE_START: u64 = 0x0000_0000_0000_0000;
 const USER_SPACE_END: u64 = 0x0000_8000_0000_0000; /* 128 TiB - typical userspace limit */
 
-/* authorize_current_ipc - Resolve an IPC object only through the caller's
- * slot-generation reference. The port number is derived after validation and
- * never accepted as syscall authority. */
-fn authorize_current_ipc(slot: u64, generation: u64, rights: capability::Rights) -> Result<u64, u64> {
-	let reference = capability::CapabilityRef::from_syscall(slot as usize, generation as u32);
-	let task = task::scheduler::current_task_arc().ok_or(ERRNO_EPERM)?;
-	let cspace = task.lock().cspace.clone();
-	let cspace = cspace.lock();
-	let store = capability::global_cap_store().lock();
-
-	/* Resolve slot → CapabilityId (rejects stale generations) */
-	let id = cspace.resolve(reference).map_err(capability::syscall::capability_error_to_errno)?;
-	let record = store.lookup(id).ok_or(ERRNO_ENOENT)?;
-
-	/* Extract port_id from capability type */
-	let port_id = match record.cap_type {
-		capability::CapabilityType::IpcPort { port_id, .. }
-		| capability::CapabilityType::AsyncNotification { port_id } => port_id,
-		_ => return Err(ERRNO_EPERM),
-	};
-
-	/* Centralized authorization gate */
-	let request = capability::CapabilityRequest {
-		object: capability::ObjectId(port_id),
-		required_rights: rights,
-		operation: "ipc",
-		caller: task::scheduler::current_task_id(),
-		expected_type: None,
-		expected_rights: None,
-	};
-	let _slot = capability::syscall::authorize_syscall(
-		&store, &cspace, task::scheduler::current_task_id(),
-		reference, request, 0,
-	)?;
-
-	Ok(port_id)
-}
-
-/* authorize_current_inode - Resolve an inode object only through the caller's
- * slot-generation reference. Returns the Arc<dyn INode> after validating
- * authority via authorize_syscall(). The pointer is derived after validation
- * and never accepted as syscall authority. */
-fn authorize_current_inode(slot: usize, generation: u32, rights: capability::Rights) -> Result<Arc<dyn vfs::INode>, u64> {
-	let reference = capability::CapabilityRef::from_syscall(slot, generation);
-	let task = task::scheduler::current_task_arc().ok_or(ERRNO_EPERM)?;
-	let cspace = task.lock().cspace.clone();
-	let cspace = cspace.lock();
-	let store = capability::global_cap_store().lock();
-
-	/* Resolve slot → CapabilityId (rejects stale generations) */
-	let id = cspace.resolve(reference).map_err(capability::syscall::capability_error_to_errno)?;
-
-	/* Look up record in store */
-	let record = store.lookup(id).ok_or(ERRNO_ENOENT)?;
-
-	/* Extract inode pointer from CapabilityType::Inode */
-	let ptr = match record.cap_type {
-		capability::CapabilityType::Inode { ptr } => ptr,
-		_ => return Err(ERRNO_EPERM),
-	};
-
-	/* Centralized authorization gate */
-	let request = capability::CapabilityRequest {
-		object: capability::ObjectId(ptr),
-		required_rights: rights,
-		operation: "inode",
-		caller: task::scheduler::current_task_id(),
-		expected_type: Some(capability::CapabilityType::Inode { ptr }),
-		expected_rights: Some(rights),
-	};
-	let slot_idx = capability::syscall::authorize_syscall(
-		&store, &cspace, task::scheduler::current_task_id(),
-		reference, request, 0,
-	)?;
-
-	/* Look up the Arc in the FD table by validated slot index */
-	let file = crate::fd::get(task::scheduler::current_task_id(), slot_idx as u64)
-		.ok_or(ERRNO_EBADF)?;
-
-	Ok(file.inode.clone())
-}
-
-/* resolve_path_capability - Parse a path and validate authority on the parent directory.
- * @cap_slot/cap_gen: Capability reference to the parent directory
- * @path_ptr/path_len: The full path being operated on
- * @rights: Required rights on the parent directory
- *
- * Returns the parent Arc<dyn INode> after validating capability authority.
- * The path is parsed to extract the filename from the parent directory.
- */
-fn resolve_path_capability(
-	cap_slot: usize,
-	cap_gen: u32,
-	path_ptr: *const u8,
-	path_len: usize,
-	rights: capability::Rights,
-) -> Result<Arc<dyn vfs::INode>, u64> {
-	let path = unsafe { core::slice::from_raw_parts(path_ptr, path_len) };
-	let path_str = core::str::from_utf8(path).map_err(|_| ERRNO_EINVAL)?;
-
-	/* Parse parent directory path and filename */
-	let parent_path = match path_str.rfind('/') {
-		Some(0) => "/",
-		Some(pos) => &path_str[..pos],
-		None => "/",
-	};
-
-	/* Validate capability on parent directory */
-	let parent_ino = authorize_current_inode(cap_slot, cap_gen, rights)?;
-
-	/* Verify the capability actually points to the parent directory.
-	 * Compare Arc pointers (same kernel object) rather than content. */
-	let resolved = vfs::lookup_path(parent_path);
-	let cap_ptr = Arc::as_ptr(&parent_ino) as *const () as usize;
-	let resolved_ptr = resolved.as_ref().map(|a| Arc::as_ptr(a) as *const () as usize);
-	if Some(cap_ptr) != resolved_ptr {
-		return Err(ERRNO_EPERM);
-	}
-
-	Ok(parent_ino)
+fn valid_leaf(name: &str) -> bool {
+	!matches!(name, "" | "." | "..") && name.len() <= 112 && !name.contains('/')
 }
 
 /*
@@ -611,14 +371,73 @@ extern "C" fn syscall_dispatcher(
 	arg4: u64,
 	arg5: u64,
 ) -> u64 {
+	use capability::Rights;
+	let descriptor = authorization_for(nr);
+	let deny = |errno| {
+		hal::serial_println!(
+			"[deny] task={} nr={} {:?} errno={}",
+			task::scheduler::current_task_id(),
+			nr,
+			descriptor,
+			errno as i64
+		);
+		errno
+	};
+	let mut authorized = None;
+	let mut opened = None;
+	let mut port = None;
+	match descriptor {
+		SyscallAuthorization::Unknown => return (-38i64) as u64,
+		SyscallAuthorization::Unprotected => (),
+		_ => {
+			if arg2 > u32::MAX as u64 {
+				return deny(ERRNO_EBADF);
+			}
+			let Some(task) = task::scheduler::current_task_arc() else {
+				return deny(ERRNO_EPERM);
+			};
+			let space = task.lock().cspace.clone();
+			let tid = task::scheduler::current_task_id();
+			let reference = capability::CapabilityRef::from_syscall(arg1 as usize, arg2 as u32);
+			let record = match {
+				let space = space.lock();
+				let store = capability::global_cap_store().lock();
+				authorize(
+					&store,
+					&space,
+					tid,
+					reference,
+					descriptor,
+					apic::timer::ticks(),
+				)
+			} {
+				Ok(record) => record,
+				Err(e) => return deny(e),
+			};
+			use capability::CapabilityType;
+			match record.cap_type {
+				CapabilityType::Inode { ptr } => {
+					let Some(file) = crate::fd::get(tid, arg1) else {
+						return deny(ERRNO_EBADF);
+					};
+					if file.cap_id != Some(record.id)
+						|| Arc::as_ptr(&file.inode) as *const () as u64 != ptr
+					{
+						return deny(ERRNO_EBADF);
+					}
+					authorized = Some((file.inode.clone(), record.rights, record.id));
+					opened = Some(file);
+				}
+				CapabilityType::IpcPort { port_id, .. }
+				| CapabilityType::AsyncNotification { port_id } => port = Some(port_id),
+				_ => return deny(ERRNO_EPERM),
+			}
+		}
+	}
 	match nr {
 		SYS_READ => {
 			/* Read system call: cap_slot, cap_gen, buffer pointer, length */
-			let _inode = match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::READ) {
-				Ok(ino) => ino,
-				Err(errno) => return errno,
-			};
-			let fd = arg1;
+
 			let ptr = arg3 as *mut u8;
 			let len = arg4 as usize;
 
@@ -629,8 +448,8 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 
-			/* fd 0: direct keyboard read (PS/2 fallback, works even without init_stdio) */
-			if fd == 0 {
+			/* Only the bootstrap stdin token can poll the keyboard directly. */
+			if arg1 == 0 && arg2 == 1 {
 				if let Some(k) = keyboard::pop_key() {
 					unsafe { *ptr = k };
 					return 1;
@@ -638,8 +457,7 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EAGAIN;
 			}
 
-			let task_id = task::scheduler::current_task_id();
-			if let Some(file) = crate::fd::get(task_id, fd) {
+			if let Some(file) = opened {
 				let mut off = file.offset.lock();
 				let buf = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
 				let n = file.inode.read(*off, buf);
@@ -651,10 +469,7 @@ extern "C" fn syscall_dispatcher(
 		}
 		SYS_WRITE => {
 			/* Write system call: cap_slot, cap_gen, buffer pointer, length */
-			match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::WRITE) {
-				Ok(_) => {},
-				Err(errno) => return errno,
-			};
+
 			let ptr = arg3 as *const u8;
 			let len = arg4 as usize;
 
@@ -662,8 +477,7 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 
-			let task_id = task::scheduler::current_task_id();
-			if let Some(file) = crate::fd::get(task_id, arg1) {
+			if let Some(file) = opened {
 				/* A node from a read-only mount refuses writes; answer EROFS
 				 * rather than reporting a successful zero-byte write. */
 				if file.inode.is_read_only() {
@@ -686,6 +500,7 @@ extern "C" fn syscall_dispatcher(
 			 * then context-switches away. Never returns to the caller.
 			 */
 			let status = arg1 as i32;
+			crate::process::cancel_pending(task::scheduler::current_task_id());
 			if task::scheduler::current_task_arc().is_some_and(|t| t.lock().name == "init") {
 				hal::serial_println!("[boot] init exited, starting recovery kshell");
 				crate::kshell::spawn_kshell().expect("recovery shell");
@@ -786,13 +601,21 @@ extern "C" fn syscall_dispatcher(
 		SYS_WAIT => {
 			/*
 			 * Wait for a child process to exit.
-			 * arg1: pid (-1 = any child)
-			 * arg2: pointer to i32 for exit status (may be null)
-			 * arg3: options (WNOHANG = 1)
+			 * arg3: pid (-1 = any child)
+			 * arg4: pointer to i32 for exit status (may be null)
+			 * arg5: options (WNOHANG = 1)
 			 */
-			let pid = arg1 as i64;
-			let status_ptr = arg2 as *mut i32;
-			let wnohang = arg3 & 1 != 0;
+			let pid = arg3 as i64;
+			let status_ptr = arg4 as *mut i32;
+			if pid != -1 && pid <= 0 || arg5 > 1 {
+				return ERRNO_EINVAL;
+			}
+			if !status_ptr.is_null()
+				&& (!status_ptr.is_aligned() || !is_user_accessible(status_ptr.cast(), 4))
+			{
+				return ERRNO_EFAULT;
+			}
+			let wnohang = arg5 & 1 != 0;
 
 			let task_id = task::scheduler::current_task_id();
 
@@ -847,55 +670,75 @@ extern "C" fn syscall_dispatcher(
 						CHILD_WAITERS.lock().insert(task_id, arc);
 					}
 					task::block_current_and_switch();
-
 				});
 			}
 		}
 
-		SYS_SPAWN => {
-			/*
-			 * Spawn a new user process from an ELF on the VFS.
-			 * arg1: path pointer, arg2: path length
-			 * Returns: child pid on success, errno on failure
-			 */
-			let len = arg2 as usize;
-			if len == 0 || len > MAX_ARG_BYTES {
+		SYS_GRANT => {
+			let (inode, _, id) = authorized.unwrap();
+			if arg4 > u32::MAX as u64 {
 				return ERRNO_EINVAL;
 			}
-			/* The path is copied before it is validated, for the same reason the
-			 * argument vectors are: the kernel must not read user pages. */
-			let path = match copy_user_string(arg1, len) {
-				Ok(path) => path,
-				Err(errno) => return errno,
+			crate::process::grant_child(arg3, inode, id, Rights(arg4 as u32)).unwrap_or_else(deny)
+		}
+		SYS_SPAWN => {
+			let (dir, rights, _) = authorized.unwrap();
+			let mut req = [0u64; 6];
+			if arg4 != 48 {
+				return ERRNO_EINVAL;
+			}
+			let bytes = unsafe { core::slice::from_raw_parts_mut(req.as_mut_ptr().cast(), 48) };
+			if let Err(e) = copy_from_user(arg3, bytes) {
+				return e;
+			}
+			let [ptr, len, av, ac, ev, ec] = req;
+			let path = match copy_user_string(ptr, len as usize) {
+				Ok(p) => p,
+				Err(e) => return e,
 			};
-
-			/* Optional argument vector: an array of (pointer, length) pairs. A
-			 * zero array pointer keeps the legacy form, where argv is just the
-			 * program path. */
-			let mut args: alloc::vec::Vec<String> = alloc::vec::Vec::new();
-			let mut envs: alloc::vec::Vec<String> = alloc::vec::Vec::new();
-			if arg3 == 0 {
-				args.push(path.clone());
-			} else if let Err(errno) = copy_user_args(arg3, arg4 as usize, &mut args) {
-				return errno;
-			}
-			/* envp is empty for now (docs/USERLAND.md section 6); the sixth
-			 * argument register is not part of the dispatch signature. */
-			let _ = arg5;
-
-			let argv: alloc::vec::Vec<&str> = args.iter().map(|a| a.as_str()).collect();
-			let envp: alloc::vec::Vec<&str> = envs.iter().map(|e| e.as_str()).collect();
-
-			let parent_id = task::scheduler::current_task_id();
-			if !task::scheduler::current_task_arc().is_some_and(|t| t.lock().name == "init") {
-				let Some(name) = path.strip_prefix("/bin/").or_else(|| path.strip_prefix("/usr/bin/")) else {
-					return ERRNO_EPERM;
-				};
-				if name.is_empty() || name.contains('/') || name == "." || name == ".." {
-					return ERRNO_EPERM;
+			let bootstrap = rights.contains(Rights::PLATFORM_ADMIN);
+			if bootstrap {
+				if !matches!(
+					path.as_str(),
+					"/sbin/ext4d" | "/sbin/policyd" | "/usr/bin/rsh"
+				) {
+					return deny(ERRNO_EPERM);
 				}
+			} else if !valid_leaf(&path) {
+				return deny(ERRNO_EPERM);
 			}
-			match crate::process::spawn_user_process_args(&path, parent_id, &argv, &envp) {
+			let mut args = alloc::vec::Vec::new();
+			let mut envs = alloc::vec::Vec::new();
+			if let Err(e) = copy_user_args(av, ac as usize, &mut args)
+				.and_then(|_| copy_user_args(ev, ec as usize, &mut envs))
+			{
+				return e;
+			}
+			if args.is_empty() {
+				args.push(path.clone());
+			} else {
+				args[0] = path.clone();
+			}
+			if args.iter().chain(&envs).map(|s| s.len() + 1).sum::<usize>() > MAX_ARG_BYTES {
+				return ERRNO_EINVAL;
+			}
+			let argv: alloc::vec::Vec<_> = args.iter().map(String::as_str).collect();
+			let envp: alloc::vec::Vec<_> = envs.iter().map(String::as_str).collect();
+			let inode = if bootstrap {
+				vfs::lookup_path(&path)
+			} else {
+				dir.lookup(&path)
+			};
+			let Some(inode) = inode else {
+				return ERRNO_ENOENT;
+			};
+			match crate::process::spawn_inode(
+				inode,
+				&path,
+				task::scheduler::current_task_id(),
+				&argv,
+				&envp,
+			) {
 				Ok(child_id) => child_id,
 				Err(msg) => {
 					if msg != "spawn: path not found" {
@@ -906,7 +749,7 @@ extern "C" fn syscall_dispatcher(
 			}
 		}
 
-		SYS_OPEN => {
+		SYS_OPEN | SYS_OPENDIR => {
 			/*
 			 * Open system call: parent_cap_slot, parent_cap_gen, path_ptr, path_len
 			 * Returns: fd on success, ENOENT if path not found
@@ -921,31 +764,57 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 
-			let parent = match authorize_current_inode(arg1 as usize, arg2 as u32,
-				capability::Rights::LOOKUP) {
-				Ok(node) => node,
-				Err(errno) => return errno,
-			};
+			let (parent, authority, _) = authorized.unwrap();
+			let admin = authority.contains(Rights::PLATFORM_ADMIN);
 			let path = match copy_user_string(arg3, path_len) {
 				Ok(path) => path,
 				Err(errno) => return errno,
 			};
-			let node = if path.starts_with('/') {
-				if !vfs::lookup_path("/").is_some_and(|root| Arc::ptr_eq(&parent, &root)) {
-					return ERRNO_EPERM;
-				}
-				vfs::lookup_path(&path)
-			} else if !path.contains('/') {
-				parent.lookup(&path)
-			} else {
-				return ERRNO_EINVAL;
-			};
-			let Some(child) = node else { return ERRNO_ENOENT };
-			/* Raw devices are delegated explicitly at service launch. */
-			if child.metadata() == vfs::FileType::Device {
-				return ERRNO_EPERM;
+			if parent.metadata() != vfs::FileType::Directory {
+				return ERRNO_ENOTDIR;
 			}
-			let rights = capability::Rights::READ | capability::Rights::WRITE | capability::Rights::SEEK;
+			if path.is_empty() {
+				return ERRNO_EINVAL;
+			}
+			let root = admin || vfs::lookup_path("/").is_some_and(|r| Arc::ptr_eq(&parent, &r));
+			if !root && !valid_leaf(&path) {
+				return deny(ERRNO_EPERM);
+			}
+			let mut parts = alloc::vec::Vec::new();
+			for part in path.split('/') {
+				match part {
+					"" | "." => (),
+					".." => {
+						if parts.pop().is_none() {
+							return deny(ERRNO_EPERM);
+						}
+					}
+					name if name.len() <= 112 => parts.push(name),
+					_ => return ERRNO_EINVAL,
+				}
+			}
+			let child = if root {
+				vfs::lookup_path(&alloc::format!("/{}", parts.join("/")))
+			} else {
+				parts
+					.into_iter()
+					.try_fold(parent, |dir, name| dir.lookup(name))
+			};
+			let Some(child) = child else {
+				return ERRNO_ENOENT;
+			};
+			use capability::Rights;
+			let rights = match child.metadata() {
+				vfs::FileType::Device => return ERRNO_EPERM,
+				vfs::FileType::Directory
+					if admin && matches!(path.as_str(), "/bin" | "/usr/bin") =>
+				{
+					Rights::LOOKUP | Rights::SPAWN | Rights::DELEGATE
+				}
+				vfs::FileType::Directory => Rights::READ | Rights::LOOKUP | Rights::SEEK,
+				_ if nr == SYS_OPENDIR || path.ends_with('/') => return ERRNO_ENOTDIR,
+				_ => Rights::READ | Rights::WRITE | Rights::SEEK,
+			};
 			crate::fd::insert_inode(task::scheduler::current_task_id(), child, rights)
 		}
 
@@ -954,10 +823,7 @@ extern "C" fn syscall_dispatcher(
 			 * Close system call: cap_slot, cap_gen
 			 * Returns: 0 on success, EBADF if fd not found
 			 */
-			match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::WRITE) {
-				Ok(_) => {},
-				Err(errno) => return errno,
-			};
+
 			let task_id = task::scheduler::current_task_id();
 			if crate::fd::close(task_id, arg1) {
 				0
@@ -971,10 +837,7 @@ extern "C" fn syscall_dispatcher(
 			 * Seek system call: cap_slot, cap_gen, offset
 			 * Returns: 0 on success, EBADF if fd not found
 			 */
-			match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::SEEK) {
-				Ok(_) => {},
-				Err(errno) => return errno,
-			};
+
 			let offset = arg3 as usize;
 			let task_id = task::scheduler::current_task_id();
 			if crate::fd::seek(task_id, arg1, offset) {
@@ -995,10 +858,7 @@ extern "C" fn syscall_dispatcher(
 			 * arg1/arg2: capability slot/generation
 			 * arg3: Message ID/Type, arg4: data pointer, arg5: data length
 			 */
-			let port_id = match authorize_current_ipc(arg1, arg2, capability::Rights::SEND) {
-				Ok(port) => port,
-				Err(errno) => return errno,
-			};
+			let port_id = port.unwrap();
 			let msg_type = arg3;
 			let ptr = arg4 as *const u8;
 			let len = arg5 as usize;
@@ -1043,10 +903,7 @@ extern "C" fn syscall_dispatcher(
 			 * arg3: Pointer to buffer to write data
 			 * Returns: Message ID in RAX, or EAGAIN if empty
 			 */
-			let port_id = match authorize_current_ipc(arg1, arg2, capability::Rights::RECV) {
-				Ok(port) => port,
-				Err(errno) => return errno,
-			};
+			let port_id = port.unwrap();
 			let out_ptr = arg3 as *mut u8;
 
 			if let Some(port) = ipc::IPC_GLOBAL.get_port(port_id) {
@@ -1077,10 +934,7 @@ extern "C" fn syscall_dispatcher(
 			 * Copies the entire ipc::Message struct (sender_id, id, len, data)
 			 * into the user-supplied buffer. Blocks until a message arrives.
 			 */
-			let port_id = match authorize_current_ipc(arg1, arg2, capability::Rights::RECV) {
-				Ok(port) => port,
-				Err(errno) => return errno,
-			};
+			let port_id = port.unwrap();
 			let out_ptr = arg3 as *mut u8;
 			let msg_size = core::mem::size_of::<ipc::Message>();
 
@@ -1104,72 +958,38 @@ extern "C" fn syscall_dispatcher(
 			}
 			0
 		}
-		SYS_CREATE_PORT => {
-			/*
-			 * Create IPC Port
-			 * arg1: Pointer to output buffer for capability handle (16 bytes = 2 u64)
-			 * Returns: Port ID on success, errno on error
-			 *
-			 * Creates a new IPC port and grants the calling task a capability
-			 * with both send and receive rights. The capability handle is written
-			 * to the user-provided buffer.
-			 */
-			let cap_ptr = arg1 as *mut u64;
-
-			if !is_user_accessible(cap_ptr as *const u8, 16) {
+		SYS_CREATE_PORT | SYS_CREATE_NOTIFICATION_PORT => {
+			/* Return the newly installed slot and generation, never the store key. */
+			let output = arg3 as *mut u64;
+			if !is_user_accessible(output.cast(), 16) || !output.is_aligned() {
 				return ERRNO_EFAULT;
 			}
-
-			let port_id = {
-				static NEXT_PORT_ID: core::sync::atomic::AtomicU64 =
-					core::sync::atomic::AtomicU64::new(1);
-				NEXT_PORT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+			static NEXT: core::sync::atomic::AtomicU64 =
+				core::sync::atomic::AtomicU64::new(1 << 32);
+			let id = NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+			let (_, handle) = if nr == SYS_CREATE_PORT {
+				ipc::IPC_GLOBAL.create_port(id)
+			} else {
+				ipc::IPC_GLOBAL.create_notification_port(id, arg4)
 			};
-
-			let (_port, cap_handle) = ipc::IPC_GLOBAL.create_port(port_id);
-
-			/* create_port already adds to global cap store and current task's cspace */
-
-			unsafe {
-				*cap_ptr = u64::from_le_bytes(cap_handle.as_bytes()[..8].try_into().unwrap());
-				*cap_ptr.add(1) =
-					u64::from_le_bytes(cap_handle.as_bytes()[8..].try_into().unwrap());
-			}
-
-			port_id
-		}
-		SYS_CREATE_NOTIFICATION_PORT => {
-			/*
-			 * Create Async Notification Port
-			 * arg1: Pointer to output buffer for capability handle (16 bytes)
-			 * arg2: Initial event bitmask to listen for
-			 * Returns: Port ID on success, errno on error
-			 *
-			 * Creates a port that supports async notifications via notify()/check_notification().
-			 * The calling task receives a CapabilityType::AsyncNotification handle.
-			 */
-			let cap_ptr = arg1 as *mut u64;
-			let bitmask = arg2;
-
-			if !is_user_accessible(cap_ptr as *const u8, 16) {
-				return ERRNO_EFAULT;
-			}
-
-			let port_id = {
-				static NEXT_PORT_ID: core::sync::atomic::AtomicU64 =
-					core::sync::atomic::AtomicU64::new(1000);
-				NEXT_PORT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+			let Some(task) = task::scheduler::current_task_arc() else {
+				return ERRNO_EBADF;
 			};
-
-			let (_port, cap_handle) = ipc::IPC_GLOBAL.create_notification_port(port_id, bitmask);
-
+			let space = task.lock().cspace.clone();
+			let space = space.lock();
+			let store = capability::global_cap_store().lock();
+			let Some(record) = store.lookup_by_handle(handle.as_bytes()) else {
+				return ERRNO_EBADF;
+			};
+			let Some((slot, _, generation)) = space.iter().find(|(_, key, _)| *key == record.id)
+			else {
+				return ERRNO_EBADF;
+			};
 			unsafe {
-				*cap_ptr = u64::from_le_bytes(cap_handle.as_bytes()[..8].try_into().unwrap());
-				*cap_ptr.add(1) =
-					u64::from_le_bytes(cap_handle.as_bytes()[8..].try_into().unwrap());
+				output.write(slot as u64);
+				output.add(1).write(generation as u64);
 			}
-
-			port_id
+			id
 		}
 		SYS_NOTIFY => {
 			/*
@@ -1182,10 +1002,7 @@ extern "C" fn syscall_dispatcher(
 			 * blocked receiver. The receiver will see the bitmask via
 			 * check_notification() in receive_blocking().
 			 */
-			let port_id = match authorize_current_ipc(arg1, arg2, capability::Rights::NOTIFY) {
-				Ok(port) => port,
-				Err(errno) => return errno,
-			};
+			let port_id = port.unwrap();
 			let event_mask = arg3;
 
 			if let Some(port) = ipc::IPC_GLOBAL.get_port(port_id) {
@@ -1200,10 +1017,7 @@ extern "C" fn syscall_dispatcher(
 			 * Duplicate fd: old_cap_slot, old_cap_gen
 			 * Returns: new fd on success, EBADF if old fd not found
 			 */
-			match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::DUP) {
-				Ok(_) => {},
-				Err(errno) => return errno,
-			};
+
 			let task_id = task::scheduler::current_task_id();
 			match crate::fd::dup(task_id, arg1) {
 				Some(new_fd) => new_fd,
@@ -1216,10 +1030,7 @@ extern "C" fn syscall_dispatcher(
 			 * Duplicate fd to specific fd: old_cap_slot, old_cap_gen, new_fd
 			 * Returns: new_fd on success, EBADF if old fd not found
 			 */
-			match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::DUP) {
-				Ok(_) => {},
-				Err(errno) => return errno,
-			};
+
 			let task_id = task::scheduler::current_task_id();
 			match crate::fd::dup2(task_id, arg1, arg3) {
 				Some(new_fd) => new_fd,
@@ -1237,10 +1048,6 @@ extern "C" fn syscall_dispatcher(
 			 * the pipe is implicitly registered).
 			 * Returns: 0 on success, errno on failure
 			 */
-			let parent_ino = match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::CONTROL) {
-				Ok(ino) => ino,
-				Err(errno) => return errno,
-			};
 
 			let pipefd_ptr = arg3 as *mut u64;
 			let capfd_ptr = arg4 as *mut u64;
@@ -1253,44 +1060,16 @@ extern "C" fn syscall_dispatcher(
 			let task_id = task::scheduler::current_task_id();
 			let (rfd, wfd) = crate::pipe::create_pipe(task_id);
 
-			/* Mint new capability records for pipe ends and insert into caller's cspace */
-			let cap_ptr_r = Arc::as_ptr(&parent_ino) as *const () as usize;
-			let cap_ptr_w = cap_ptr_r;
-			let store = capability::global_cap_store().lock();
-			let rec_r = store.mint_root(
-				capability::CapabilityHandle::generate(),
-				capability::CapabilityType::Inode { ptr: cap_ptr_r as u64 },
-				capability::Rights::READ | capability::Rights::SEEK,
-				0, // no expiry
-			);
-			let rec_w = store.mint_root(
-				capability::CapabilityHandle::generate(),
-				capability::CapabilityType::Inode { ptr: cap_ptr_w as u64 },
-				capability::Rights::WRITE | capability::Rights::SEEK,
-				0,
-			);
-			drop(store);
-
-			let task = match task::scheduler::current_task_arc() {
-				Some(t) => t,
-				None => return ERRNO_EPERM,
-			};
-			/* Clone Arc to release task lock while modifying cspace */
-			let cspace_arc = task.lock().cspace.clone();
-			let mut cspace = cspace_arc.lock();
-			let r_slot = cspace.insert(rec_r.id, false).unwrap_or(0);
-			let w_slot = cspace.insert(rec_w.id, false).unwrap_or(0);
-
 			unsafe {
 				*pipefd_ptr = rfd;
 				*pipefd_ptr.add(1) = wfd;
-				*capfd_ptr = r_slot as u64;
-				*capfd_ptr.add(1) = w_slot as u64;
+				*capfd_ptr = rfd;
+				*capfd_ptr.add(1) = wfd;
 			}
 			0
 		}
 
-		SYS_GETDENTS => {
+		SYS_GETDENTS | SYS_READDIR => {
 			/*
 			 * List directory entries into a user buffer.
 			 * arg1: cap_slot, arg2: cap_gen
@@ -1303,10 +1082,7 @@ extern "C" fn syscall_dispatcher(
 			 * The fd offset tracks the next entry index to emit.
 			 * Returns total bytes written, or 0 when all entries have been read.
 			 */
-			match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::READ) {
-				Ok(_) => {},
-				Err(errno) => return errno,
-			};
+
 			let buf_ptr = arg3 as *mut u8;
 			let buf_len = arg4 as usize;
 
@@ -1314,11 +1090,7 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 
-			let task_id = task::scheduler::current_task_id();
-			let file = match crate::fd::get(task_id, arg1) {
-				Some(f) => f,
-				None => return ERRNO_EBADF,
-			};
+			let file = opened.unwrap();
 
 			let entries = match file.inode.readdir() {
 				Some(e) => e,
@@ -1342,6 +1114,9 @@ extern "C" fn syscall_dispatcher(
 				let reclen = (base + 7) & !7;
 
 				if written + reclen > buf_len {
+					if written == 0 {
+						return ERRNO_EINVAL;
+					}
 					break;
 				}
 
@@ -1354,8 +1129,12 @@ extern "C" fn syscall_dispatcher(
 				slot.fill(0);
 
 				/* d_ino (u64 at offset 0) */
-				let ino = file.inode.lookup(name).and_then(|n| n.ino())
-					.map(u64::from).unwrap_or(index as u64 + 1);
+				let ino = file
+					.inode
+					.lookup(name)
+					.and_then(|n| n.ino())
+					.map(u64::from)
+					.unwrap_or(index as u64 + 1);
 				slot[0..8].copy_from_slice(&ino.to_le_bytes());
 				/* d_off (u64 at offset 8) — offset to next entry */
 				slot[8..16].copy_from_slice(&((index + 1) as u64).to_le_bytes());
@@ -1375,34 +1154,12 @@ extern "C" fn syscall_dispatcher(
 		}
 
 		SYS_MKDIR => {
-			let ptr = arg3 as *const u8;
-			let len = arg4 as usize;
-
-			if !is_user_accessible(ptr, len) {
-				return ERRNO_EFAULT;
-			}
-			let path = match core::str::from_utf8(unsafe { core::slice::from_raw_parts(ptr, len) }) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
+			let name = match copy_user_string(arg3, arg4 as usize) {
+				Ok(name) if valid_leaf(&name) => name,
+				Ok(_) => return ERRNO_EINVAL,
+				Err(e) => return e,
 			};
-
-			let (parent_path, name) = match path.rfind('/') {
-				Some(0) => ("/", &path[1..]),
-				Some(pos) => (&path[..pos], &path[pos + 1..]),
-				None => ("/", path),
-			};
-
-			/* Validate METADATA rights on parent directory */
-			let parent_ino = match resolve_path_capability(
-				arg1 as usize, arg2 as u32,
-				ptr, len,
-				capability::Rights::METADATA,
-			) {
-				Ok(inode) => inode,
-				Err(errno) => return errno,
-			};
-
-			match parent_ino.mkdir(name) {
+			match authorized.unwrap().0.mkdir(&name) {
 				Ok(()) => 0,
 				Err("Read-only filesystem") => ERRNO_EROFS,
 				Err(_) => ERRNO_EINVAL,
@@ -1410,34 +1167,12 @@ extern "C" fn syscall_dispatcher(
 		}
 
 		SYS_UNLINK => {
-			let ptr = arg3 as *const u8;
-			let len = arg4 as usize;
-
-			if !is_user_accessible(ptr, len) {
-				return ERRNO_EFAULT;
-			}
-			let path = match core::str::from_utf8(unsafe { core::slice::from_raw_parts(ptr, len) }) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
+			let name = match copy_user_string(arg3, arg4 as usize) {
+				Ok(name) if valid_leaf(&name) => name,
+				Ok(_) => return ERRNO_EINVAL,
+				Err(e) => return e,
 			};
-
-			let (parent_path, name) = match path.rfind('/') {
-				Some(0) => ("/", &path[1..]),
-				Some(pos) => (&path[..pos], &path[pos + 1..]),
-				None => ("/", path),
-			};
-
-			/* Validate METADATA rights on parent directory */
-			let parent_ino = match resolve_path_capability(
-				arg1 as usize, arg2 as u32,
-				ptr, len,
-				capability::Rights::METADATA,
-			) {
-				Ok(inode) => inode,
-				Err(errno) => return errno,
-			};
-
-			match parent_ino.unlink(name) {
+			match authorized.unwrap().0.unlink(&name) {
 				Ok(()) => 0,
 				Err("Read-only filesystem") => ERRNO_EROFS,
 				Err(_) => ERRNO_ENOENT,
@@ -1445,34 +1180,12 @@ extern "C" fn syscall_dispatcher(
 		}
 
 		SYS_RMDIR => {
-			let ptr = arg3 as *const u8;
-			let len = arg4 as usize;
-
-			if !is_user_accessible(ptr, len) {
-				return ERRNO_EFAULT;
-			}
-			let path = match core::str::from_utf8(unsafe { core::slice::from_raw_parts(ptr, len) }) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
+			let name = match copy_user_string(arg3, arg4 as usize) {
+				Ok(name) if valid_leaf(&name) => name,
+				Ok(_) => return ERRNO_EINVAL,
+				Err(e) => return e,
 			};
-
-			let (parent_path, name) = match path.rfind('/') {
-				Some(0) => ("/", &path[1..]),
-				Some(pos) => (&path[..pos], &path[pos + 1..]),
-				None => ("/", path),
-			};
-
-			/* Validate METADATA rights on parent directory */
-			let parent_ino = match resolve_path_capability(
-				arg1 as usize, arg2 as u32,
-				ptr, len,
-				capability::Rights::METADATA,
-			) {
-				Ok(inode) => inode,
-				Err(errno) => return errno,
-			};
-
-			match parent_ino.rmdir(name) {
+			match authorized.unwrap().0.rmdir(&name) {
 				Ok(()) => 0,
 				Err("Read-only filesystem") => ERRNO_EROFS,
 				Err(_) => ERRNO_ENOTDIR,
@@ -1489,10 +1202,6 @@ extern "C" fn syscall_dispatcher(
 			 * arg6: inode_count (must be >= 512)
 			 * Returns: 0 on success, errno on failure
 			 */
-			let _ = match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::PLATFORM_ADMIN) {
-				Ok(_) => {},
-				Err(errno) => return errno,
-			};
 
 			let path_ptr = arg3 as *const u8;
 			let path_len = arg4 as usize;
@@ -1519,8 +1228,9 @@ extern "C" fn syscall_dispatcher(
 			let inode_count = (sector_count * 512 / 4096) as u32;
 			let block_count = sector_count as u32;
 
-						/* Call format_device */
-			match fs::ext4::format::format_device(&*block_dev, block_size, inode_count, block_count) {
+			/* Call format_device */
+			match fs::ext4::format::format_device(&*block_dev, block_size, inode_count, block_count)
+			{
 				Ok(()) => 0,
 				Err(e) => {
 					hal::serial_println!("[SYS_FORMAT] Error: {}", e);
@@ -1539,10 +1249,7 @@ extern "C" fn syscall_dispatcher(
 			 * arg5: mapping length
 			 * Returns: virtual address on success, errno on failure
 			 */
-			let inode = match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::MMAP) {
-				Ok(ino) => ino,
-				Err(errno) => return errno,
-			};
+			let inode = authorized.unwrap().0;
 			let flags = arg3;
 			let offset = arg4;
 			let length = arg5 as usize;
@@ -1554,9 +1261,9 @@ extern "C" fn syscall_dispatcher(
 
 			/* Determine mapping type */
 			let mapping_type = if flags & 1 != 0 {
-				memory::vma::MappingType::Private  /* MAP_PRIVATE */
+				memory::vma::MappingType::Private /* MAP_PRIVATE */
 			} else {
-				memory::vma::MappingType::Shared   /* MAP_SHARED */
+				memory::vma::MappingType::Shared /* MAP_SHARED */
 			};
 
 			/* Per-task VMA manager — hold lock for entire operation */
@@ -1624,11 +1331,8 @@ extern "C" fn syscall_dispatcher(
 			 * and compares Arc pointer identity against the stored cap_ptr.
 			 * Returns: 0 on success, errno on failure
 			 */
-			let _inode = match authorize_current_inode(arg1 as usize, arg2 as u32, capability::Rights::MUNMAP) {
-				Ok(ino) => ino,
-				Err(errno) => return errno,
-			};
-			let cap_ptr = Arc::as_ptr(&_inode) as *const () as usize;
+
+			let cap_ptr = Arc::as_ptr(&authorized.unwrap().0) as *const () as usize;
 
 			let task = match task::scheduler::current_task_arc() {
 				Some(t) => t,
@@ -1649,37 +1353,16 @@ extern "C" fn syscall_dispatcher(
 		}
 
 		SYS_FILE_READ => {
-			/*
-			 * Read an entire file into a userspace buffer (up to 4KB).
-			 * arg1: parent_cap_slot, arg2: parent_cap_gen
-			 * arg3: file path pointer (userspace)
-			 * arg4: file path length
-			 * arg5: output buffer pointer (userspace)
-			 *
-			 * Opens the file via the parent capability, reads all contents
-			 * (capped at 4096 bytes), and writes them to the output buffer.
-			 * Returns bytes read, or errno on failure.
-			 */
-			let path_ptr = arg3 as *const u8;
-			let path_len = arg4 as usize;
+			/* The legacy path cannot select a different inode. */
+			let inode = authorized.unwrap().0;
+			if copy_user_string(arg3, arg4 as usize).as_deref() != Ok("/etc/serix/policy.toml") {
+				return deny(ERRNO_EPERM);
+			}
 			let buf_ptr = arg5 as *mut u8;
 			const CAPACITY: usize = 4096;
-
-			if !is_user_accessible(path_ptr, path_len) || !is_user_accessible(buf_ptr, CAPACITY) {
+			if !is_user_accessible(buf_ptr, CAPACITY) {
 				return ERRNO_EFAULT;
 			}
-
-			let path_str = match core::str::from_utf8(unsafe { core::slice::from_raw_parts(path_ptr, path_len) }) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
-			};
-
-			/* Look up the file in the VFS */
-			let inode = match vfs::lookup_path(path_str) {
-				Some(node) => node,
-				None => return ERRNO_ENOENT,
-			};
-
 			/* Get file size */
 			let size = inode.size();
 			if size == 0 {
@@ -1698,11 +1381,7 @@ extern "C" fn syscall_dispatcher(
 					break;
 				}
 				unsafe {
-					core::ptr::copy_nonoverlapping(
-						chunk.as_ptr(),
-						buf_ptr.add(offset),
-						n,
-					);
+					core::ptr::copy_nonoverlapping(chunk.as_ptr(), buf_ptr.add(offset), n);
 				}
 				offset += n;
 			}
@@ -1718,14 +1397,6 @@ extern "C" fn syscall_dispatcher(
 			 * arg4: size of MountRequest
 			 * Returns: 0 on success, errno on failure
 			 */
-			match authorize_current_inode(
-				arg1 as usize,
-				arg2 as u32,
-				capability::Rights::PLATFORM_ADMIN,
-			) {
-				Ok(_) => {},
-				Err(errno) => return errno,
-			}
 
 			let req_ptr = arg3 as *const MountRequest;
 			let req_len = arg4 as usize;
@@ -1794,26 +1465,17 @@ extern "C" fn syscall_dispatcher(
 			 * arg3: mount point pointer, arg4: mount point length
 			 * Returns: 0 on success, errno on failure
 			 */
-			match authorize_current_inode(
-				arg1 as usize,
-				arg2 as u32,
-				capability::Rights::PLATFORM_ADMIN,
-			) {
-				Ok(_) => {},
-				Err(errno) => return errno,
-			}
 
 			let ptr = arg3 as *const u8;
 			let len = arg4 as usize;
 			if !is_user_accessible(ptr, len) {
 				return ERRNO_EFAULT;
 			}
-			let target = match core::str::from_utf8(unsafe {
-				core::slice::from_raw_parts(ptr, len)
-			}) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
-			};
+			let target =
+				match core::str::from_utf8(unsafe { core::slice::from_raw_parts(ptr, len) }) {
+					Ok(s) => s,
+					Err(_) => return ERRNO_EINVAL,
+				};
 
 			/* Unmounting the root would leave the process table without a
 			 * filesystem; replacement is the supported way to change it. */
@@ -1831,10 +1493,6 @@ extern "C" fn syscall_dispatcher(
 		}
 
 		SYS_POLICY_RELOAD => {
-			if let Err(errno) = authorize_current_inode(arg1 as usize, arg2 as u32,
-				capability::Rights::PLATFORM_ADMIN) {
-				return errno;
-			}
 			/*
 			 * Reload policy from config file.
 			 * arg1: parent_cap_slot, arg2: parent_cap_gen
@@ -1855,7 +1513,9 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 
-			let path_str = match core::str::from_utf8(unsafe { core::slice::from_raw_parts(path_ptr, path_len) }) {
+			let path_str = match core::str::from_utf8(unsafe {
+				core::slice::from_raw_parts(path_ptr, path_len)
+			}) {
 				Ok(s) => s,
 				Err(_) => return ERRNO_EINVAL,
 			};
@@ -1914,7 +1574,7 @@ extern "C" fn syscall_dispatcher(
 	}
 }
 
-
 /* Blocked parents are absent from the runnable queue. */
-static CHILD_WAITERS: spin::Mutex<alloc::collections::BTreeMap<u64, Arc<spin::Mutex<task::TaskCB>>>> =
-	spin::Mutex::new(alloc::collections::BTreeMap::new());
+static CHILD_WAITERS: spin::Mutex<
+	alloc::collections::BTreeMap<u64, Arc<spin::Mutex<task::TaskCB>>>,
+> = spin::Mutex::new(alloc::collections::BTreeMap::new());
