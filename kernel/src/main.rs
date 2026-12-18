@@ -227,19 +227,27 @@ pub extern "C" fn _start() -> ! {
 unsafe fn boot_diagnostics() {
 	graphics::kprintln!("[DIAG] --- Boot Verification ---");
 
+	/* Pause scheduling so the timer handler won't context-switch away
+	 * during the heartbeat spin.  Timer IRQs still fire (incrementing
+	 * TICK_COUNT) but task::schedule() is suppressed. */
+	apic::timer::pause_scheduling();
+
 	/* --- Timer heartbeat --- */
 	let ticks_before = apic::timer::ticks();
-	/* Spin ~50 ms with interrupts enabled so timer IRQs can fire. */
+	/* Spin with interrupts enabled so timer IRQs can fire.
+	 * ~2M iterations of pause ≈ 30-80 ms depending on CPU pause latency. */
 	{
 		let mut i: u64 = 0;
-		/* 50M iterations of spin_loop ≈ 50 ms on a 1 GHz+ CPU */
-		while i < 50_000_000 {
+		while i < 2_000_000 {
 			core::hint::spin_loop();
 			i += 1;
 		}
 	}
 	let ticks_after = apic::timer::ticks();
 	let delta = ticks_after.wrapping_sub(ticks_before);
+
+	/* Re-enable scheduling now that the heartbeat check is done. */
+	apic::timer::resume_scheduling();
 
 	graphics::kprintln!(
 		"[DIAG] Timer: ticks {} -> {} (delta={})",
