@@ -13,6 +13,8 @@
 - B4 and B5 live boot. The kernel validates an ext2 bootstrap, starts disk init and falls back to kshell on failure. Init waits for ext4d, switches roots, verifies policy reload and supervises rsh.
 - `make iso` packages the system image as a Limine module. `make run` boots this ISO alone. The legacy `make disk` and `make gptdisk` targets remain available for manual tests.
 - QEMU checks for ISO-only boot and optional data disks, corrupted bootstrap files, user faults, mount isolation and shell respawn in `scripts/userland-smoke.py`.
+- Guest power control: `SYS_POWER` (96) issues ACPI shutdown (QEMU Q35 S5 via PM1a 0x604) and reboot (FADT reset register) through `kernel/src/power.rs`, gated behind the new `Rights::POWER`. `ulib` exposes `serix_power`/`PowerAction`; rsh gains `shutdown` and `reboot`, and kshell replaces its triple-fault reboot hack with the same path.
+- QEMU checks for the clear escape sequence, framebuffer pixels after `clear`, a guest reboot and poweroff in `scripts/userland-smoke.py`.
 
 ### Changed
 
@@ -22,6 +24,7 @@
 
 ### Fixed
 
+- The framebuffer console ignored ANSI control codes, so `clear` left the screen covered. The TTY now tracks escape sequences across writes: `ESC[2J` erases the display, `ESC[H` homes the cursor, and serial receives the same sequence unchanged.
 - `SYSRET` returned with the user *data* selector (`CS = 0x23`) because `Star::write` was given the data selector for the CS field. The first return to Ring 3 raised `#GP` with error `0x20`; the frame dump showed `[0x2009cc, 0x23, 0x10246, 0x7fff…, 0x1b]`.
 - Spawned tasks had empty c-spaces: `init_stdio` minted the stdio capabilities via `find_task_by_id`, which cannot see a child that has not been enqueued yet, so writes to fds 0-2 returned `EBADF`. It now receives the child's `&tcb.cspace` directly, with `CapabilitySpace::insert_with_generation` and `STDIO_GENERATION = 1` preserving generation validation.
 - `kshell` ran with interrupts disabled after the `SYS_EXIT` path switched to it: kernel tasks are resumed by `ret` from `context_switch`, which does not restore RFLAGS, so the shell inherited the syscall path's cleared interrupt flag. The LAPIC timer then stopped on that CPU and every queued task starved behind the shell. It now enables interrupts on entry.
