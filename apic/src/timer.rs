@@ -138,7 +138,9 @@ pub unsafe fn init_hardware() {
  * Used on APs before init to prevent premature timer interrupts.
  */
 pub unsafe fn mask_timer() {
-	lapic_write(0x350, 0x10000); /* Mask bit */
+	/* LVT Timer lives at 0x320 (0x350 is the LVT Performance Counter).
+	 * Setting bit 16 masks the timer interrupt. */
+	lapic_write(0x320, 0x10000);
 }
 
 /*
@@ -147,7 +149,9 @@ pub unsafe fn mask_timer() {
  * Clears bit 16 in the LVT timer register to enable timer interrupts.
  */
 pub unsafe fn unmask_timer() {
-	lapic_write(0x350, TIMER_VECTOR as u32 | 0x20000);
+	/* Restore vector + periodic mode and clear the mask bit on the LVT Timer
+	 * register (0x320). */
+	lapic_write(0x320, TIMER_VECTOR as u32 | 0x20000);
 }
 
 /*

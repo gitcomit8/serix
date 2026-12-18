@@ -211,6 +211,9 @@ pub extern "C" fn _start() -> ! {
 		boot_diagnostics();
 	}
 
+	/* Diagnostics complete — re-enable preemptive scheduling before idling. */
+	apic::timer::resume_scheduling();
+
 	/* Idle loop — timer interrupts drive preemptive scheduling */
 	loop {
 		hlt();
@@ -223,19 +226,21 @@ pub extern "C" fn _start() -> ! {
  * Runs once on the BSP immediately before the idle loop.  On real hardware
  * (no serial), all output goes to the framebuffer so the user can see
  * whether the system is truly stuck or just waiting for input.
+ *
+ * Each step prints a marker so the LAST visible line tells us exactly
+ * where the hang occurs.
  */
 unsafe fn boot_diagnostics() {
 	graphics::kprintln!("[DIAG] --- Boot Verification ---");
+	graphics::kprintln!("[DIAG] preemption held off since timer start");
 
-	/* Pause scheduling so the timer handler won't context-switch away
-	 * during the heartbeat spin.  Timer IRQs still fire (incrementing
-	 * TICK_COUNT) but task::schedule() is suppressed. */
-	apic::timer::pause_scheduling();
-
-	/* --- Timer heartbeat --- */
+	graphics::kprintln!("[DIAG] step1: reading ticks_before");
 	let ticks_before = apic::timer::ticks();
-	/* Spin with interrupts enabled so timer IRQs can fire.
-	 * ~2M iterations of pause ≈ 30-80 ms depending on CPU pause latency. */
+
+	graphics::kprintln!(
+		"[DIAG] step2: spinning (ticks_before={}, 2M iters)",
+		ticks_before
+	);
 	{
 		let mut i: u64 = 0;
 		while i < 2_000_000 {
@@ -243,11 +248,10 @@ unsafe fn boot_diagnostics() {
 			i += 1;
 		}
 	}
+
+	graphics::kprintln!("[DIAG] step3: spin done, reading ticks_after");
 	let ticks_after = apic::timer::ticks();
 	let delta = ticks_after.wrapping_sub(ticks_before);
-
-	/* Re-enable scheduling now that the heartbeat check is done. */
-	apic::timer::resume_scheduling();
 
 	graphics::kprintln!(
 		"[DIAG] Timer: ticks {} -> {} (delta={})",
@@ -290,7 +294,7 @@ unsafe fn boot_diagnostics() {
 
 		graphics::kprintln!("[DIAG] System will halt. Check APIC config above.");
 	} else {
-		graphics::kprintln!("[DIAG] Timer OK ({} Hz approx)", delta * 20);
+		graphics::kprintln!("[DIAG] Timer OK ({} ticks during spin)", delta);
 
 		/* --- Scheduler probe --- */
 		let rq = task::scheduler::get_per_cpu_run_queue(0);
