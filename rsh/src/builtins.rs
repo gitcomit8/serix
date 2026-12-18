@@ -79,6 +79,7 @@ fn cmd_help() {
 	ulib::println!("  run PROGRAM [ARGS]    Execute from /bin or /usr/bin");
 	ulib::println!("  help              - Display this help message");
 	ulib::println!("  echo [args...]    - Echo arguments to the screen");
+	ulib::println!("  shutdown / reboot - Power off or restart Serix");
 	ulib::println!("  clear             - Clear the terminal screen");
 	ulib::println!("  exit [code]       - Exit the shell");
 	ulib::println!("  set VAR VALUE     - Set a shell variable");
@@ -132,8 +133,7 @@ fn cmd_exit(args: &[String]) {
 /*
  * cmd_clear - Clear the framebuffer/terminal screen
  *
- * Sends the standard ANSI escape sequence. Whether this is visible depends
- * on whether the framebuffer console interprets ANSI codes.
+ * Both the framebuffer and serial terminal accept erase-display and home.
  */
 fn cmd_clear() {
 	ulib::print!("\x1B[2J\x1B[1;1H");

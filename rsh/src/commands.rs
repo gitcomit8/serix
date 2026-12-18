@@ -5,6 +5,20 @@ use ulib::*;
 /* execute - Keep the previous cwd alive until the new directory opens. */
 pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 	match command {
+		"shutdown" | "reboot" => {
+			if !args.is_empty() {
+				println!("usage: {}", command);
+				return 2;
+			}
+			let action = if command == "shutdown" {
+				PowerAction::Shutdown
+			} else {
+				PowerAction::Reboot
+			};
+			let result = serix_power(ROOT_CAP, action);
+			println!("{} failed ({})", command, result);
+			1
+		}
 		"pwd" => {
 			println!("{}", state.path);
 			0
