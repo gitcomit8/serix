@@ -148,11 +148,16 @@ pub fn take_scheduler_kick(logical_id: usize) -> bool {
 		.is_some_and(|m| m.sched_pending.swap(false, Ordering::AcqRel))
 }
 
-fn find_current_mailbox() -> Option<&'static Mailbox> {
+pub fn current_logical_id() -> Option<u8> {
 	let id = unsafe { super::smp::read_apic_id() };
 	MAILBOXES
 		.iter()
-		.find(|m| m.configured.load(Ordering::Acquire) && m.apic_id.load(Ordering::Relaxed) == id)
+		.position(|m| m.configured.load(Ordering::Acquire) && m.apic_id.load(Ordering::Relaxed) == id)
+		.map(|index| index as u8)
+}
+
+fn find_current_mailbox() -> Option<&'static Mailbox> {
+	current_logical_id().map(|index| &MAILBOXES[index as usize])
 }
 
 extern "x86-interrupt" fn tlb_shootdown_handler(_frame: InterruptStackFrame) {

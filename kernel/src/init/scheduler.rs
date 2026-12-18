@@ -38,12 +38,16 @@ pub fn init_scheduler() {
 	drop(_boot_task); /* boot_task already seeded the run queue */
 
 	for attempt in 1..=3 {
+		graphics::kprintln!("Boot: scanning for init payload ({}/3)", attempt);
 		match boot_payload() {
 			Ok(pid) => {
 				serial_println!("[boot] /sbin/init pid={}", pid);
 				return;
 			}
-			Err(reason) => serial_println!("[boot] scan {}/3: {}", attempt, reason),
+			Err(reason) => {
+				graphics::kprintln!("Boot: {}", reason);
+				serial_println!("[boot] scan {}/3: {}", attempt, reason);
+			}
 		}
 		if attempt < 3 {
 			for _ in 0..100_000 {
@@ -52,6 +56,7 @@ pub fn init_scheduler() {
 		}
 	}
 	serial_println!("[boot] retries exhausted, starting kshell");
+	graphics::kprintln!("Boot: starting recovery shell");
 	crate::kshell::spawn_kshell().expect("recovery shell");
 }
 

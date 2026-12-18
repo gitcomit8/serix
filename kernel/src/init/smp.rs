@@ -24,7 +24,9 @@ static MP_REQ: MpRequest = MpRequest::new().with_flags(RequestFlags::X2APIC);
  */
 pub unsafe fn init_smp() {
 	/* Initialize timer hardware — starts preemptive scheduling */
+	graphics::kprintln!("Boot: starting BSP LAPIC timer");
 	apic::timer::init_hardware();
+	graphics::kprintln!("Boot: registering secondary CPUs");
 
 	/* Get CPU count from Limine MP response and register AP callback */
 	if let Some(mp_response) = MP_REQ.get_response() {
@@ -38,7 +40,6 @@ pub unsafe fn init_smp() {
 		for cpu in mp_response.cpus().iter() {
 			if cpu.lapic_id == bsp_id {
 				bsp_seen = true;
-				let _ = apic::ipi::configure_cpu(0, cpu.lapic_id);
 				continue;
 			}
 			let logical_id = next_logical_id;

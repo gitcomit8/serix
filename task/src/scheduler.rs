@@ -118,7 +118,7 @@ impl RunQueue {
 }
 
 /* Per-CPU run queue array, one entry per CPU (max 16) */
-static PER_CPU_RUN_QUEUES: Once<[Once<Mutex<RunQueue>>; 16]> = Once::new();
+static PER_CPU_RUN_QUEUES: Once<[Once<Mutex<RunQueue>>; MAX_CPUS]> = Once::new();
 
 /* Per-CPU data area (set by kernel during init) */
 static mut PER_CPU_DATA_BASE: usize = 0;
@@ -133,7 +133,7 @@ static mut PER_CPU_DATA_BASE: usize = 0;
  */
 pub fn init(per_cpu_data_base: usize, cpu_id: u8) {
 	PER_CPU_RUN_QUEUES.call_once(|| {
-		let mut arr = [const { Once::new() }; 16];
+		let mut arr = [const { Once::new() }; MAX_CPUS];
 		arr
 	});
 	/* Each CPU initializes its own run queue slot */
@@ -200,31 +200,26 @@ pub fn wake_task(task: Arc<Mutex<TaskCB>>) {
 		.enqueue(task);
 }
 
-/*
- * current_cpu_id - Read the APIC id of the CPU executing this code
- *
- * Return: CPU id as u8
- *
- * The id comes from CPUID leaf 1 EBX[31:24] (initial APIC id). Reading
- * IA32_APIC_BASE (MSR 0x1B) here was wrong: that MSR has no APIC id in its
- * low byte, so every CPU reported 0 and all of them shared one run queue.
- *
- * This must not depend on the apic crate, which depends on this one, and
- * CPUID is the only source that works in both xAPIC and x2APIC mode.
- */
+static CPU_ID_READER: Once<fn() -> u8> = Once::new();
+
+/* register_cpu_id_reader - Install the kernel's logical CPU lookup before enabling IRQs. */
+pub fn register_cpu_id_reader(reader: fn() -> u8) {
+	CPU_ID_READER.call_once(|| reader);
+}
+
+/* current_cpu_id - Return the logical index assigned during boot. */
 pub fn current_cpu_id() -> u8 {
-	let leaf = core::arch::x86_64::__cpuid(1);
-	((leaf.ebx >> 24) & 0xFF) as u8
+	CPU_ID_READER.get().expect("CPU ID reader not initialized")()
 }
 
 /*
  * current_task_slot - Per-CPU storage for this CPU's current task id
- * @cpu_id: CPU index (APIC id, as used for the run-queue table too)
+ * @cpu_id: Logical CPU index
  *
  * Return: The atomic holding this CPU's current task id
  */
 fn current_task_slot(cpu_id: u8) -> &'static core::sync::atomic::AtomicU64 {
-	&CURRENT_TASKS[cpu_id as usize % MAX_CPUS]
+	&CURRENT_TASKS[cpu_id as usize]
 }
 
 /*

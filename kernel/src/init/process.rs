@@ -200,8 +200,11 @@ pub unsafe fn allocate_user_stack(
  */
 pub fn init_boot_task() -> Arc<spin::Mutex<task::TaskCB>> {
 	/* Initialize kernel stack allocator before creating user page tables */
+	graphics::kprintln!("Boot: initializing kernel stack region");
 	::memory::kstack::init_kstack_region().expect("Failed to init kstack region");
 	serial_println!("Kernel stack region initialized");
+
+	graphics::kprintln!("Boot: creating boot task and IPC ports");
 
 	/* Seed RunQueue with a boot placeholder as "current" */
 	let boot_task = Arc::new(spin::Mutex::new(task::TaskCB::running_task()));

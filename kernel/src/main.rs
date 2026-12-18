@@ -44,6 +44,14 @@ static MMAP_REQ: MemoryMapRequest = MemoryMapRequest::new();
  */
 #[panic_handler]
 pub fn panic(info: &PanicInfo) -> ! {
+	x86_64::instructions::interrupts::without_interrupts(|| {
+		if let Some(mut console) = graphics::console::KERNEL_TTY.try_lock() {
+			if let Some(tty) = console.as_mut() {
+				use core::fmt::Write;
+				let _ = writeln!(tty, "\n[KERNEL PANIC] {}", info);
+			}
+		}
+	});
 	serial_println!("[KERNEL PANIC]");
 	if let Some(loc) = info.location() {
 		serial_println!("Location: {}:{}", loc.file(), loc.line());
@@ -77,6 +85,10 @@ pub extern "C" fn _start() -> ! {
 		hal::cpu::enable_sse();
 		/* Enable APIC and disable legacy PIC */
 		apic::enable();
+		apic::ipi::configure_cpu(0, apic::smp::read_apic_id()).expect("BSP logical CPU slot");
+		task::scheduler::register_cpu_id_reader(|| {
+			apic::ipi::current_logical_id().expect("CPU missing from logical CPU map")
+		});
 		/* I/O APIC initialization moved to after virtual address remapping */
 		/* Register interrupt handlers before IDT is loaded */
 		apic::timer::register_handler();
