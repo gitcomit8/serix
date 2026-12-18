@@ -1,0 +1,10 @@
+[package]
+name = "rsh"
+version = "0.1.0"
+edition = "2024"
+build = "../scripts/link-user.rs"
+license-file = "LICENSE"
+
+[dependencies]
+ulib = { path = "../ulib" }
+linked_list_allocator = "0.10.6"

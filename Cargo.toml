@@ -15,7 +15,7 @@ members = ["kernel",
     "vfs",
     "ipc",
     "ipc_types",
-    "loader", "ulib", "fs", "fs/user", "ext4d", "policyd"]
+    "loader", "ulib", "fs", "fs/user", "ext4d", "policyd", "rsh"]
 
 [profile.release]
 panic = "abort"
