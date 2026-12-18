@@ -24,6 +24,17 @@ const FONT_HEIGHT: usize = 16;
 /* Only 32-bit-per-pixel framebuffers are supported. */
 const BYTES_PER_PIXEL: usize = 4;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Escape {
+	Idle,
+	Start,
+	Csi,
+	Erase,
+	Row,
+	Separator,
+	Column,
+}
+
 /*
  * struct Tty - The terminal state
  * @fb_base: Pointer to framebuffer memory
@@ -56,6 +67,9 @@ pub struct Tty {
 	// Colors (0x00RRGGBB format)
 	color_fg: u32,
 	color_bg: u32,
+
+	/* Preserve an incomplete control sequence across stdout writes. */
+	escape: Escape,
 }
 
 unsafe impl Send for Tty {}
@@ -108,6 +122,7 @@ impl Tty {
 			y: 0,
 			color_fg: 0x00AAAAAA,
 			color_bg: 0x00000000,
+			escape: Escape::Idle,
 		})
 	}
 
@@ -123,6 +138,7 @@ impl Tty {
 		}
 		self.x = 0;
 		self.y = 0;
+		self.escape = Escape::Idle;
 	}
 
 	/*
@@ -168,6 +184,31 @@ impl Tty {
 	 * Handles newlines, backspace, and automatic line wrapping.
 	 */
 	pub fn write_char(&mut self, c: char) {
+		/* Recognize erase-display and cursor-home, including split sequences. */
+		if c == '\x1b' {
+			self.escape = Escape::Start;
+			return;
+		}
+		if self.escape != Escape::Idle {
+			self.escape = match (self.escape, c) {
+				(Escape::Start, '[') => Escape::Csi,
+				(Escape::Csi, '2') => Escape::Erase,
+				(Escape::Csi, '1') => Escape::Row,
+				(Escape::Row, ';') => Escape::Separator,
+				(Escape::Separator, '1') => Escape::Column,
+				(Escape::Erase, 'J') => {
+					self.clear();
+					Escape::Idle
+				}
+				(Escape::Csi | Escape::Column, 'H') => {
+					self.x = 0;
+					self.y = 0;
+					Escape::Idle
+				}
+				_ => Escape::Idle,
+			};
+			return;
+		}
 		match c {
 			'\n' => self.new_line(),
 			'\x08' => {

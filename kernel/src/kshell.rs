@@ -333,7 +333,10 @@ fn run_side_effect_command(line: &str) {
 	let arg2 = parts.next().unwrap_or("").trim();
 
 	match cmd {
-		"clear" => graphics::clear_console(),
+		"clear" => {
+			graphics::clear_console();
+			hal::serial_print!("\x1b[2J\x1b[H");
+		}
 		"policy" => handle_policy_command(arg1, arg2),
 		"write" => {
 			/* write <file> <data...> */

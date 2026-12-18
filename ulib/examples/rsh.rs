@@ -31,7 +31,11 @@ extern "C" fn main(_: usize) -> ! {
 				println!("{}", status);
 				status = 0;
 			}
-			"help" => println!("ls, cat, echo, run PROGRAM [args], exit [status]"),
+			"clear" => {
+				print!("\x1b[2J\x1b[H");
+				status = 0;
+			}
+			"help" => println!("clear, ls, cat, echo, run PROGRAM [args], exit [status]"),
 			_ => {
 				let command = if cmd == "run" {
 					words.next().unwrap_or("")
