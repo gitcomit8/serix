@@ -11,14 +11,14 @@
 - `fs::PartitionDev`: an offset `BlockDev` that presents a partition's own sector 0 to filesystem drivers and refuses I/O past the partition end.
 - Boot enumerates every disk as `/dev/sda`, `/dev/sdb`, ... and every GPT entry as `/dev/sda1`, `/dev/sda2`, ...; disks without a GPT keep only the whole-disk node.
 - B4 and B5 live boot. The kernel validates an ext2 bootstrap, starts disk init and falls back to kshell on failure. Init waits for ext4d, switches roots, verifies policy reload and supervises rsh.
-- `make run` attaches a persistent GPT data disk and a read-only payload. The legacy `make disk` and `make gptdisk` targets remain available for manual tests.
-- QEMU checks for reversed and missing disks, corrupted bootstrap files, user faults, mount isolation and shell respawn in `scripts/userland-smoke.py`.
+- `make iso` packages the system image as a Limine module. `make run` boots this ISO alone. The legacy `make disk` and `make gptdisk` targets remain available for manual tests.
+- QEMU checks for ISO-only boot and optional data disks, corrupted bootstrap files, user faults, mount isolation and shell respawn in `scripts/userland-smoke.py`.
 
 ### Changed
 
 - Per-CPU current-task tracking: `task::CURRENT_TASKS` (one slot per CPU) replaces the single global `CURRENT_TASK`, and `current_cpu_id()` reads CPUID leaf 1 `EBX[31:24]` instead of `IA32_APIC_BASE`, which holds no APIC id in its low byte — every CPU previously reported id 0 and shared one run queue, one current-task slot, and one TSS stack hook.
 - `fs::VirtioBlockDev` is now `VirtioBlockDev::new(index)` instead of a zero-sized singleton, and `virtio_blk()` delegates to `virtio_blk_at(0)`.
-- Boot auto-mount still probes disk 0 only; partition nodes are exposed but not probed or mounted.
+- Bootstrap discovery is limited to the ISO module. Optional compatible VirtIO data partitions remain available to init.
 
 ### Fixed
 

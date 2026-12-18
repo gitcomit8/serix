@@ -61,9 +61,11 @@ cd serix
 make run
 ```
 
-`make run` builds the Limine ISO, rebuilds [the payload](payload/README.md), creates persistent `data.img` if absent and boots QEMU with four CPUs. Limine comes from the `v10.x-binary` branch on the first build. Use the QEMU window for keyboard input. Serial mirrors the `rsh> ` prompt. Try `ls -i /bin`, `run hello Ayaan` and `exit 7`. Init reports the exit status and restarts the shell.
+Build with `make iso`. The release artifact is **`serix.iso`**. Write it as a raw image to your boot USB or boot it directly in QEMU with `make run`. Limine loads the kernel and the bundled system image from that same medium. It fetches no programs at boot. The normal session uses a read-only root with RAM-backed `/tmp` and `/root`, which reset on reboot.
 
-For a headless check, run `make iso data payload` followed by `scripts/boot-smoke.sh` and `python3 scripts/userland-smoke.py`. The ISO alone boots the recovery shell. The [userland notes](docs/USERLAND.md#b5--init-orchestration-switch-root-respawn) describe the live boot and its limits.
+At the framebuffer prompt, try `ls -i /bin`, `run hello Ayaan`, and `exit 7`. Init reports the exit status and starts a new shell. Input currently uses the PS/2 driver. A laptop whose keyboard requires USB HID or I²C input may display the prompt without accepting keystrokes.
+
+Run `scripts/boot-smoke.sh` after building to check ISO-only boot. For keyboard, recovery and optional writable-volume checks, also run `make data` and `python3 scripts/userland-smoke.py`. The default QEMU boot attaches only the ISO. See the [userland layout](payload/README.md).
 
 For UEFI testing, the ISO includes Limine's UEFI boot image. Install OVMF from your host distribution and pass its firmware code image using QEMU's `-bios` option; firmware paths vary by distribution.
 

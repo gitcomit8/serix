@@ -806,7 +806,7 @@ init::filesystem::init_filesystem();
 ## Phase 10.5 — Scheduler and bootstrap discovery
 
 1. `init::scheduler::init_scheduler()` initializes syscall dispatch, the run queue and the boot task. It creates request and reply ports for ext4d and policyd.
-2. Publish each VirtIO disk and its validated GPT partitions. Try private read-only ext2 roots in order. Require `/SERIX.MRK` and ELF magic in both `/sbin/init` and `/sbin/ext4d`.
+2. Expose the Limine system-image module as the read-only disk `/dev/live` and expose any available VirtIO disks. Only partitions on the module are bootstrap candidates. Require `/SERIX.MRK` and ELF magic in both `/sbin/init` and `/sbin/ext4d`.
 3. Mount the chosen bootstrap read-only at `/` and enqueue `/sbin/init` with parent 0. Pass the parent disk and compatible data partition paths. If loading fails, restore the previous root and keep scanning. Three unsuccessful scans log their reasons and start kshell.
 4. Once scheduled, init launches ext4d, waits for a reply and calls `SYS_MOUNT` for read-only partition 2 at `/`. Init launches policyd and requires a successful reload of `/etc/serix/policy.toml`. It mounts optional data at `/mnt`, launches `/usr/bin/rsh` and reaps children.
 
@@ -1362,8 +1362,8 @@ Common QEMU options for Serix
 -no-reboot                # Stop on triple fault instead of reboot
 -s                        # GDB server on port 1234
 -S                        # Start paused (wait for GDB)
--drive file=payload.img,...  # Attach live payload
--device virtio-blk-pci    # VirtIO block device
+-cdrom serix.iso          # Limine reads the kernel and system image here
+
 
 ```
 

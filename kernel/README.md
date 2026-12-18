@@ -51,7 +51,7 @@ The `_start()` function is the kernel's entry point, called by the Limine bootlo
     ↓
 11. LES Policy Init (default deny rules)
     ↓
-12. Scheduler Init (ext4d spawn, auto-mount /mnt, kshell, policyd)
+12. Scheduler init and ISO bootstrap (init starts ext4d, policyd and rsh)
     ↓
 13. SMP (LAPIC timer, AP bootstrap)
     ↓
@@ -282,7 +282,7 @@ init::scheduler::init_scheduler();
 **Mount table after init**:
 ```
 /       → RamDir (embedded ELF files)
-/dev/   → RamDir (/dev/sda, /dev/sdb, ..., /dev/sdXN)
+/dev/   → RamDir (/dev/live, /dev/live1, /dev/live2, optional /dev/sda, /dev/sdb, ..., /dev/sdXN)
 /mnt    → Ext4DirStub (ext4 daemon proxy, if filesystem detected)
 ```
 
