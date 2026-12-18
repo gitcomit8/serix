@@ -481,8 +481,8 @@ pub fn spawn_inode(
 	if init {
 		tcb.name = "init";
 		rights = rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL;
-	} else if path=="/usr/bin/rsh" {
-		rights=rights|Rights::WAIT;
+	} else if path == "/usr/bin/rsh" {
+		rights = rights | Rights::WAIT | Rights::POWER;
 	} else if path == "/sbin/ext4d" {
 		grant_bootstrap_ipc(&mut tcb, EXT4_REQ_PORT, Rights::RECV)?;
 		grant_bootstrap_ipc(&mut tcb, EXT4_REPLY_BASE, Rights::SEND)?;

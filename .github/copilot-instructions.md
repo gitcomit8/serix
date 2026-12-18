@@ -13,7 +13,7 @@ cargo build --release
 # Build a specific crate
 cargo build -p apic --release
 
-# Build init binary (userspace) — required before `make iso`
+# Build init binary (userspace) — included by `make iso`
 make init
 
 # Build bootable ISO (includes kernel + init binary + Limine bootloader)
@@ -79,11 +79,11 @@ The kernel entry point (`_start`) executes this initialization sequence:
 7. Initialize heap using static boot frame allocator
 8. Initialize graphics console and paint screen blue
 9. Initialize VFS with ramdisk
-10. Spawn ext4d daemon (Ring 3 process handling ext4 IPC requests)
-11. Spawn kshell interactive shell
+10. Enqueue init from the ISO bootstrap partition
+11. Init starts ext4d, mounts the userland, applies policy and starts rsh
 12. Enter idle loop (`hlt` instruction)
 
-**Critical ordering**: heap must exist before any allocations (`Vec`, `Box`, etc.). Interrupts must be enabled after IDT is loaded. ext4d must spawn before kshell so filesystem operations work.
+**Critical ordering**: heap must exist before any allocations (`Vec`, `Box`, etc.). Interrupts must be enabled after IDT is loaded. Init waits for ext4d before switching roots.
 
 ### Memory Layout
 
@@ -262,7 +262,7 @@ make init
 # RUSTFLAGS="-C link-arg=-Tuser.ld" cargo build -p ulib --example init --release --target x86_64-unknown-none
 ```
 
-This is required before `make iso` as the ISO includes the init binary in the ramdisk.
+This is included by `make iso`, which packages the init binary into the payload image delivered as a Limine module.
 
 ## QEMU Configuration
 
@@ -270,8 +270,7 @@ The `make run` command launches QEMU with specific devices:
 
 - **4GB RAM**: `-m 4G`
 - **Serial**: `-serial stdio` (redirected to terminal)
-- **VirtIO block device**: `-drive file=disk.img,if=none,format=raw,id=x0 -device virtio-blk-pci,drive=x0`
-- **Additional image**: `ext4.img` for ext4 testing (formatted with `mkfs.ext4 -O ^has_journal,^64bit,^metadata_csum,^dir_index`)
+- **Boot medium**: `-cdrom serix.iso` supplies both kernel and live userland.
 
 To modify QEMU settings, edit the `run` target in `Makefile`.
 

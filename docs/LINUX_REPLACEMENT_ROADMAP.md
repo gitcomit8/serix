@@ -245,6 +245,8 @@ The following are the long-term capability areas Serix must address. They are in
 
 ### 3.14 Installer, recovery, and deployment
 
+This phase follows a polished single-ISO live session verified on target hardware. The portable release boots with all services, policy, shell and utilities on the boot medium.
+
 - [ ] Bootable installation media and UEFI installation.
 - [ ] Disk/partition management and filesystem setup.
 - [ ] Initial user and administrator creation.

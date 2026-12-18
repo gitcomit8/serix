@@ -1458,6 +1458,19 @@ extern "C" fn syscall_dispatcher(
 			0
 		}
 
+		SYS_POWER => {
+			use crate::power::{Action, request};
+			let action = match arg3 {
+				0 => Action::Shutdown,
+				1 => Action::Reboot,
+				_ => return ERRNO_EINVAL,
+			};
+			if let Err(reason) = request(action) {
+				hal::serial_println!("[power] {}", reason);
+				return (-5i64) as u64;
+			}
+			0
+		}
 		SYS_UMOUNT => {
 			/*
 			 * Remove a mount point.

@@ -19,7 +19,7 @@ extern "C" fn main(_: usize) -> ! {
 	/* Every protected number must reject a stale token before touching pointers. */
 	for nr in [
 		4usize, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 30, 31, 32, 33, 34,
-		35, 36, 90, 91, 92, 93, 94, 95, 999,
+		35, 36, 90, 91, 92, 93, 94, 95, 96, 999,
 	] {
 		let result: isize;
 		unsafe {
@@ -28,6 +28,8 @@ extern "C" fn main(_: usize) -> ! {
 		}
 		assert_eq!(result, if nr == 999 { -38 } else { -9 });
 	}
+	assert_eq!(serix_power(ROOT_CAP, PowerAction::Shutdown), -2);
+	assert_eq!(serix_power(ROOT_CAP, PowerAction::Reboot), -2);
 	assert!(serix_spawn("/sbin/policyd") < 0);
 	assert!(serix_wait(1).0 < 0);
 	assert!(try_recv(ROOT_CAP, &mut [0; IPC_MAX_DATA]) < 0);

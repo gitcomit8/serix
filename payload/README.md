@@ -1,8 +1,8 @@
-# Payload Disk
+# Live ISO system image
 
-`make payload` builds `payload.img` (96 MiB, GPT), the second disk that carries
+`make payload` builds `payload.img` (96 MiB, GPT), the build intermediate that carries
 the userland described in [docs/USERLAND.md](../docs/USERLAND.md). It is
-generated, never committed: `*.img` is gitignored.
+packaged as `/boot/payload.img` inside the ISO. Limine loads the 96 MiB into RAM and the kernel exposes the bytes read-only at `/dev/live`. Distribute only `serix.iso`.
 
 ## Layout
 
@@ -19,8 +19,8 @@ read-only.
 
 ```bash
 make payload        # rebuild live programs and both payload partitions
-make data           # create data.img only if absent
-make run            # attach data and read-only payload, then boot the ISO
+make iso            # build the complete portable medium
+make run            # boot only the ISO
 ```
 
 Both partitions are populated with `mke2fs -d`, so the target needs no loop
@@ -62,8 +62,8 @@ Checked in under `payload/`:
 
 ## Programs and persistence
 
-The image builder places `init` and `ext4d` on ext2 and `policyd`, `rsh`, `hello` and `core` on ext4. The host creates hardlinks for `ls`, `cat` and `echo` before populating ext4. When `../rsh/Cargo.toml` exists, Make builds that sibling with the Serix linker script and installs it at `/usr/bin/rsh`. Without the checkout, Make uses `ulib/examples/rsh.rs`. To package a compatible external ELF, pass `RSH_BIN=/path/to/rsh` to make.
+The image builder places `init` and `ext4d` on ext2 and `policyd`, `rsh`, `hello` and `core` on ext4. The host creates hardlinks for `ls`, `cat` and `echo` before populating ext4. Make builds the workspace shell in `rsh/` against the same `ulib` as init. The bundled shell sources and their license come from [rsh revision 612b053](https://github.com/gitcomit8/rsh/tree/612b05338ae02b090d92e3c995aef6509af86659). To package a compatible external ELF, pass `RSH_BIN=/path/to/rsh` to make.
 
 The persistent 64 MiB `data.img` has one journal-free ext4 partition starting at sector 2048. Use `DATA_IMG` to choose another file. Init selects the first supported ext4 partition on another GPT disk. Without one, the shell still starts. The legacy `disk.img` and `gpt.img` fixtures are separate.
 
-Run `python3 scripts/userland-smoke.py` after `make iso data payload` for keyboard, mount and recovery checks on disposable images.
+Run `python3 scripts/userland-smoke.py` after `make iso data` for keyboard, mount and recovery checks on disposable images.

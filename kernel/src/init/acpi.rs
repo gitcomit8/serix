@@ -61,7 +61,14 @@ pub unsafe fn discover(mmap: &MemoryMapRequest, hhdm_offset: u64) -> Option<Plat
 			},
 			Ok(table) if sig == *b"FACP" => {
 				fadt_found = true;
-				match acpi::parse_fadt(table) { Ok(fadt) => serial_println!("[ACPI] validated FADT: PM1a control {:#x}, reset register {}", fadt.pm1a_control_block, fadt.reset_register.is_some()), Err(err) => serial_println!("[ACPI] FADT rejected: {:?}", err) }
+				match acpi::parse_fadt(table) {
+					Ok(fadt) => {
+						crate::power::init(fadt);
+						serial_println!("[ACPI] validated FADT: PM1a control {:#x}, reset register {}",
+							fadt.pm1a_control_block, fadt.reset_register.is_some());
+					}
+					Err(err) => serial_println!("[ACPI] FADT rejected: {:?}", err),
+				}
 			},
 			Ok(_) => {},
 			Err(err) => serial_println!("[ACPI] child table rejected: {:?}", err),

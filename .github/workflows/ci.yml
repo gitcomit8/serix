@@ -1,6 +1,6 @@
 name: CI
 
-# Build the whole tree (kernel + userland + ISO + boot disks) and prove the
+# Build the whole tree (kernel + userland + live ISO) and prove the
 # image still boots. The repository has no unit-test suite; a QEMU boot that
 # reaches the post-init checkpoints is the project's acceptance signal, so the
 # smoke test is the job's real assertion.
@@ -56,8 +56,8 @@ jobs:
       - name: Build Limine installer
         run: make limine
 
-      - name: Build kernel, daemons, ISO and boot disks
-        run: make iso data payload
+      - name: Build kernel, daemons, live ISO and optional data test fixture
+        run: make iso data
 
       - name: QEMU boot smoke
         run: ./scripts/boot-smoke.sh serix.iso boot-smoke.log 120

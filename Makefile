@@ -18,15 +18,9 @@ LIMINE_URL = https://github.com/limine-bootloader/limine.git
 
 EXT4D_BIN = target/x86_64-unknown-none/release/ext4d
 INIT_BIN = target/x86_64-unknown-none/release/examples/init
-ifeq ($(origin RSH_BIN),undefined)
-ifneq ($(wildcard ../rsh/Cargo.toml),)
-RSH_BIN := ../rsh/target/x86_64-unknown-none/release/rsh
-RSH_BUILD := rsh
-endif
-endif
-RSH_BIN ?= target/x86_64-unknown-none/release/examples/rsh
+RSH_BIN ?= target/x86_64-unknown-none/release/rsh
 
-# Payload disk (docs/USERLAND.md §3): partition 1 is a bootstrap volume the
+# Payload image (docs/USERLAND.md §3): partition 1 is a bootstrap volume the
 # kernel can read before ext4d exists, partition 2 is the ext4 userland that
 # init mounts read-only. Both are built with mke2fs -d, so no loop device or
 # root is needed to populate them.
@@ -96,7 +90,7 @@ $(ISO_ROOT)/boot/limine-bios.sys $(ISO_ROOT)/boot/limine-bios-cd.bin $(ISO_ROOT)
 	cp $(LIMINE_DIR)/limine-bios-cd.bin $(ISO_ROOT)/boot/
 	cp $(LIMINE_DIR)/limine-uefi-cd.bin $(ISO_ROOT)/boot/
 
-$(ISO_ROOT)/limine.conf:
+$(ISO_ROOT)/limine.conf: limine.conf | $(ISO_ROOT)/boot
 	cp ./limine.conf $@
 
 init:
@@ -108,27 +102,34 @@ init:
 	    --target x86_64-unknown-none
 
 rsh:
-	RUSTFLAGS="-C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
-	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
-	    --manifest-path ../rsh/Cargo.toml \
-	    --release \
-	    --target x86_64-unknown-none
+	RUSTFLAGS="-C relocation-model=static" cargo build -p rsh --release
 
-iso: $(ISO_ROOT)/boot/kernel $(ISO_ROOT)/boot/limine-bios.sys $(ISO_ROOT)/boot/limine-bios-cd.bin $(ISO_ROOT)/boot/limine-uefi-cd.bin $(ISO_ROOT)/limine.conf
+$(ISO_ROOT)/boot/payload.img $(ISO_ROOT_GDB)/boot/payload.img: payload
+	mkdir -p $(@D)
+	cp --sparse=always $(PAYLOAD_IMG) $@
+
+$(ISO_ROOT)/EFI/BOOT/BOOTX64.EFI $(ISO_ROOT_GDB)/EFI/BOOT/BOOTX64.EFI: limine
+	mkdir -p $(@D)
+	cp $(LIMINE_DIR)/BOOTX64.EFI $@
+
+define pack_iso
 	xorriso -as mkisofs -b boot/limine-bios-cd.bin \
 	  -no-emul-boot -boot-load-size 4 -boot-info-table \
 	  --efi-boot boot/limine-uefi-cd.bin \
 	  -efi-boot-part --efi-boot-image --protective-msdos-label \
-	  $(ISO_ROOT) -o $(ISO)
-	./limine/limine bios-install $(ISO)
+	  $(1) -o $(2)
+	./limine/limine bios-install $(2)
+endef
 
-$(ISO_GDB): $(ISO_ROOT_GDB)/boot/kernel $(ISO_ROOT_GDB)/boot/limine-bios.sys $(ISO_ROOT_GDB)/boot/limine-bios-cd.bin $(ISO_ROOT_GDB)/boot/limine-uefi-cd.bin $(ISO_ROOT_GDB)/limine.conf
-	xorriso -as mkisofs -b boot/limine-bios-cd.bin \
-	  -no-emul-boot -boot-load-size 4 -boot-info-table \
-	  --efi-boot boot/limine-uefi-cd.bin \
-	  -efi-boot-part --efi-boot-image --protective-msdos-label \
-	  $(ISO_ROOT_GDB) -o $@
-	./limine/limine bios-install $@
+.PHONY: pack-test-iso
+pack-test-iso:
+	$(call pack_iso,$(TEST_STAGE),$(TEST_ISO))
+
+iso: $(ISO_ROOT)/EFI/BOOT/BOOTX64.EFI $(ISO_ROOT)/boot/payload.img $(ISO_ROOT)/boot/kernel $(ISO_ROOT)/boot/limine-bios.sys $(ISO_ROOT)/boot/limine-bios-cd.bin $(ISO_ROOT)/boot/limine-uefi-cd.bin $(ISO_ROOT)/limine.conf
+	$(call pack_iso,$(ISO_ROOT),$(ISO))
+
+$(ISO_GDB): $(ISO_ROOT_GDB)/EFI/BOOT/BOOTX64.EFI $(ISO_ROOT_GDB)/boot/payload.img $(ISO_ROOT_GDB)/boot/kernel $(ISO_ROOT_GDB)/boot/limine-bios.sys $(ISO_ROOT_GDB)/boot/limine-bios-cd.bin $(ISO_ROOT_GDB)/boot/limine-uefi-cd.bin $(ISO_ROOT_GDB)/limine.conf
+	$(call pack_iso,$(ISO_ROOT_GDB),$@)
 
 disk:
 	@if [ ! -f disk.img ] || [ "$$(file disk.img | grep -c ext2)" -eq 0 ]; then \
@@ -161,7 +162,7 @@ gptdisk:
 		echo "$(GPT_IMG) exists, skipping"; \
 	fi
 
-payload: ext4d policyd init $(RSH_BUILD)
+payload: ext4d policyd init rsh
 	rm -rf $(PAYLOAD_STAGE)
 	mkdir -p $(PAYLOAD_STAGE)/boot/sbin \
 	         $(PAYLOAD_STAGE)/root/sbin $(PAYLOAD_STAGE)/root/mnt $(PAYLOAD_STAGE)/root/bin \
@@ -210,29 +211,25 @@ HOST_QEMU_MAXCPUS ?= $(shell expr $(HOST_QEMU_SOCKETS) \* $(HOST_QEMU_CORES) \* 
 
 QEMU_COMMON = -machine q35,accel=$(QEMU_ACCEL) -cpu $(QEMU_CPU) -m 4G \
 	-smp cpus=$(QEMU_SMP_CPUS),sockets=$(QEMU_SOCKETS),cores=$(QEMU_CORES),threads=$(QEMU_THREADS),maxcpus=$(QEMU_MAXCPUS) \
-	-boot d -cdrom $(QEMU_ISO) \
-	-drive file=$(DATA_IMG),if=none,format=raw,id=x0 \
-	-device virtio-blk-pci,drive=x0,disable-legacy=on,disable-modern=off \
-	-drive file=$(PAYLOAD_IMG),readonly=on,if=none,format=raw,id=x1 \
-	-device virtio-blk-pci,drive=x1,disable-legacy=on,disable-modern=off $(QEMU_IOMMU)
+	-boot d -cdrom $(QEMU_ISO) $(QEMU_IOMMU)
 
-run: iso data payload
+run: iso
 	qemu-system-x86_64 $(QEMU_COMMON) -serial stdio
 
 # KVM host CPU passthrough with the host's socket/core/thread counts. The
 # kernel currently supports 16 online CPUs; excess host logical CPUs are capped.
-run-host: iso data
+run-host:
 	$(MAKE) run QEMU_ACCEL=kvm QEMU_CPU=host \
 	  QEMU_SMP_CPUS=$(HOST_QEMU_CPUS) QEMU_SOCKETS=$(HOST_QEMU_SOCKETS) \
 	  QEMU_CORES=$(HOST_QEMU_CORES) QEMU_THREADS=$(HOST_QEMU_THREADS) \
 	  QEMU_MAXCPUS=$(HOST_QEMU_MAXCPUS)
 
-run-nographic: iso data payload
+run-nographic: iso
 	qemu-system-x86_64 $(QEMU_COMMON) -nographic
 
 run-gdb: QEMU_ISO = $(ISO_GDB)
 
-run-gdb: $(ISO_GDB) data payload
+run-gdb: $(ISO_GDB)
 	qemu-system-x86_64 $(QEMU_COMMON) -serial stdio \
 		-s -S -d int,cpu_reset -no-reboot
 

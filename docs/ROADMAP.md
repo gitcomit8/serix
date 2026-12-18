@@ -4,7 +4,7 @@
 
 This document defines the phased development plan for the Serix hybrid kernel. Each phase specifies concrete deliverables, acceptance criteria, and subsystem dependencies. Phases are ordered by the project's critical path; no calendar estimates are provided.
 
-**Direction (updated 2026-11-14).** The project is shifting from breadth-first subsystem work to proving one end-to-end boot path. The near-term target is the **v0.1.0 "Live Userspace CLI"** milestone specified in [USERLAND.md](USERLAND.md): boot the live ISO, attach a payload disk, and land in a Ring 3 `rsh` that starts unprivileged programs from a read-only ext4 userland, with a Ring 3 init process owning the boot sequence instead of the kernel. [VISION.md](../VISION.md) and [LINUX_REPLACEMENT_ROADMAP.md](LINUX_REPLACEMENT_ROADMAP.md) define the longer-horizon target of a credible general-purpose OS; they do not change the near-term order of work.
+**Direction (updated 2026-12-18).** The project is shifting from breadth-first subsystem work to proving one end-to-end boot path. The near-term target is the **v0.1.0 "Live Userspace CLI"** milestone specified in [USERLAND.md](USERLAND.md): boot from the self-contained ISO and land in a Ring 3 `rsh` that starts unprivileged programs from a read-only ext4 userland, with a Ring 3 init process owning the boot sequence instead of the kernel. [VISION.md](../VISION.md) and [LINUX_REPLACEMENT_ROADMAP.md](LINUX_REPLACEMENT_ROADMAP.md) define the longer-horizon target of a credible general-purpose OS; they do not change the near-term order of work.
 
 For architectural context on the subsystems referenced below, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -21,7 +21,7 @@ The kernel has completed Phases 1–2 and the four core features of Phase 3. Cur
 - **Storage:** VirtIO 1.0 block device (PCI modern, two-phase init) with a table of up to 8 devices, one IRQ vector (`VIRTIO_BLK_VECTOR + index`) and ISR status address per device; virtqueue with DMA-safe HHDM frame allocation; IOAPIC-routed completion interrupt registered when the device exposes one, with polled used-ring completion; `BlockDevice` VFS INode for byte-oriented access; 64 MiB ext2 image used by `make disk`, write→read verified
 - **Partitions:** validated primary-GPT parsing (`fs/src/gpt.rs`) with header and entry-array CRC32, revision/header-size/entry-bounds checks, and whole-table rejection on any failure; `PartitionDev` exposes each partition as an offset `BlockDev` that refuses I/O past its end; boot publishes `/dev/sda`, `/dev/sdb`, ... plus `/dev/sdXN` nodes; `make gptdisk` provides a two-partition GPT image for manual partition tests
 - **Filesystem:** FAT32 driver (`fs/` crate) with BPB parsing, cluster chain traversal/allocation, directory entry creation (8.3 + LFN), file read/write, `mkdir`, `unlink` (with LFN cleanup), duplicate filename rejection, LAPIC-tick timestamps; FAT32 images tested with `mkfs.vfat -F 32`; files created by Serix were visible when mounting the image on Linux. The current `make disk` target builds a 64 MiB ext2 image by default
-- **Live boot.** The kernel launches disk init. Init starts ext4d, switches to the read-only payload, launches policyd, applies the policy, mounts optional writable data and supervises rsh. See [QEMU evidence](USERLAND.md#b5--init-orchestration-switch-root-respawn).
+- **Live boot.** Limine passes the ISO’s read-only system image to the kernel, which launches init. Init starts ext4d, switches to the read-only payload, launches policyd, applies the policy, mounts optional writable data and supervises rsh. See [QEMU evidence](USERLAND.md#b5--init-orchestration-switch-root-respawn).
 - **File Descriptors:** Global FD table (`kernel/src/fd.rs`) keyed by `(task_id, fd)`; `open()`/`close()`/`seek()` operations; FDs 0-2 backed by stdio INodes (fd 0 → PS/2 keyboard, fd 1 → framebuffer console, fd 2 → serial); user files start at fd 3
 - **Subsystems:** VFS (ramdisk + RamDir/RamFile/BlockDevice INodes, longest-prefix mount matching), ELF loader (PT_LOAD, PT_GNU_STACK), IPC, async executor, capability store with per-task cspace and authorization-gated syscalls, LES (Least-Elevated Security) bridge with declarative policy engine + audit ring, PCI enumeration, serial + framebuffer console, fs (FAT32), /proc/serix/cap-audit pseudo-file, VMA manager with SYS_MMAP/MUNMAP, ACPI MADT/FADT/DMAR discovery, and the Ring 3 `policyd` policy daemon
 
@@ -43,9 +43,9 @@ These are the gaps that currently prevent the kernel from delivering a usable us
 
 **Status:** In progress (design and interface decisions locked; step 0 done, step 3b / B13 done, steps 1-4 in flight). Full specification: [USERLAND.md](USERLAND.md).
 
-This milestone replaces the old assumption that Phase 8 would arrive after all hardware work. It is now the critical path: a single recorded QEMU session must boot the live ISO, discover a payload disk, start `/sbin/init`, mount the read-only ext4 userland, and reach an `rsh` prompt where external programs start with arguments, exit statuses, inherited descriptors, and real capability enforcement.
+This milestone replaces the old assumption that Phase 8 would arrive after all hardware work. It is now the critical path: a single recorded QEMU session must boot the live ISO, read its bundled module, start `/sbin/init`, mount the read-only ext4 userland, and reach an `rsh` prompt where external programs start with arguments, exit statuses, inherited descriptors, and real capability enforcement.
 
-**Ownership after the milestone:** the kernel discovers disks, exposes GPT partitions, finds the payload by marker, mounts the ext2 bootstrap volume at `/`, and spawns exactly one process (`/sbin/init`) with the payload disk path as `argv[1]`. Init mounts the ext4 payload and data disks, starts and respawns `ext4d`, `policyd`, and `rsh`, and loads policy. `kshell` becomes a Ring 0 fallback only.
+**Ownership after the milestone:** the kernel discovers disks, exposes GPT partitions, validates the marker on the Limine module, mounts the ext2 bootstrap volume at `/`, and spawns exactly one process (`/sbin/init`) with the boot device path as `argv[1]` and candidate data partitions as later arguments. Init mounts the ext4 userland and optional data partitions, starts and respawns `ext4d`, `policyd`, and `rsh`, and loads policy. `kshell` becomes a Ring 0 fallback only.
 
 ### Blockers
 
@@ -76,7 +76,7 @@ The blockers are ordered for **independently demonstrable checkpoints** rather t
 | 2 | B3 `SYS_MOUNT` + `MS_RDONLY` + read-only `ext4d` | 1 | Read-only mount works; writes return `EROFS` |
 | 3 | B8 `argv`/`envp` for spawn | — | A test program prints `argc` and `argv[1]` |
 | 3b | B13 x87/SSE state saved per task | — | ✅ **Done:** two-process XMM stress test passes (`ulib/examples/fputest.rs`; 5/5 boots at `-smp 4`) |
-| 4 | B4 payload discovery and bootstrap mount at `/` | 1, 2, 3 | **Checkpoint A:** kernel boots a disk-delivered `/sbin/init` |
+| 4 | B4 payload discovery and bootstrap mount at `/` | 1, 2, 3 | **Checkpoint A:** kernel boots an ISO-delivered `/sbin/init` |
 | 5 | B5 init owns daemons, mounts, policy, respawn | 4 | **Checkpoint B:** kernel spawns exactly one process, init does the rest |
 | 6 | B7 `opendir` and opaque handles | 0 | Relative open/list works; stale handles rejected |
 | 7 | B11 ABI + `ulib` runtime, then `rsh` integration | 3, 6 | **Checkpoint C:** Ring 3 shell prompt runs payload programs |
@@ -84,7 +84,7 @@ The blockers are ordered for **independently demonstrable checkpoints** rather t
 | 9 | B12 address-space teardown with a minimal `free_frame` | 5 | Fifty starts within a documented frame bound |
 | 10 | B9 descriptor inheritance, B6 hardlinks | 6 | Optional for v0.1.0 |
 
-**Immediate next step: steps 1 through 4.** B1, B2, and B13 (step 3b) are complete; the payload fixture, the mount syscall, `argv`, and discovery are the remaining path to Checkpoint A.
+**Next acceptance check.** Boot the same release ISO from USB on target hardware. Verify the framebuffer prompt, keyboard input, external command execution and shell respawn with no companion drive. Keep installer design, target-disk partitioning and persistent system installation behind this live-session milestone.
 
 Deliberately deferred: backup-GPT fallback, MBR fallback, overlap detection, non-512-byte sectors, a full reclaiming frame allocator, and the `/boot` reservation. None appear in the acceptance session.
 
@@ -98,7 +98,7 @@ Deliberately deferred: backup-GPT fallback, MBR fallback, overlap detection, non
 
 ### Explicitly out of scope for v0.1.0
 
-Disk installation, bootloader installation, UEFI disk boot, networking, dynamic linking, `fork`/`execve`, multi-user permission bits, signals, and package management. The live ISO and Limine remain the delivery mechanism.
+Disk installation, bootloader installation, installed-system UEFI boot, networking, dynamic linking, `fork`/`execve`, multi-user permission bits, signals, and package management. The live ISO and Limine remain the delivery mechanism.
 
 ---
 
@@ -398,7 +398,7 @@ This phase targets a **Minimum Viable Product (MVP)** demonstrating the full ker
 
 ### Userspace Shell (`rsh`)
 
-> **Note:** Serix currently has `kshell`, a kernel-resident Ring-0 shell with commands: `help`, `echo`, `logs`, `ls`, `cat`, `clear`, `policy`, `write`, `mkdir`, `rm`, `mount`, `umount`, `halt`, `reboot`, plus output redirection (`>` and `>>`). `rsh` is a planned Ring-3 userspace shell.
+> **Note:** Serix currently has `kshell`, a kernel-resident Ring-0 shell with commands: `help`, `echo`, `logs`, `ls`, `cat`, `clear`, `policy`, `write`, `mkdir`, `rm`, `mount`, `umount`, `halt`, `reboot`, plus output redirection (`>` and `>>`). The normal live session runs the Ring 3 `rsh`.
 
 Existing Rust shell to be ported from `std` to `#![no_std]` + `ulib` for Serix userspace.
 
@@ -522,7 +522,7 @@ Existing Rust shell to be ported from `std` to `#![no_std]` + `ulib` for Serix u
 | **5** | LES (Least-Elevated Security) Policy Bridge | ✅ Policy engine + audit ring + `policyd` integration; hot-reload implemented; audit pagination pending |
 | **6** | Security Bridge & Capability Enforcement | 🔄 Core enforcement operational (24 of 29 syscalls classified capability-gated); process-control gating and adversarial validation pending |
 | **7** | Hardware Enablement (SMP, IOMMU, ACPI, NVMe, XHCI) | 🔄 SMP operational; ACPI MADT/FADT/DMAR decoding, x2APIC, IPI mailboxes, MSI-X inventory; IOMMU/power/NVMe/XHCI pending |
-| **0.1.0** | **Live Userspace CLI** (multi-disk + GPT, `SYS_MOUNT`, init, `rsh`, argv, enforcement) | 🔄 **In progress.** B1–B8, B13 and the B4/B5 boot slice verified; B7, B9–B12 remain. See [next implementation plan](USERLAND.md#next-two-implementation-steps) and [QEMU evidence](USERLAND.md#b5--init-orchestration-switch-root-respawn) |
+| **0.1.0** | **Live Userspace CLI** (single ISO, `SYS_MOUNT`, init, `rsh`, argv, enforcement) | 🔄 **In progress.** B1–B8, B13 and the B4/B5 boot slice verified; B7, B9–B12 remain. See [next implementation plan](USERLAND.md#next-two-implementation-steps) and [QEMU evidence](USERLAND.md#b5--init-orchestration-switch-root-respawn) |
 | **8** | Userspace & MVP Deliverables (rsh shell, /proc, demo) | 📋 Re-scoped: follows the v0.1.0 milestone (kshell Ring-0 shell exists with 14 commands) |
 | **9** | Networking (VirtIO-net, zero-copy, TCP/IP) | 📋 Planned |
 | **10** | Optimization & Tooling (perf, debug, CI/CD) | 📋 Planned |

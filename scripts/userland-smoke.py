@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run after make iso data payload. All disk mutations use private copies."""
+"""Run after make iso data. All disk mutations use private copies."""
 import os
 import re
 import shutil
@@ -15,14 +15,16 @@ DATA = Path("data.img")
 
 
 @contextmanager
-def guest(work, disks, cpus=4):
+def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False):
     log = work / "serial"
     log.write_text("")
     monitor = work / "monitor"
     cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max",
-           "-m", "4G", "-smp", str(cpus), "-boot", "d", "-cdrom", "serix.iso",
+           "-m", "4G", "-smp", str(cpus), "-boot", "d", "-cdrom", str(iso),
            "-device", "intel-iommu", "-no-reboot", "-display", "none",
            "-serial", f"file:{log}", "-monitor", f"unix:{monitor},server,nowait"]
+    if power_cycle:
+        cmd.remove("-no-reboot")
     for i, disk in enumerate(disks):
         cmd += ["-drive", f"file={disk},if=none,format=raw,id=d{i},snapshot=on",
                 "-device", f"virtio-blk-pci,drive=d{i},disable-legacy=on"]
@@ -41,9 +43,22 @@ def guest(work, disks, cpus=4):
 
     try:
         yield expect, monitor
+        if power_cycle:
+            assert proc.wait(timeout=10) == 0
+            assert "[power] Shutting down" in log.read_text(errors="replace")
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def monitor_reply(mon):
+    mon.settimeout(10)
+    reply = bytearray()
+    while not reply.endswith(b"(qemu) "):
+        chunk = mon.recv(4096)
+        if not chunk:
+            raise AssertionError("QEMU monitor closed before prompt")
+        reply.extend(chunk)
 
 
 def keyboard(mon, line):
@@ -52,7 +67,7 @@ def keyboard(mon, line):
     for char in line + "\n":
         key = special.get(char, "shift-" + char.lower() if char.isupper() else char)
         mon.sendall(f"sendkey {key} 15\n".encode())
-        mon.recv(4096)
+        monitor_reply(mon)
         time.sleep(.06)
 
 
@@ -77,17 +92,67 @@ def replace_file(work, path, replacement=None, root=False, data=False):
     return disk
 
 
+def image_with_module(work, module):
+    iso = work / "test.iso"
+    stage = work / "iso-root"
+    if not stage.exists():
+        shutil.copytree("iso_root", stage)
+    config = Path("limine.conf").read_text()
+    destination = stage / "boot/payload.img"
+    if module is None:
+        config = "\n".join(line for line in config.splitlines() if "module_path:" not in line)
+        destination.unlink(missing_ok=True)
+    else:
+        shutil.copyfile(module, destination)
+    (stage / "limine.conf").write_text(config.rstrip() + "\n")
+    subprocess.run(["make", "pack-test-iso", f"TEST_STAGE={stage}", f"TEST_ISO={iso}"],
+                   check=True, stdout=subprocess.DEVNULL)
+    return iso
+
+
+def test_console_power(work):
+    with guest(work, [], power_cycle=True) as (expect, monitor):
+        expect("rsh> ")
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.settimeout(10)
+            mon.connect(str(monitor))
+            monitor_reply(mon)
+            keyboard(mon, "echo Ayaan")
+            expect("rsh> ", 2)
+            keyboard(mon, "clear")
+            serial = expect("rsh> ", 3)
+            assert re.search(r"\x1b\[2J\x1b\[(?:1;1)?Hrsh> ", serial)
+            frame = work / "clear.ppm"
+            mon.sendall(f"screendump {frame}\n".encode())
+            monitor_reply(mon)
+            fmt, size, depth, pixels = frame.read_bytes().split(b"\n", 3)
+            width, height = map(int, size.split())
+            assert fmt == b"P6" and depth == b"255" and len(pixels) == width * height * 3
+            # Only the prompt may occupy the first 5 cells of the first 8x16 row.
+            pitch = width * 3
+            assert any(pixels[:16 * pitch]) and not any(pixels[16 * pitch:])
+            for y in range(16):
+                assert not any(pixels[y * pitch + 40 * 3:(y + 1) * pitch])
+            keyboard(mon, "reboot")
+            expect("[power] Rebooting")
+            expect("[init] ext4d ready", 2)
+            expect("rsh> ", 4)
+            keyboard(mon, "shutdown")
+    print("PASS serial and framebuffer clear, guest reboot and poweroff", flush=True)
+
+
 def test(work):
-    with guest(work, [DATA, PAYLOAD]) as (expect, monitor):
+    test_console_power(work)
+    with guest(work, []) as (expect, monitor):
         boot = expect("rsh> ")
         assert boot.count("[SPAWN]") == 4 and "kshell" not in boot
-        assert "/dev/sdb2 -> / (read-only)" in boot and "/dev/sda1 -> /mnt" in boot
+        assert "/dev/live2 -> / (read-only)" in boot and "no data disk" in boot
         assert boot.index("ext4d ready") < boot.index("policy applied")
         commands = [
             ("ls -i /bin", " core"), ("ls /usr/bin", "\nrsh\n"),
             ("ls /", "\nsbin\n"), ("ls /tmp", "ls /tmp"), ("echo $?", "\n0\n"),
             ("ls /root", "ls /root"), ("echo $?", "\n0\n"),
-            ("ls /mnt", "lost+found"), ("run hello Ayaan", "Hello, Ayaan! argc=2"),
+            ("ls /mnt", "ls /mnt"), ("run hello Ayaan", "Hello, Ayaan! argc=2"),
             ("run hello Ayaan again", "Hello, Ayaan! argc=3"),
             ("run missing", "not found"), ("echo $?", "\n127\n"),
             ("exit 7", "rsh exited 7, restarting"),
@@ -105,7 +170,7 @@ def test(work):
         commands += [("exit", "rsh exited 0, restarting")] * int(os.getenv("RESPAWNS", "0"))
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))
-            mon.recv(4096)
+            monitor_reply(mon)
             for n, (command, result) in enumerate(commands, 2):
                 keyboard(mon, command)
                 output = expect("rsh> ", n).split("rsh> ")[-2]
@@ -114,29 +179,29 @@ def test(work):
                     inos = re.findall(r"^(\d+) (?:ls|cat|echo|core)$", output, re.M)
                     assert len(inos) == 4 and len(set(inos)) == 1, output
     print("PASS normal boot, shell commands and respawn", flush=True)
-    for disks, check in [([PAYLOAD], "no data disk"), ([PAYLOAD, DATA], "/dev/sdb1 -> /mnt")]:
+    for disks, check in [([], "no data disk"), ([DATA], "/dev/sda1 -> /mnt")]:
         with guest(work, disks, 1) as (expect, _):
             boot = expect("rsh> ")
-            assert "/dev/sda2 -> / (read-only)" in boot and check in boot
+            assert "/dev/live2 -> / (read-only)" in boot and check in boot
         print("PASS", check, flush=True)
     for path, replacement, reason in [
         (None, None, "no ext2 partition"), ("/SERIX.MRK", None, "no ext2 partition"),
         ("/sbin/init", "payload/bootstrap/SERIX.MRK", "invalid /sbin/init"),
         ("/sbin/ext4d", None, "invalid /sbin/ext4d"),
     ]:
-        disks = [DATA] if path is None else [replace_file(work, path, replacement)]
-        with guest(work, disks) as (expect, _):
+        module = replace_file(work, path, replacement) if path else None
+        with guest(work, [DATA, PAYLOAD], iso=image_with_module(work, module)) as (expect, _):
             boot = expect("recovery kshell ready")
             assert boot.count(reason) == 3 and "[SPAWN]" not in boot
         print("PASS recovery", path or "without payload", flush=True)
     probe = "target/x86_64-unknown-none/release/examples/volumetest"
     test_data = replace_file(work, "/probe", "payload/bootstrap/SERIX.MRK", data=True)
     test_payload = replace_file(work, "/usr/bin/probe", probe, root=True)
-    with guest(work, [test_data, test_payload]) as (expect, monitor):
+    with guest(work, [test_data], iso=image_with_module(work, test_payload)) as (expect, monitor):
         expect("rsh> ")
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))
-            mon.recv(4096)
+            monitor_reply(mon)
             keyboard(mon, "run probe")
             result = expect("rsh> ", 2)
             assert "syscall gate verified" in result and "directory and duplicate handles verified" in result
@@ -147,10 +212,10 @@ def test(work):
     subprocess.run(["as", "--64", "-o", work / "crash.o"], check=True,
                    input=b".global _start\n_start: ud2\n")
     subprocess.run(["ld", "-Ttext=0x200000", "-o", crash, work / "crash.o"], check=True)
-    with guest(work, [replace_file(work, "/usr/bin/rsh", crash, root=True)]) as (expect, _):
+    with guest(work, [], iso=image_with_module(work, replace_file(work, "/usr/bin/rsh", crash, root=True))) as (expect, _):
         expect("rsh exited 132, restarting", 2)
     print("PASS user fault and respawn", flush=True)
-    with guest(work, [replace_file(work, "/sbin/ext4d", crash)]) as (expect, _):
+    with guest(work, [], iso=image_with_module(work, replace_file(work, "/sbin/ext4d", crash))) as (expect, _):
         assert "ext4d unavailable" in expect("recovery kshell ready")
     print("PASS daemon failure before readiness", flush=True)
 

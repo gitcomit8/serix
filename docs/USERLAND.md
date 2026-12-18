@@ -4,29 +4,29 @@
 
 This file defines the userland Serix presents on a live boot: the disk layout that carries it, the root layout programs see, the program ABI, who owns boot orchestration, and the exact work remaining before a session is usable.
 
-The goal is **not** installation. The bootloader and live ISO workflow stay as they are; the payload travels on a second disk that the machine reads at boot.
+The first release target is a self-contained live ISO. Limine loads its packaged GPT image into RAM before entering the kernel. Disk installation follows validation of the portable session on hardware.
 
 ---
 
 ## 1. The goal
 
-> **Boot the live ISO, mount a payload disk, and land in `rsh`: a shell running in Ring 3, starting unprivileged programs from a read-only ext4 userland, with init owning the boot sequence instead of the kernel.**
+> **Boot the live ISO, mount its bundled system image, and land in `rsh`: a shell running in Ring 3, starting unprivileged programs from a read-only ext4 userland, with init owning the boot sequence instead of the kernel.**
 
-The normal boot starts one user process from disk. Ring 3 init launches both daemons and the interactive shell. The Ring 0 kernel shell is reserved for recovery.
+The normal boot starts one user process from the ISO module. Ring 3 init launches both daemons and the interactive shell. The Ring 0 kernel shell is reserved for recovery.
 
 ### Definition of done
 
 A recorded session that does all of the following on one boot:
 
-1. The payload disk is attached as a second virtio disk; the kernel finds its bootstrap partition by marker and starts `/sbin/init` from it.
-2. `init` starts `ext4d`, mounts the ext4 userland partition read-only at `/`, and mounts the data partition at `/mnt`.
+1. Limine delivers the ISO module at boot. Under `/dev/live`, the kernel finds its bootstrap partition by marker and starts `/sbin/init` from it.
+2. `init` starts `ext4d`, mounts the ext4 userland partition read-only at `/`, and optionally mounts a compatible data partition at `/mnt`.
 3. `init` starts `policyd`, loads `/etc/serix/policy.toml`, and starts `/usr/bin/rsh`.
 4. `rsh` reaches a prompt with no kernel shell involvement; `ls /bin` shows `ls`, `cat`, `echo`, and `core` as names for the same inode.
 5. `ls /usr/bin`, `ls /`, `ls /tmp`, and `ls /root` resolve to the partitions and RAM directories defined below.
 6. `run hello Ayaan` prints `Hello, Ayaan! argc=2`. The shell consumes `run`. The child receives `hello` and `Ayaan`. Add `again` to exercise `argc=3`.
 7. `run missing` prints `not found` and returns to the prompt; `echo $?` reports the decoded exit status.
 8. Exiting `rsh` restarts it; killing `ext4d` or `policyd` is visible in the log.
-9. Removing the payload disk boots to `kshell` after a retry, with a message explaining why.
+9. A diagnostic ISO without its configured module boots to `kshell` after a retry, with a message explaining why.
 10. Fifty sequential program starts do not exhaust memory or leave zombies.
 
 ---
@@ -41,11 +41,11 @@ These came from the design interview and are not open for reinterpretation here.
 | Executable roots | `/bin` and `/usr/bin`, searched in that order. |
 | Utility packaging | Multiplexed core binary plus standalone ELFs allowed. |
 | Multiplexing | Real hardlinks, argv[0] dispatch. |
-| Payload delivery | Second disk; GPT; ext2 bootstrap + ext4 userland. |
+| Payload delivery | Limine module in the ISO; GPT; ext2 bootstrap + ext4 userland. |
 | Payload access | Mounted read-only; never written at runtime. |
 | Payload identification | Marker file on the bootstrap partition. |
 | Init | `/sbin/init` from the payload; owns shell, daemons, policy, mounts. |
-| Shell | `/usr/bin/rsh` comes from `../rsh` when present. The in-tree shell is the fallback. Set `RSH_BIN` to select a built ELF. |
+| Shell | `/usr/bin/rsh` comes from the workspace crate `rsh/`. Set `RSH_BIN` to select a built ELF. |
 | Shell respawn | Always restart after exit or crash. |
 | Spawn rights | Shell may start programs only from `/bin` and `/usr/bin`. |
 | Descriptor inheritance | Each process receives fresh stdio. B9 covers sharing open files across processes. |
@@ -66,20 +66,20 @@ These came from the design interview and are not open for reinterpretation here.
 
 1. Enumerate PCI and take **all** virtio-blk functions, not just the first.
 2. Read the GPT on each disk and expose `/dev/sda`, `/dev/sda1`, ...; partition devices are block devices offset by partition start.
-3. Probe each readable partition for the marker `/SERIX.MRK`. The first match is the payload bootstrap volume.
+3. Publish the Limine module as `/dev/live` and probe its partitions for `/SERIX.MRK`. Attached disks are eligible only for optional data.
 4. Mount that partition read-only at `/`. Verify `/sbin/init` and `/sbin/ext4d` exist and are ELF.
 5. Mount the RAM directories at `/dev`, `/proc`, `/tmp`, `/root` so they survive the later root remount.
 6. Spawn `/sbin/init` with `parent_id = 0`, passing the boot partition's disk path as `argv[1]`.
-7. If no marker is found, retry for a bounded period (late PCI/USB enumeration), then start `kshell` with a serial explanation.
+7. If no marker is found, retry for a bounded period (three attempts), then start `kshell` with a serial explanation.
 
 The kernel does **not** mount ext4, spawn `ext4d`, spawn `policyd`, or synthesize a policy file after this milestone.
 
 ### 3.2 Init
 
 1. Spawn `/sbin/ext4d` from the bootstrap volume and wait until its request port answers.
-2. Mount partition 2 of the payload disk read-only at `/`. The current mount syscall returns zero on success. Init retains its bootstrap admin capability, and later spawns receive the new root.
+2. Mount partition 2 of the live image (`/dev/live2`) read-only at `/`. The current mount syscall returns zero on success. Init retains its bootstrap admin capability, and later spawns receive the new root.
 3. Spawn `/sbin/policyd` from the ext4 root, read `/etc/serix/policy.toml`, and apply it with `SYS_POLICY_RELOAD`.
-4. Locate the data disk: the first GPT disk other than the payload disk with an ext4 partition; mount it at `/mnt`. Failure only logs.
+4. Mount the first candidate data partition the kernel listed (an ext4 partition on an attached disk) at `/mnt`. Failure only logs.
 5. Open the two executable directories. Spawn `/usr/bin/rsh`, delegate both search grants, wait for exit, log its status and repeat.
 
 ### 3.3 Why the bootstrap partition exists
@@ -92,7 +92,7 @@ The kernel has no ext4 reader; the ext4 mount path is an IPC stub whose daemon l
 
 ## 4. Disk layout
 
-### 4.1 Payload disk
+### 4.1 System image inside the ISO
 
 | Partition | Type | Filesystem | Size | Contents | Access |
 |---|---|---|---|---|---|
@@ -109,11 +109,11 @@ Partition 2 is found by convention (same disk, partition 2), which is why the bo
 |---|---|---|---|---|
 | 1 | Linux filesystem | ext4 | user data, mounted at `/mnt` | read/write |
 
-Any GPT disk that is not the payload disk and has an ext4 partition is eligible. The first one found wins. Missing data disk leaves `/mnt` empty.
+Any attached GPT disk with an ext4 partition is eligible. The kernel lists the candidates and init takes the first. Missing data disk leaves `/mnt` empty.
 
 ### 4.3 Host build
 
-Both disk images are host artifacts: GPT written with a partitioning tool, filesystems created with `mke2fs -d` (ext2 bootstrap, ext4 userland), userland extracted onto the ext4 partition, and the whole thing attached as a second virtio disk in QEMU. The build must be reproducible and its checksum recorded. No kernel-side formatter is required for this milestone.
+Both disk images are host artifacts: GPT written with a partitioning tool, filesystems created with `mke2fs -d` (ext2 bootstrap, ext4 userland), userland extracted onto the ext4 partition, and the system image copied into the ISO as a Limine module. The build must be reproducible and its checksum recorded. No kernel-side formatter is required for this milestone.
 
 ---
 
@@ -241,7 +241,7 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 
 **State.** ✅ Done. `drivers/src/virtio.rs` keeps `BLK_DEVICES: [Once<Mutex<VirtioBlock>>; 8]` and `ISR_CFG_ADDRS`, so each PCI function claims its own slot, IRQ vector (`VIRTIO_BLK_VECTOR + index`), and ISR status address. `store_global()` returns the claimed index, and `fs::VirtioBlockDev::new(index)` carries it into the `BlockDev` layer. `virtio_blk()` is now `virtio_blk_at(0)`.
 
-**Why it blocks.** The payload disk is a second disk by definition.
+**Why it blocks.** This supports optional data volumes and multi-device testing. Live boot obtains the system image from Limine.
 
 **Work.**
 
@@ -258,7 +258,7 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 
 **State.** ✅ Done for the primary GPT. `fs/src/gpt.rs` is a dependency-free parser (host-testable, 11 unit tests) that validates signature, revision, header size, header CRC32, entry-array CRC32, and entry count/size bounds, and rejects a table whole on the first failure. `fs::PartitionDev` presents a partition as a `BlockDev` offset by its start LBA that refuses I/O past its end. Boot publishes `/dev/sdXN` nodes and keeps the whole-disk node.
 
-**Why it blocks.** The payload disk is GPT with two partitions, and the data disk is GPT with one.
+**Why it blocks.** The live system image is GPT with two partitions, and the data disk is GPT with one.
 
 **Work.**
 
@@ -285,11 +285,11 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 - [x] `SYS_UMOUNT` or an explicit refusal to unmount the root.
 - [ ] Error paths: busy mount point, unknown filesystem, unreadable superblock, missing device capability.
 
-**Done when.** Init mounts `/dev/sda2` read-only at `/` and `/dev/sdb1` at `/mnt`, writes to `/` fail with `EROFS`, writes to `/mnt` succeed, and a remount of `/` keeps a previously opened file readable.
+**Done when.** Init mounts `/dev/live2` read-only at `/` and optional `/dev/sda1` at `/mnt`, writes to `/` fail with `EROFS`, writes to `/mnt` succeed, and a remount of `/` keeps a previously opened file readable.
 
 ### B4 — Payload discovery and bootstrap mount
 
-**Verified in QEMU.** Each of three attempts reads the GPTs of registered VirtIO devices and probes private read-only ext2 mounts. Rejected roots are dropped. A candidate needs the marker and ELF magic on both startup programs. If loading fails, the kernel restores the previous root. Exhaustion logs the reason and starts kshell.
+**Verified in QEMU.** Each of three attempts validates the module GPT and probes private read-only ext2 mounts on the module. Rejected roots are dropped. A candidate needs the marker and ELF magic on both startup programs. If loading fails, the kernel restores the previous root. Exhaustion logs the reason and starts kshell.
 
 The kernel passes the disk path as `argv[1]` and compatible GPT ext4 partitions on other disks as subsequent arguments. Device order can change. The ext2 bootstrap remains mounted until init switches roots.
 
@@ -300,7 +300,7 @@ The kernel passes the disk path as `argv[1]` and compatible GPT ext4 partitions 
 Run the following from the repository root.
 
 ```sh
-make iso data payload
+make iso data
 scripts/boot-smoke.sh
 RESPAWNS=50 python3 scripts/userland-smoke.py
 ```
@@ -308,13 +308,13 @@ RESPAWNS=50 python3 scripts/userland-smoke.py
 The four-CPU boot produced these serial checkpoints, with unrelated lines omitted.
 
 ```text
-[boot] /dev/sdb1 /SERIX.MRK
+[boot] /dev/live1 /SERIX.MRK
 [boot] /sbin/init pid=2
-[init] payload /dev/sdb
+[init] payload /dev/live
 [init] ext4d ready
-[SYS_MOUNT] /dev/sdb2 -> / (read-only)
+[SYS_MOUNT] /dev/live2 -> / (read-only)
 [init] policy applied (3 rules)
-[SYS_MOUNT] /dev/sda1 -> /mnt
+[init] no data disk, continuing
 rsh> run hello Ayaan
 Hello, Ayaan! argc=2
 rsh> run missing
@@ -326,7 +326,7 @@ rsh> exit 7
 rsh>
 ```
 
-The matrix also boots with one CPU, swaps disk order, removes disks, changes bootstrap files on private copies and injects invalid-opcode faults into the shell and daemon. A guest probe checks write isolation, data readback and rejection of unprivileged mounts and policy reloads. Fifty additional restarts exercise child reaping. Physical frames and kernel stacks still accumulate (B12).
+The matrix also boots with one CPU, boots with and without optional storage, changes bootstrap files on private copies and injects invalid-opcode faults into the shell and daemon. A guest probe checks write isolation, data readback and rejection of unprivileged mounts and policy reloads. Fifty additional restarts exercise child reaping. Physical frames and kernel stacks still accumulate (B12).
 
 ### B6 — ext4 hardlinks
 
@@ -352,7 +352,7 @@ Implemented in `kernel/src/fd.rs`, `capability/src/cspace.rs` and `ulib`. The C-
 
 `opendir` (19) checks directory type. `readdir` (24) shares the aligned dirent format and cursor with `getdents` (18). A non-root directory accepts one UTF-8 component up to 112 bytes. Empty names, NUL, slash, dot and dot-dot fail. Root lookup supports normalized paths across mounts and rejects traversal above root. Ordinary programs retain root lookup for file browsing. Executing a file requires a separate grant.
 
-The sibling shell stores a directory handle and a display path. It opens a new directory before closing the old one, rewinds for repeated listings and rejects traversal above root. A disposable Ring 3 probe checks duplicate offsets, replacement, stale handles after reuse and relative lookup.
+The packaged shell stores a directory handle and a display path. It opens a new directory before closing the old one, rewinds for repeated listings and rejects traversal above root. A disposable Ring 3 probe checks duplicate offsets, replacement, stale handles after reuse and relative lookup.
 
 ### B8 — Arguments for spawn
 
@@ -386,16 +386,20 @@ The B10 request carries argv and envp. The kernel copies and checks the UTF-8 st
 | init | Root lookup, spawn, wait, control and platform administration in slot 3. Service ports in slots 4–7. |
 | ext4d | Request and reply ports in slots 3–4. Read-only payload partition in 5 and optional writable partition in 6. |
 | policyd | Request and reply ports in slots 3–4. Read access to the pinned policy file in 5. |
-| rsh | Root lookup and wait in 3. Lookup and spawn for `/bin` and `/usr/bin` in 4 and 5. |
+| rsh | Root lookup, wait and power control in 3. Lookup and spawn for `/bin` and `/usr/bin` in 4 and 5. |
 | Ordinary child | Root lookup in 3. No spawn, wait, delegation or administration. |
 
 Init's admin spawn accepts the three bootstrap service paths. Init opens `/bin` and `/usr/bin` with delegable launch authority. `SYS_GRANT` (36) takes the source token, direct child PID and rights mask. It derives a live subset and returns the child's token. The kernel stages one shell until both grants are installed, so a newly scheduled shell cannot race init. Other launches resolve a single leaf through the authorized directory inode. `SYS_WAIT` (5) takes the wait token, PID, status pointer and options. It checks the caller's child set.
+
+The interactive shell uses `SYS_POWER` (96) with its slot 3 token and an action of 0 for shutdown or 1 for reboot. The POWER right is independent of PLATFORM_ADMIN. Ordinary children receive neither right. Recovery kshell uses the same kernel power functions. Reboot uses the ACPI reset register when it supports byte writes in I/O space. Shutdown currently assumes the QEMU Q35 S5 sleep type at PM1a port 0x604. It does not implement general AML sleep-state discovery or a filesystem shutdown protocol.
+
+`clear` sends ANSI erase-display and cursor-home sequences to stdout. The serial terminal receives them unchanged. The framebuffer TTY tracks escape sequences across writes and resets its cursor. The smoke test captures QEMU pixels and checks that only the new prompt remains, then requires a second daemon startup after reboot and a successful QEMU exit after shutdown.
 
 Port creation requires CONTROL and writes a slot and generation pair to the output buffer. File mutation takes a METADATA grant and one child name. Mount, unmount, format and policy reload require PLATFORM_ADMIN. The legacy policy reader uses the granted inode and requires a 4096-byte output buffer.
 
 ### B11 — `ulib` and the `rsh` contract
 
-The sibling checkout uses `../serix/ulib` for entry, arguments, I/O, directory handles, spawn and wait. RSH uses a reclaiming heap for persistent shell state and keeps 64 history lines. The fallback shell uses a resettable bump allocator. The entry shim forwards the initial stack pointer. Programs that need argv call `capture_args`.
+The workspace shell uses `../ulib` for entry, arguments, I/O, directory handles, spawn and wait. RSH uses a reclaiming heap for persistent shell state and keeps 64 history lines. The fallback shell uses a resettable bump allocator. The entry shim forwards the initial stack pointer. Programs that need argv call `capture_args`.
 
 ### B12 — Lifecycle and reclamation
 
@@ -416,17 +420,17 @@ The sibling checkout uses `../serix/ulib` for entry, arguments, I/O, directory h
 
 ## Reproducing B7 and B10 checks
 
-Run these commands from Serix with matching Serix and RSH checkouts in sibling directories. The workspace uses `fs/user/Cargo.toml` to compile the shared filesystem sources without kernel-only features. The kernel and the two daemons select their linker scripts in separate build scripts.
+Run these commands from Serix using the bundled shell sources. The workspace uses `fs/user/Cargo.toml` to compile the shared filesystem sources without kernel-only features. The kernel and the two daemons select their linker scripts in separate build scripts.
 
 ```sh
 cargo build --release
-SERIX_TEST_GRANTS=1 make iso data payload
+SERIX_TEST_GRANTS=1 make iso data
 scripts/boot-smoke.sh
 RESPAWNS=50 python3 scripts/userland-smoke.py
 make run
 ```
 
-The optional build variable enables init checks for notification and ordinary ports, grant amplification, unrelated targets and nonchild wait. The smoke script uses disposable disks. It checks boot recovery, daemon readiness, shell crashes, mount isolation and all protected syscall numbers with stale generations. The sibling shell banner enables additional keyboard checks. Use `make payload RSH_BIN=target/x86_64-unknown-none/release/examples/rsh` to exercise the fallback.
+The optional build variable enables init checks for notification and ordinary ports, grant amplification, unrelated targets and nonchild wait. The smoke script uses disposable disks. It checks boot recovery, daemon readiness, shell crashes, mount isolation and all protected syscall numbers with stale generations. The packaged shell banner enables additional keyboard checks. Use `make iso RSH_BIN=target/x86_64-unknown-none/release/examples/rsh` to exercise the fallback.
 
 Run host library tests outside the workspace to avoid the bare-metal Cargo configuration.
 
@@ -435,9 +439,9 @@ root=$PWD
 toolchain=$(rustup show active-toolchain | cut -d' ' -f1)
 (cd /tmp && cargo +"$toolchain" test --lib --manifest-path "$root/Cargo.toml" \
     --target x86_64-unknown-linux-gnu -p capability -p ulib -p vfs)
-rustc --edition 2024 --test ../rsh/src/paths.rs -o /tmp/rsh-paths
+rustc --edition 2024 --test rsh/src/paths.rs -o /tmp/rsh-paths
 /tmp/rsh-paths
-rustc --edition 2024 --test ../rsh/src/tokenizer.rs -o /tmp/rsh-tokens
+rustc --edition 2024 --test rsh/src/tokenizer.rs -o /tmp/rsh-tokens
 /tmp/rsh-tokens
 ```
 
@@ -469,7 +473,7 @@ Ordered for independently demonstrable checkpoints. Each step ends in a bootable
 | 2 | B3 `SYS_MOUNT`, `MS_RDONLY`, read-only `ext4d` | 1 | Writes to `/` return `EROFS` |
 | 3 | B8 `argv`/`envp` | — | Test program prints `argc`/`argv[1]` |
 | 3b | B13 x87/SSE state saved per task | — | ✅ Two-process XMM stress test passes |
-| 4 | B4 marker scan and bootstrap mount at `/` | 1, 2, 3 | **A:** init comes from disk |
+| 4 | B4 marker scan and bootstrap mount at `/` | 1, 2, 3 | **A:** init comes from the ISO module |
 | 5 | B5 init owns daemons, mounts, policy, respawn | 4 | **B:** one kernel spawn |
 | 6 | B7 `opendir` and opaque handles | 0 | Relative open/list works |
 | 7 | B11 ABI and `ulib`, then `rsh` | 3, 6 | **C:** Ring 3 prompt |
@@ -508,9 +512,9 @@ Settled 2026-11-14. These constrain implementation; do not reopen them mid-step.
 - No persistence outside `/mnt`; `/tmp` and `/root` reset on reboot.
 - No networking, no clock beyond timer ticks.
 - One console; `rsh` and `kshell` must not both read the keyboard.
-- The payload is fixed at build time; changing a utility means rebuilding the disk image.
+- The payload is fixed at build time; changing a utility means rebuilding the ISO.
 - `kshell` remains in the kernel as a fallback and bypasses capability checks by construction.
 
 ## 13. Non-goals
 
-Disk installation, bootloader installation, UEFI disk boot, networking, dynamic linking, `fork`/`execve`, multi-user, package management. The live ISO and Limine remain the delivery mechanism.
+Disk installation, bootloader installation, installed-system UEFI boot, networking, dynamic linking, `fork`/`execve`, multi-user, package management. The live ISO and Limine remain the delivery mechanism.

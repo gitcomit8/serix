@@ -67,6 +67,7 @@ pub const SYS_POLICY_RELOAD: u64 = 93;
 /* Mount group (94-95): */
 pub const SYS_MOUNT: u64 = 94;
 pub const SYS_UMOUNT: u64 = 95;
+pub const SYS_POWER: u64 = 96;
 
 pub const SYS_OPENDIR: u64 = 19;
 pub const SYS_READDIR: u64 = 24;
@@ -133,6 +134,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 		SYS_FORMAT => SyscallAuthorization::Capability {
 			rights: Rights::PLATFORM_ADMIN,
 		},
+		SYS_POWER => SyscallAuthorization::Capability { rights: Rights::POWER },
 		SYS_MOUNT | SYS_UMOUNT => SyscallAuthorization::Capability {
 			rights: Rights::PLATFORM_ADMIN,
 		},
@@ -251,6 +253,7 @@ mod tests {
 			(93, Rights::PLATFORM_ADMIN),
 			(94, Rights::PLATFORM_ADMIN),
 			(95, Rights::PLATFORM_ADMIN),
+			(96, Rights::POWER),
 		];
 		for nr in 0..=100 {
 			let descriptor = authorization_for(nr);
