@@ -15,14 +15,14 @@ Serix is developing toward a general-purpose operating system with a native capa
 | ID | Deliverable | Status and boundary |
 |---|---|---|
 | B1 | Multi-device block layer | Up to eight VirtIO devices, indexed table and IRQ vectors. Concurrent completion flag remains shared. |
-| B2 | GPT partitions | Primary header/array CRC and bounded partition I/O. Backup GPT and overlap checks pending. |
+| B2 | GPT partitions | Primary/backup CRC and bounded partition I/O, overlap rejection and preserved numbering. Read-only backup recovery for damaged primary metadata; repair/write-back remains pending. |
 | B3 | Mount syscall | Init replaces bootstrap root with read-only ext4 and optional data mount. Returning independent mount capabilities remains pending. |
 | B4 | ISO payload discovery | Validated marker and ELF bootstrap, retry/recovery path. |
 | B5 | Init orchestration | One normal kernel spawn; init starts daemons, loads policy, mounts and supervises rsh. Ext4d failure enters recovery; general restart policy pending. |
 | B6 | Hardlinked core utilities | Host-generated hardlinks verified in guest; runtime link/unlink accounting remains open. |
 | B7 | Opaque file/directory handles | Generation tokens and directory-relative lookup verified. |
 | B8 | Spawn args | Copied argv/envp and invoked-name dispatch. |
-| B9 | Descriptor inheritance | **Next milestone.** Fresh stdio per launch, no shell pipelines/redirection yet. |
+| B9 | Descriptor inheritance | Explicit standard-stream inheritance, pipelines and output redirection implemented. General non-stdio descriptor inheritance and deep ext4 extent truncation remain open. |
 | B10 | Authorization | Central table, scoped executable grants, stale/denied syscall tests. |
 | B11 | Native ulib and rsh | In-tree shell and separate static utilities built against matching ABI. |
 | B12 | Process teardown | Reclaim inactive PML4/user frames, recycle stacks, failed spawn and orphan cleanup. Fixed 65,536-frame pool, shared-frame accounting pending. |
@@ -34,6 +34,8 @@ The order below keeps each change independently bootable and verifiable. No vers
 
 ### 1. Descriptor inheritance and shell composition (B9)
 
+Validated increment: selected child standard streams share the parent open-file cursor using independently derived rights and fixed startup slots. Pipelines close unused endpoints. RAM file truncation and new-file/append output are supported; truncation of deeper ext4 extent trees is pending.
+
 - Define native spawn inheritance semantics for opaque handles, including independent slots/generations in the child, shared `OpenFile` references and offsets, and safe attenuation of rights. No parent token becomes valid merely because a slot number matches.
 - Install inherited standard streams before scheduling the child. Preserve direct init/daemon bootstrap assignments and scoped executable grants. Decide how explicit descriptor mappings/close behavior interact with existing spawn requests.
 - Ensure close and abort roll back reference ownership correctly. Last-reader/last-writer pipe semantics, EOF and failed child launch must be deterministic. Preserve parent handles if child setup fails.
@@ -43,7 +45,7 @@ The order below keeps each change independently bootable and verifiable. No vers
 ### 2. Native persistent storage
 
 - Start with NVMe PCI enumeration, BAR mapping and controller initialization, admin and I/O queues, namespace identify, bounded polling/completion, and block read path. Define safe DMA buffer ownership and errors. Add writes only after read correctness is demonstrated on a disposable image.
-- Integrate a native device into the indexed block layer and GPT partition exposure. Fix multi-device completion state and partition overlap/bounds rejection before relying on concurrent disk workloads.
+- Integrate a native device into the indexed block layer and GPT partition exposure. GPT now rejects overlapping and out-of-usable-range entries, retains original GPT numbering, validates metadata bounds, and recovers from a valid backup when primary CRC/signature or reads fail on a protective GPT disk. Repair tooling remains. Per-device used-ring completion now validates request identity and quarantines a device on bounded poll failure; end-to-end concurrent multi-device testing remains.
 - Mount a selected data partition at `/mnt` without modifying the live module or silently writing unrelated disks. Use explicit test-device selection while hardware support is experimental.
 - Acceptance: QEMU NVMe disk read/write/readback across reboot, simultaneous VirtIO and NVMe operation with independent completion, invalid GPT rejection and a bounded timeout for failed I/O, followed by qualification on a physical device.
 - Ext4 work: validate journal replay, HTree behavior, malformed metadata and Linux image interoperability. Verify `e2fsck` on disposable fixtures before enabling broader write support. Add runtime hardlinks with correct inode accounting and zero-link reclamation.
@@ -61,16 +63,29 @@ The order below keeps each change independently bootable and verifiable. No vers
 - Return usable mount capabilities and document fd inheritance and service restart policy. Validate page-cache coherency, actual file mapping authorization, and shared/private mmap semantics.
 - Add general ACPI power handling and controlled shutdown that flushes writable storage. Current shutdown supports QEMU Q35; supported FADT reset registers may reboot real hardware.
 
+## Subsequent dependency-ordered gates
+
+| Order | Work | Acceptance |
+|---|---|---|
+| 5 | General allocator and memory ownership; scheduler/IPC lifetime | Repeated alloc/free across CPUs, mapped-frame references survive aliases, acknowledged shootdown precedes reuse, stress exits without leaked frames/ports. |
+| 6 | Process table, wait across CPUs, exec image replacement, fork/clone and TLS | Child wait and parent/orphan recovery, independent process state or explicitly shared VM, correct descriptor lifetime and x87/SSE state. |
+| 7 | Signals/events, sleep/timers, clocks and libc-facing native ABI | Interrupted blocking calls, handler return, timeouts, thread synchronization, ABI tests; no kernel fault on invalid input. |
+| 8 | Ethernet (VirtIO-net reference then hardware), DMA safety, network stack | Packet Tx/Rx, ARP, IP, ICMP, UDP, TCP, DHCP, DNS, socket capabilities, loopback and integration tests. |
+| 9 | POSIX facade and dynamic loader, install/update and package tooling | Independent C/Rust programs, shared library loading and thread runtime, reproducible writable installation and recovery, basic package operations. |
+| 10 | Broader hardware and desktop | USB/input, power/thermal, display/GPU and audio, driver isolation, compositor, networking and development workflow with a published hardware matrix. |
+
+Keep each gate as a separately tested increment on `dev`. The release workflow remains tag-driven and version changes require an explicit release decision.
+
 ## Phased implementation map
 
 | Phase | Current state | Remaining deliverables / acceptance |
 |---|---|---|
 | 1 Foundation | Limine, higher-half mapping, fixed 1 MiB heap at `0xFFFF_C000_0000_0000`, serial, APIC and IDT operational | General full-RAM/frame allocator, per-CPU exception stack qualification |
-| 2 Infrastructure | Static ELF launch, native syscall entry with 35 calls, capability spaces, framebuffer, PS/2 | Stable ABI versioning, wider runtime APIs, complete input stack |
+| 2 Infrastructure | Static ELF launch, native syscall entry with 35 v0.1.0 calls (36 development calls), capability spaces, framebuffer, PS/2 | Stable ABI versioning, wider runtime APIs, complete input stack |
 | 3 Scheduling/IPC/block | WFQ, priority inheritance, local run queues, port IPC, VirtIO multi-device, x87/SSE | SMP correctness/migration, shared completion fix, port lifetime, measured scheduling/IPC performance |
 | 4 Filesystem/storage | VFS mount table, FAT32 R/W implementation, ext2 bootstrap, ext4d proxy, primary GPT, optional data disk | Ext4 recovery/validation, hardlinks, unified cache/writeback, GPT robustness, native storage |
 | 5 LES | Policy snapshot, path matching, Ring 3 policyd, audit ring | Policy coverage/deny semantics, complete audit/accountability and interoperability |
-| 6 Capability enforcement | 31 protected native numbers, four unprotected, generation checks and scoped grants | Descriptor inheritance, fork/exec contracts, delegation/revocation stress and adversarial tests |
+| 6 Capability enforcement | 31 protected native numbers at v0.1.0 plus the development output-open call, four unprotected, generation checks and scoped grants | Descriptor inheritance, fork/exec contracts, delegation/revocation stress and adversarial tests |
 | 7 Hardware | ACPI inventory, xAPIC/x2APIC, MP callbacks, IPI mailboxes, PCI BAR/MSI-X inventory, Q35 power | General interrupts/ACPI power, IOMMU isolation, NVMe, xHCI, physical compatibility matrix |
 | 8 Userspace | ISO-only Ring 3 init/rsh, argument and status propagation, bounded process lifecycle | Persistence, shell pipelines, native runtime expansion, install/update path |
 | 9 Networking | Planned | Ethernet driver, network stack, socket ABI, DHCP and DNS, network capability model |

@@ -450,7 +450,7 @@ extern "C" fn syscall_dispatcher(
 			}
 
 			/* Only the bootstrap stdin token can poll the keyboard directly. */
-			if arg1 == 0 && arg2 == 1 {
+			if opened.as_ref().is_some_and(|f| f.inode.is_keyboard()) {
 				if let Some(k) = keyboard::pop_key() {
 					unsafe { *ptr = k };
 					return 1;
@@ -459,8 +459,9 @@ extern "C" fn syscall_dispatcher(
 			}
 
 			if let Some(file) = opened {
-				let mut off = file.offset.lock();
 				let buf = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
+				if file.inode.is_pipe() { return file.inode.read(0, buf) as u64; }
+				let mut off = file.offset.lock();
 				let n = file.inode.read(*off, buf);
 				*off += n;
 				n as u64
@@ -484,8 +485,12 @@ extern "C" fn syscall_dispatcher(
 				if file.inode.is_read_only() {
 					return ERRNO_EROFS;
 				}
-				let mut off = file.offset.lock();
 				let buf = unsafe { core::slice::from_raw_parts(ptr, len) };
+				if file.inode.is_pipe() {
+					let n = file.inode.write(0, buf);
+					return if n == usize::MAX { ERRNO_EPIPE } else { n as u64 };
+				}
+				let mut off = file.offset.lock();
 				let n = file.inode.write(*off, buf);
 				*off += n;
 				n as u64
@@ -663,15 +668,15 @@ extern "C" fn syscall_dispatcher(
 		}
 		SYS_SPAWN => {
 			let (dir, rights, _) = authorized.unwrap();
-			let mut req = [0u64; 6];
-			if arg4 != 48 {
+			let mut req = [0u64; 9];
+			if !matches!(arg4, 48 | 72) {
 				return ERRNO_EINVAL;
 			}
-			let bytes = unsafe { core::slice::from_raw_parts_mut(req.as_mut_ptr().cast(), 48) };
+			let bytes = unsafe { core::slice::from_raw_parts_mut(req.as_mut_ptr().cast(), arg4 as usize) };
 			if let Err(e) = copy_from_user(arg3, bytes) {
 				return e;
 			}
-			let [ptr, len, av, ac, ev, ec] = req;
+			let [ptr, len, av, ac, ev, ec, stdin, stdout, stderr] = req;
 			let path = match copy_user_string(ptr, len as usize) {
 				Ok(p) => p,
 				Err(e) => return e,
@@ -702,6 +707,30 @@ extern "C" fn syscall_dispatcher(
 			if args.iter().chain(&envs).map(|s| s.len() + 1).sum::<usize>() > MAX_ARG_BYTES {
 				return ERRNO_EINVAL;
 			}
+			let mut streams = [None, None, None];
+			let tid = task::scheduler::current_task_id();
+			let task = task::scheduler::current_task_arc().unwrap();
+			let space = task.lock().cspace.clone();
+			for (slot, token) in [stdin, stdout, stderr].into_iter().enumerate() {
+				if token == 0 { continue; }
+				let reference = capability::CapabilityRef::from_syscall(token as u32 as usize, (token >> 32) as u32);
+				let rights = if slot == 0 { Rights::READ } else { Rights::WRITE };
+				let record = match {
+					let space = space.lock();
+					let store = capability::global_cap_store().lock();
+					authorize(&store, &space, tid, reference, SyscallAuthorization::Capability { rights }, apic::timer::ticks())
+				} {
+					Ok(record) => record,
+					Err(error) => return deny(error),
+				};
+				let Some(file) = crate::fd::get(tid, token as u32 as u64) else { return deny(ERRNO_EBADF); };
+				if file.cap_id != Some(record.id) || !matches!(record.cap_type, capability::CapabilityType::Inode { ptr } if ptr == Arc::as_ptr(&file.inode) as *const () as u64) {
+					return deny(ERRNO_EBADF);
+				}
+				streams[slot] = Some((file, record));
+			}
+			drop(space);
+			drop(task);
 			let argv: alloc::vec::Vec<_> = args.iter().map(String::as_str).collect();
 			let envp: alloc::vec::Vec<_> = envs.iter().map(String::as_str).collect();
 			let inode = if bootstrap {
@@ -718,6 +747,7 @@ extern "C" fn syscall_dispatcher(
 				task::scheduler::current_task_id(),
 				&argv,
 				&envp,
+				&streams,
 			) {
 				Ok(child_id) => child_id,
 				Err(msg) => {
@@ -791,11 +821,40 @@ extern "C" fn syscall_dispatcher(
 				{
 					Rights::LOOKUP | Rights::SPAWN | Rights::DELEGATE
 				}
-				vfs::FileType::Directory => Rights::READ | Rights::LOOKUP | Rights::SEEK,
+				vfs::FileType::Directory => {
+					let rights = Rights::READ | Rights::LOOKUP | Rights::SEEK;
+					if child.is_read_only() { rights } else { rights | Rights::CREATE_OUTPUT }
+				},
 				_ if nr == SYS_OPENDIR || path.ends_with('/') => return ERRNO_ENOTDIR,
 				_ => Rights::READ | Rights::WRITE | Rights::SEEK,
 			};
 			crate::fd::insert_inode(task::scheduler::current_task_id(), child, rights)
+		}
+
+		SYS_OPEN_OUTPUT => {
+			let (parent, _, _) = authorized.unwrap();
+			let name = match copy_user_string(arg3, arg4 as usize) { Ok(name) if valid_leaf(&name) => name, _ => return ERRNO_EINVAL };
+			if parent.is_read_only() { return ERRNO_EROFS; }
+			if parent.metadata() != vfs::FileType::Directory || arg5 > 1 { return ERRNO_EINVAL; }
+			let mut truncate = false;
+			let inode = match parent.lookup(&name) {
+				Some(node) if node.metadata() == vfs::FileType::File && !node.is_read_only() => {
+					truncate = arg5 == 0;
+					node
+				}
+				Some(_) => return ERRNO_EINVAL,
+				None => match parent.create_file(&name) { Ok(node) => node, Err(_) => return ERRNO_EINVAL },
+			};
+			let offset = if arg5 == 1 { inode.size() } else { 0 };
+			let tid = task::scheduler::current_task_id();
+			let token = crate::fd::insert_inode(tid, inode.clone(), Rights::WRITE | Rights::SEEK);
+			if (token as i64) < 0 { return token; }
+			if truncate && inode.truncate().is_err() {
+				crate::fd::close(tid, token as u32 as u64);
+				return ERRNO_EINVAL;
+			}
+			crate::fd::seek(tid, token as u32 as u64, offset);
+			token
 		}
 
 		SYS_CLOSE => {
@@ -1038,7 +1097,10 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 			let task_id = task::scheduler::current_task_id();
-			let (rfd, wfd) = crate::pipe::create_pipe(task_id);
+			let (rfd, wfd) = match crate::pipe::create_pipe(task_id) {
+				Ok(pair) => pair,
+				Err(error) => return error,
+			};
 
 			unsafe {
 				*pipefd_ptr = rfd;

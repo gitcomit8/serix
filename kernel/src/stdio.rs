@@ -16,6 +16,7 @@ use vfs::{FileType, INode};
 pub struct StdinINode;
 
 impl INode for StdinINode {
+	fn is_keyboard(&self) -> bool { true }
 	fn read(&self, _offset: usize, buf: &mut [u8]) -> usize {
 		if buf.is_empty() {
 			return 0;

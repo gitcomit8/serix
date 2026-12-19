@@ -87,6 +87,12 @@ extern "C" fn main(_: usize) -> ! {
 
 		state.add_to_history(alloc::string::String::from(input));
 
+		if let Some(status) = commands::execute_pipeline(input, &mut state) {
+			state.status = status;
+			state.set_variable("?".into(), alloc::format!("{}", status));
+			continue;
+		}
+
 		let tokens = tokenizer::tokenize(input, &state.variables);
 		if tokens.is_empty() {
 			continue;

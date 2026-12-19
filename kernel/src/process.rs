@@ -341,7 +341,7 @@ pub fn spawn_user_process_args(
 ) -> Result<u64, &'static str> {
 	/* 1. Read ELF from VFS */
 	let inode = vfs::lookup_path(path).ok_or("spawn: path not found")?;
-	spawn_inode(inode, path, parent_id, argv, envp)
+	spawn_inode(inode, path, parent_id, argv, envp, &[None, None, None])
 }
 
 /* Keep the shell off the run queue until init installs both search directories. */
@@ -412,6 +412,7 @@ pub fn spawn_inode(
 	parent_id: u64,
 	argv: &[&str],
 	envp: &[&str],
+	streams: &[Option<(Arc<crate::fd::OpenFile>, capability::CapabilityRecord)>; 3],
 ) -> Result<u64, &'static str> {
 	if path == "/usr/bin/rsh" && STARTING.lock().is_some() {
 		return Err("shell launch pending");
@@ -540,6 +541,7 @@ pub fn spawn_inode(
 	crate::fd::init_stdio(child_id, &tcb.cspace);
 
 	let setup = (|| {
+		crate::fd::inherit_stdio(&tcb, streams)?;
 		/* Only kernel-launched init receives mount authority and delegable ports. */
 		use capability::Rights;
 		use fs::ext4::ipc::{EXT4_REPLY_BASE, EXT4_REQ_PORT};
@@ -550,9 +552,9 @@ pub fn spawn_inode(
 		if init {
 			tcb.name = "init";
 			rights =
-				rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL;
+				rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL | Rights::PIPE;
 		} else if path == "/usr/bin/rsh" {
-			rights = rights | Rights::WAIT | Rights::POWER;
+			rights = rights | Rights::WAIT | Rights::POWER | Rights::PIPE;
 		} else if path == "/sbin/ext4d" {
 			grant_bootstrap_ipc(&mut tcb, EXT4_REQ_PORT, Rights::RECV)?;
 			grant_bootstrap_ipc(&mut tcb, EXT4_REPLY_BASE, Rights::SEND)?;

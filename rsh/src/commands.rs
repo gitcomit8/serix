@@ -1,5 +1,5 @@
 use crate::{paths::normalize, state::ShellState};
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 use ulib::*;
 
 /* execute - Keep the previous cwd alive until the new directory opens. */
@@ -112,4 +112,162 @@ fn list(dir: DirHandle, show_ino: bool) -> i32 {
 			entries = &entries[len..];
 		}
 	}
+}
+
+/* execute_pipeline - Recognize unquoted operators without changing ordinary tokenization. */
+pub fn execute_pipeline(input: &str, state: &mut ShellState) -> Option<i32> {
+	let mut quoted = false;
+	let mut escaped = false;
+	let mut pieces = Vec::new();
+	let mut start = 0;
+	let mut output = None;
+	let mut chars = input.char_indices().peekable();
+	while let Some((i, ch)) = chars.next() {
+		if escaped {
+			escaped = false;
+			continue;
+		}
+		if ch == '\\' {
+			escaped = true;
+			continue;
+		}
+		if ch == '"' {
+			quoted = !quoted;
+			continue;
+		}
+		if quoted {
+			continue;
+		}
+		if ch == '|' || ch == '>' {
+			if output.is_some() {
+				println!("invalid pipeline");
+				return Some(2);
+			}
+			pieces.push(&input[start..i]);
+			start = i + 1;
+			if ch == '>' {
+				let append = chars.peek().is_some_and(|(_, next)| *next == '>');
+				if append {
+					chars.next();
+					start += 1;
+				}
+				output = Some(append);
+			}
+		}
+	}
+	if pieces.is_empty() {
+		return None;
+	}
+	if quoted || escaped {
+		return Some(2);
+	}
+	let mut commands: Vec<Vec<String>> = pieces
+		.iter()
+		.map(|p| crate::tokenizer::tokenize(p.trim(), &state.variables))
+		.collect();
+	let last = crate::tokenizer::tokenize(input[start..].trim(), &state.variables);
+	let destination = if let Some(append) = output {
+		if last.len() != 1 {
+			println!("expected output file");
+			return Some(2);
+		}
+		Some((last[0].clone(), append))
+	} else {
+		commands.push(last);
+		None
+	};
+	if commands
+		.iter()
+		.any(|c| c.is_empty() || (c[0] == "run" && c.len() == 1))
+	{
+		println!("empty pipeline stage");
+		return Some(2);
+	}
+	let mut output_handle = None;
+	if let Some((name, append)) = destination {
+		let Some(path) = normalize(&state.path, &name) else {
+			return Some(2);
+		};
+		let Some((parent, leaf)) = path.rsplit_once('/') else {
+			return Some(2);
+		};
+		let Ok(dir) = opendir(ROOT_CAP, if parent.is_empty() { "/" } else { parent }) else {
+			println!("output directory unavailable");
+			return Some(1);
+		};
+		let opened = open_output(dir, leaf, append);
+		dir.0.close();
+		match opened {
+			Ok(handle) => output_handle = Some(handle),
+			Err(error) => {
+				println!("output failed ({})", error);
+				return Some(1);
+			}
+		}
+	}
+	let mut previous: Option<Handle> = None;
+	let mut children = Vec::new();
+	let mut launch_error = 0;
+	for (index, command) in commands.iter().enumerate() {
+		let mut pair = None;
+		if index + 1 != commands.len() {
+			let mut fds = [0; 2];
+			let mut caps = [0; 2];
+			if serix_pipe(ROOT_CAP, &mut fds, &mut caps) != 0 {
+				launch_error = 1;
+				break;
+			}
+			pair = Some((
+				Handle::result(fds[0] as isize).unwrap(),
+				Handle::result(fds[1] as isize).unwrap(),
+			));
+		}
+		let cmd = if command[0] == "run" {
+			&command[1..]
+		} else {
+			&command[..]
+		};
+		let streams = [
+			previous.map(|h| h.cap()),
+			pair.map(|(_, w)| w.cap())
+				.or(output_handle.map(|h| h.cap())),
+			None,
+		];
+		let argv: Vec<&str> = cmd.iter().map(String::as_str).collect();
+		let mut pid = -3;
+		for dir in SEARCH_DIRS {
+			pid = spawn_at_with_stdio(dir, argv[0], &argv, &[], streams);
+			if pid != -3 {
+				break;
+			}
+		}
+		if let Some(handle) = previous.take() {
+			handle.close();
+		}
+		if let Some((reader, writer)) = pair {
+			writer.close();
+			previous = Some(reader);
+		}
+		if pid <= 0 {
+			launch_error = if pid == -3 { 127 } else { 126 };
+			break;
+		}
+		children.push(pid);
+	}
+	if let Some(handle) = previous {
+		handle.close();
+	}
+	if let Some(handle) = output_handle {
+		handle.close();
+	}
+	let mut status = 0;
+	for pid in children {
+		let (child, code) = serix_wait(pid);
+		status = if child == pid { code >> 8 } else { 1 };
+	}
+	Some(if launch_error != 0 {
+		launch_error
+	} else {
+		status
+	})
 }

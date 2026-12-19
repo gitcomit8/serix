@@ -31,6 +31,7 @@ struct PipeInner {
 	read_closed: bool,
 	/* Arcs of blocked reader tasks — woken when data is written */
 	waiters: Vec<alloc::sync::Arc<spin::Mutex<task::TaskCB>>>,
+	writers: Vec<alloc::sync::Arc<spin::Mutex<task::TaskCB>>>,
 }
 
 impl PipeInner {
@@ -42,6 +43,7 @@ impl PipeInner {
 			write_closed: false,
 			read_closed: false,
 			waiters: Vec::new(),
+			writers: Vec::new(),
 		}
 	}
 
@@ -86,11 +88,20 @@ pub struct PipeReadEnd(Arc<Mutex<PipeInner>>);
 pub struct PipeWriteEnd(Arc<Mutex<PipeInner>>);
 
 impl INode for PipeReadEnd {
+	fn is_pipe(&self) -> bool {
+		true
+	}
 	fn read(&self, _offset: usize, buf: &mut [u8]) -> usize {
 		loop {
 			let mut inner = self.0.lock();
 			if inner.count > 0 {
-				return inner.pop(buf);
+				let n = inner.pop(buf);
+				let writers = core::mem::take(&mut inner.writers);
+				drop(inner);
+				for writer in writers {
+					task::scheduler::wake_task(writer);
+				}
+				return n;
 			}
 			if inner.write_closed {
 				return 0; /* EOF */
@@ -121,28 +132,48 @@ impl INode for PipeReadEnd {
 
 impl Drop for PipeReadEnd {
 	fn drop(&mut self) {
-		self.0.lock().read_closed = true;
+		let writers = {
+			let mut inner = self.0.lock();
+			inner.read_closed = true;
+			core::mem::take(&mut inner.writers)
+		};
+		for writer in writers {
+			task::scheduler::wake_task(writer);
+		}
 	}
 }
 
 impl INode for PipeWriteEnd {
+	fn is_pipe(&self) -> bool {
+		true
+	}
 	fn read(&self, _offset: usize, _buf: &mut [u8]) -> usize {
 		0
 	}
 
 	fn write(&self, _offset: usize, buf: &[u8]) -> usize {
-		let mut inner = self.0.lock();
-		if inner.read_closed {
-			return usize::MAX; /* EPIPE sentinel */
+		let mut written = 0;
+		while written < buf.len() {
+			let mut inner = self.0.lock();
+			if inner.read_closed {
+				return if written == 0 { usize::MAX } else { written };
+			}
+			if inner.space() == 0 {
+				if let Some(arc) = task::scheduler::current_task_arc() {
+					inner.writers.push(arc);
+				}
+				drop(inner);
+				task::block_current_and_switch();
+				continue;
+			}
+			written += inner.push(&buf[written..]);
+			let waiters = core::mem::take(&mut inner.waiters);
+			drop(inner);
+			for reader in waiters {
+				task::scheduler::wake_task(reader);
+			}
 		}
-		let n = inner.push(buf);
-		/* Wake any blocked readers */
-		let waiters: Vec<_> = inner.waiters.drain(..).collect();
-		drop(inner);
-		for w in waiters {
-			task::scheduler::wake_task(w);
-		}
-		n
+		written
 	}
 
 	fn metadata(&self) -> FileType {
@@ -167,12 +198,27 @@ impl Drop for PipeWriteEnd {
  *
  * Return: (read_fd, write_fd) on success
  */
-pub fn create_pipe(task_id: u64) -> (u64, u64) {
+pub fn create_pipe(task_id: u64) -> Result<(u64, u64), u64> {
 	let inner = Arc::new(Mutex::new(PipeInner::new()));
 	let read_end: Arc<dyn INode> = Arc::new(PipeReadEnd(Arc::clone(&inner)));
 	let write_end: Arc<dyn INode> = Arc::new(PipeWriteEnd(inner));
 
-	let read_fd = crate::fd::insert_inode(task_id, read_end, capability::Rights::READ | capability::Rights::SEEK);
-	let write_fd = crate::fd::insert_inode(task_id, write_end, capability::Rights::WRITE | capability::Rights::SEEK);
-	(read_fd, write_fd)
+	let read_fd = crate::fd::insert_inode(
+		task_id,
+		read_end,
+		capability::Rights::READ | capability::Rights::SEEK,
+	);
+	if (read_fd as i64) < 0 {
+		return Err(read_fd);
+	}
+	let write_fd = crate::fd::insert_inode(
+		task_id,
+		write_end,
+		capability::Rights::WRITE | capability::Rights::SEEK,
+	);
+	if (write_fd as i64) < 0 {
+		crate::fd::close(task_id, read_fd as u32 as u64);
+		return Err(write_fd);
+	}
+	Ok((read_fd, write_fd))
 }

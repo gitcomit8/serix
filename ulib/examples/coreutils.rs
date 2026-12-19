@@ -58,13 +58,15 @@ extern "C" fn main(rsp: usize) -> ! {
 		}
 		"ls" | "cat" => {
 			let show_ino = name == "ls" && argument(1) == Some("-i");
-			let path = argument(if show_ino { 2 } else { 1 }).unwrap_or("/");
-			let fd = serix_open(ROOT_CAP, path);
-			if fd < 0 {
-				println!("{}: not found", path);
-				exit(1);
-			}
-			let cap = Handle::result(fd).unwrap().cap();
+			let path = argument(if show_ino { 2 } else { 1 });
+			let cap = if name == "cat" && path.is_none() {
+				STDIN_CAP
+			} else {
+				let path = path.unwrap_or("/");
+				let fd = serix_open(ROOT_CAP, path);
+				if fd < 0 { println!("{}: not found", path); exit(1); }
+				Handle::result(fd).unwrap().cap()
+			};
 			if name == "ls" {
 				list(cap, show_ino);
 			} else {

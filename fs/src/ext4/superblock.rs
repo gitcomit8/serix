@@ -110,7 +110,7 @@ impl Superblock {
 	}
 
 	pub fn num_block_groups(&self) -> usize {
-		let n = (self.blocks_count_lo as usize + self.blocks_per_group as usize - 1)
+		let n = (self.blocks_count_lo.saturating_sub(self.first_data_block) as usize + self.blocks_per_group as usize - 1)
 			/ self.blocks_per_group as usize;
 		core::cmp::max(n, 1)
 	}

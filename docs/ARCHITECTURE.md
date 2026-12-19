@@ -47,7 +47,7 @@ The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define 
 | Interrupts | `idt`, `apic`, `hal` | IDT exceptions, xAPIC/x2APIC access, I/O APIC routing, LAPIC timer and acknowledged IPI mailboxes. |
 | Memory | `memory`, `loader`, `kernel/src/process.rs` | Boot frame reuse, fixed kernel heap, shared high-half mappings, user PML4 per static ELF, stack recycling and teardown. |
 | Scheduler | `task` | Local run queues, logical CPU IDs, WFQ, blocking and preemption, eager x87/SSE state. General task migration remains unvalidated. |
-| Syscalls | `kernel/src/syscall.rs`, `capability/src/dispatch.rs`, `ulib` | 35 Serix-native calls, four unprotected process calls, all others gated by capability metadata. |
+| Syscalls | `kernel/src/syscall.rs`, `capability/src/dispatch.rs`, `ulib` | 35 Serix-native calls in v0.1.0, 36 in development, four unprotected process calls, all others gated by capability metadata. |
 | Security | `capability`, `kernel/src/les_bridge.rs`, `fs/src/policy.rs`, `policyd` | Per-task C-spaces, generation validation, rights checks, delegation, revocation and audit records. LES is Least-Elevated Security, a path-policy bridge. |
 | IPC | `ipc`, `ipc_types` | Bounded port queues, notification bitmasks, blocking receive and kernel-only send path. |
 | Storage | `drivers`, `fs`, `vfs`, `ext4d` | Multi-device VirtIO, GPT partitions, ext2 bootstrap, read-only ext4 payload and optional writable ext4 data. FAT32 implementation also exists. |
@@ -61,7 +61,7 @@ The scheduler uses `CURRENT_TASKS` and a run queue per logical CPU, with a confi
 
 ## Security and native ABI
 
-The `SYSCALL` entry switches onto the task's kernel stack and dispatches native Serix numbers. Protected calls supply a capability slot and generation, and the dispatcher resolves rights and object identity before invoking an operation. A numeric port ID or file descriptor alone is insufficient to authorize a userspace operation. Open and duplicate return positive opaque tokens; stale generations are rejected. Init receives narrowly assigned service authority and delegates two executable directories to rsh. Ordinary children receive root lookup and standard streams. Filesystem access is additionally mediated by LES policy; unmatched snapshot rules currently default to allow. The policy model and audit infrastructure are experimental rather than production security guarantees.
+The `SYSCALL` entry switches onto the task's kernel stack and dispatches native Serix numbers. Protected calls supply a capability slot and generation, and the dispatcher resolves rights and object identity before invoking an operation. A numeric port ID or file descriptor alone is insufficient to authorize a userspace operation. Open and duplicate return positive opaque tokens; stale generations are rejected. Init receives narrowly assigned service authority and delegates two executable directories to rsh. Ordinary children receive root lookup and standard streams. Development spawn requests can explicitly map three streams with independent capability records and shared open-file offsets. Filesystem access is additionally mediated by LES policy; unmatched snapshot rules currently default to allow. The policy model and audit infrastructure are experimental rather than production security guarantees.
 
 See [kernel API](KERNEL_API.md) and [userland ABI](USERLAND.md) for arguments and rights. The Linux syscall ABI, POSIX compatibility layer, dynamic linker, `fork`, `execve`, signals and threading are future work.
 

@@ -6,7 +6,7 @@ The API is experimental and versioned with the kernel. Build programs against th
 
 ## Register convention
 
-`SYSCALL`: `RAX` number, `RDI`, `RSI`, `RDX`, `R10`, `R8` arguments 1–5. `RCX` and `R11` clobbered. Return value in `RAX` as signed negative error or nonnegative success. There are 35 defined numbers. The kernel dispatcher does not accept a sixth argument; spawn and mount use fixed-size request blocks.
+`SYSCALL`: `RAX` number, `RDI`, `RSI`, `RDX`, `R10`, `R8` arguments 1–5. `RCX` and `R11` clobbered. Return value in `RAX` as signed negative error or nonnegative success. There are 36 defined numbers in the current development ABI. The kernel dispatcher does not accept a sixth argument; spawn and mount use fixed-size request blocks.
 
 Except for numbers 0–3, arguments 1 and 2 are the capability slot and generation. They identify authority in the calling task's C-space. An opaque file/directory token is `(generation << 32) | slot`, with the sign bit reserved for errors. `ulib::Handle` and `DirHandle` decode tokens and expose `cap()` for later calls. Standard streams occupy slots 0, 1 and 2 at generation 1. Slot 3 is task-specific; ordinary children hold root lookup, while service roles have different grants. Never invent generations for opened handles.
 
@@ -22,7 +22,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 1 | YIELD | — | yield, returns 0 |
 | 2 | GETPID | — | current task ID |
 | 3 | GETPPID | — | parent task ID |
-| 4 | SPAWN | SPAWN | request pointer, 48-byte size; child PID |
+| 4 | SPAWN | SPAWN | request pointer, 48-byte legacy or 72-byte stream-mapping size; child PID |
 | 5 | WAIT | WAIT | PID (-1 for any), status pointer (or null), options (0/1); child PID or 0 |
 | 10 | OPEN | LOOKUP | path pointer, length; token |
 | 11 | CLOSE | live capability | close file slot, 0 |
@@ -31,7 +31,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 14 | SEEK | SEEK | absolute offset; 0 |
 | 15 | DUP | DUP | duplicate open file, returns token |
 | 16 | DUP2 | DUP | destination slot; replacement token |
-| 17 | PIPE | CONTROL | two pointers to pairs of u64; returns endpoints, cross-spawn inheritance pending |
+| 17 | PIPE | PIPE | two pointers to endpoint token pairs; anonymous pipe |
 | 18 | GETDENTS | READ | buffer pointer, length; serialized directory bytes |
 | 19 | OPENDIR | LOOKUP | path pointer, length; directory token |
 | 20 | MKDIR | METADATA | child name pointer, length; 0 |
@@ -39,6 +39,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 22 | RMDIR | METADATA | child name pointer, length; 0 |
 | 23 | FORMAT | PLATFORM_ADMIN | device path pointer, length, block size; filesystem format |
 | 24 | READDIR | READ | buffer pointer, length; same format as GETDENTS |
+| 25 | OPEN_OUTPUT | CREATE_OUTPUT | child name pointer, length, flags (0 truncate/create, 1 append/create); output handle |
 | 30 | SEND | SEND (port) | message type, payload pointer, length (max 128); 0 |
 | 31 | RECV | RECV (port) | payload buffer pointer; message ID or error |
 | 32 | RECV_BLOCK | RECV (port) | full Message output pointer; 0 |
@@ -62,7 +63,7 @@ Spawn takes six `u64` fields: `name_ptr`, `name_len`, `argv_ptr`, `argc`, `envp_
 
 The per-task C-space owns file handles. `kernel/src/fd.rs::OpenFile` holds an inode and shared cursor. Duplicating within a task shares the cursor. Replacement and close invalidate old generations. `open_at` and `opendir` accept single-child lookup from non-root directory capabilities. Root lookup normalizes paths across mounts. Directory entries are aligned to 8 bytes with `u64 ino`, `u64 off`, `u16 reclen`, `u8 type`, NUL-terminated name and padding; the offset tracks the next entry index. Rewind using seek(0). Shell cwd belongs to userspace.
 
-Descriptor inheritance between processes is pending. A new spawn receives fresh standard I/O. Existing pipe support is not sufficient for general shell pipelines. Use matching wrappers and verify capability rights instead of assuming POSIX file APIs.
+The 72-byte spawn request appends three 64-bit parent tokens for stdin/stdout/stderr. Child streams have fixed slots/generation 1 and independent attenuated capabilities sharing the underlying cursor. Zero keeps fresh stdio; legacy 48-byte requests keep the old behavior. The new ulib wrapper defaults to inheriting parent streams. Other file handles are not implicitly inherited, preventing unused pipe endpoints from surviving in children. General non-stdio inheritance and deep ext4 extent-tree truncation remain pending. OPEN_OUTPUT creates a new file or appends; truncation works on RAM and supported inline-extent ext4 files, and unsupported truncation fails. Use matching wrappers and verify capability rights instead of assuming POSIX file APIs.
 
 ## IPC and mount ABI
 

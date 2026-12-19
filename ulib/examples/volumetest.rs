@@ -18,7 +18,7 @@ entry!(main);
 extern "C" fn main(_: usize) -> ! {
 	/* Every protected number must reject a stale token before touching pointers. */
 	for nr in [
-		4usize, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 30, 31, 32, 33, 34,
+		4usize, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34,
 		35, 36, 90, 91, 92, 93, 94, 95, 96, 999,
 	] {
 		let result: isize;
@@ -74,6 +74,21 @@ extern "C" fn main(_: usize) -> ! {
 	let mut buf = [0; 7];
 	assert_eq!(read(rw, &mut buf), 7);
 	assert_eq!(&buf, b"updated");
+	let source = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+	let copy = Handle::result(serix_open(ROOT_CAP, "/tmp/copy")).unwrap();
+	let mut original = [0u8; 512];
+	let mut copied = [0u8; 512];
+	let mut total = 0;
+	loop {
+		let n = read(source.cap(), &mut original);
+		let m = read(copy.cap(), &mut copied);
+		assert!(n <= original.len() && m == n);
+		assert_eq!(&original[..n], &copied[..m]);
+		if n == 0 { break; }
+		total += n;
+	}
+	assert!(total > 4096);
+	println!("[probe] pipeline bytes verified");
 	println!("[probe] read-only root, writable data and restricted admin verified");
 	exit(0)
 }

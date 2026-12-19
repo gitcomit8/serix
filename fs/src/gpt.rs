@@ -58,13 +58,15 @@ pub enum GptError {
 	BadEntryArray,
 	/* Entry-array CRC32 does not match the array contents */
 	BadEntryArrayCrc,
+	BadBounds,
+	OverlappingPartitions,
 }
 
 /*
  * struct Partition - One validated, non-empty GPT entry
  * @number:      1-based partition number (drives /dev/sdXN)
  * @start_lba:   First sector of the partition
- * @sector_count: Length in 512-byte sectors, clipped to the disk capacity
+ * @sector_count: Length in 512-byte sectors within usable GPT bounds
  * @type_guid:   Partition type GUID in on-disk byte order
  */
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,21 +111,50 @@ fn read_u64(buf: &[u8], offset: usize) -> u64 {
 }
 
 /*
- * read_gpt - Parse and validate the primary GPT
+ * read_gpt - Parse and validate GPT, recovering from matching layout bounds on backup metadata
  * @dev:          Sector source containing the disk
  * @disk_sectors: Device capacity in 512-byte sectors (0 = unknown)
  *
  * Return: Ok(partitions) with non-empty entries in table order, or the first
- *         validation failure. Zero-length entries and entries past the end of
- *         the disk are skipped.
+ *         validation failure. Nonempty entries must be wholly within the usable range.
  */
 pub fn read_gpt<R: SectorReader + ?Sized>(
 	dev: &R,
 	disk_sectors: u64,
 ) -> Result<Vec<Partition>, GptError> {
+	match read_table(dev, disk_sectors, 1) {
+		Ok(table) => Ok(table),
+		Err(primary)
+			if disk_sectors > 2
+				&& matches!(
+					primary,
+					GptError::Io
+						| GptError::BadHeaderCrc
+						| GptError::BadEntryArrayCrc
+						| GptError::NoGpt
+				) =>
+		{
+			/* A backup GPT may recover corrupt primary metadata. Never recover a
+			 * semantically invalid CRC-valid primary layout from a stale backup. */
+			let mut mbr = [0u8; SECTOR_SIZE];
+			if !dev.read_sector(0, &mut mbr)
+				|| !mbr[446..510].chunks_exact(16).any(|entry| entry[4] == 0xEE)
+			{
+				return Err(primary);
+			}
+			read_table(dev, disk_sectors, disk_sectors - 1).map_err(|_| primary)
+		}
+		Err(error) => Err(error),
+	}
+}
+
+fn read_table<R: SectorReader + ?Sized>(
+	dev: &R,
+	disk_sectors: u64,
+	header_lba: u64,
+) -> Result<Vec<Partition>, GptError> {
 	let mut header = [0u8; SECTOR_SIZE];
-	/* LBA 0 is the protective MBR; the primary GPT header is LBA 1 */
-	if !dev.read_sector(1, &mut header) {
+	if !dev.read_sector(header_lba, &mut header) {
 		return Err(GptError::Io);
 	}
 
@@ -169,6 +200,41 @@ pub fn read_gpt<R: SectorReader + ?Sized>(
 
 	/* Read the entry array, then CRC exactly the declared entry bytes */
 	let padded_bytes = array_bytes.div_ceil(SECTOR_SIZE) * SECTOR_SIZE;
+	let current_lba = read_u64(&header, 24);
+	let backup_lba = read_u64(&header, 32);
+	let first_usable = read_u64(&header, 40);
+	let last_usable = read_u64(&header, 48);
+	let array_end = entries_lba
+		.checked_add((padded_bytes / SECTOR_SIZE) as u64)
+		.ok_or(GptError::BadBounds)?;
+	let (primary_lba, secondary_lba) = if header_lba == 1 {
+		(current_lba, backup_lba)
+	} else {
+		(backup_lba, current_lba)
+	};
+	let table_sectors = (padded_bytes / SECTOR_SIZE) as u64;
+	let backup_entries_start = secondary_lba
+		.checked_sub(table_sectors)
+		.ok_or(GptError::BadBounds)?;
+	let primary_entries_end = 2u64.checked_add(table_sectors).ok_or(GptError::BadBounds)?;
+	if current_lba != header_lba
+		|| primary_lba != 1
+		|| first_usable < primary_entries_end
+		|| first_usable > last_usable
+		|| last_usable >= backup_entries_start
+		|| secondary_lba <= primary_lba
+		|| (disk_sectors != 0 && secondary_lba != disk_sectors - 1)
+	{
+		return Err(GptError::BadBounds);
+	}
+	if header_lba == 1 {
+		if entries_lba < 2 || array_end > first_usable {
+			return Err(GptError::BadBounds);
+		}
+	} else if entries_lba <= last_usable || array_end > header_lba {
+		return Err(GptError::BadBounds);
+	}
+
 	let mut array = alloc::vec![0u8; padded_bytes];
 	let mut sector = [0u8; SECTOR_SIZE];
 	for (index, chunk) in array.chunks_mut(SECTOR_SIZE).enumerate() {
@@ -194,26 +260,22 @@ pub fn read_gpt<R: SectorReader + ?Sized>(
 
 		let first_lba = read_u64(entry, 32);
 		let last_lba = read_u64(entry, 40);
-		if last_lba < first_lba || first_lba == 0 {
-			continue;
+		if last_lba < first_lba || first_lba < first_usable || last_lba > last_usable {
+			return Err(GptError::BadBounds);
 		}
-
-		let mut end_lba = last_lba;
-		if disk_sectors != 0 {
-			if first_lba >= disk_sectors {
-				continue;
-			}
-			/* A partition that claims past the end is clipped, not trusted */
-			end_lba = core::cmp::min(last_lba, disk_sectors - 1);
+		if partitions.iter().any(|p: &Partition| {
+			first_lba <= p.start_lba + p.sector_count - 1 && p.start_lba <= last_lba
+		}) {
+			return Err(GptError::OverlappingPartitions);
 		}
 
 		let mut type_guid = [0u8; 16];
 		type_guid.copy_from_slice(&entry[..16]);
 
 		partitions.push(Partition {
-			number: partitions.len() as u32 + 1,
+			number: entry_index as u32 + 1,
 			start_lba: first_lba,
-			sector_count: end_lba - first_lba + 1,
+			sector_count: last_lba - first_lba + 1,
 			type_guid,
 		});
 	}
@@ -255,7 +317,6 @@ mod tests {
 		let entry_size: u32 = 128;
 		let entries_lba: u64 = 2;
 		let array_bytes = (entry_count * entry_size) as usize;
-		let array_sectors = array_bytes.div_ceil(SECTOR_SIZE);
 		let mut bytes = alloc::vec![0u8; capacity_sectors * SECTOR_SIZE];
 
 		/* Protective MBR (only the type byte matters to the parser) */
@@ -263,6 +324,9 @@ mod tests {
 
 		let mut entries = alloc::vec![0u8; array_bytes];
 		for (index, &(first_lba, last_lba)) in ranges.iter().enumerate() {
+			if (first_lba, last_lba) == (0, 0) {
+				continue;
+			}
 			let entry =
 				&mut entries[index * entry_size as usize..(index + 1) * entry_size as usize];
 			entry[..16].copy_from_slice(&TYPE_LINUX);
@@ -281,8 +345,7 @@ mod tests {
 		bytes[hdr + 8..hdr + 12].copy_from_slice(&GPT_REVISION_1_0.to_le_bytes());
 		bytes[hdr + 12..hdr + 16].copy_from_slice(&(HEADER_MIN_SIZE as u32).to_le_bytes());
 		bytes[hdr + 24..hdr + 32].copy_from_slice(&1u64.to_le_bytes());
-		bytes[hdr + 32..hdr + 40]
-			.copy_from_slice(&((entries_lba + array_sectors as u64) as u64).to_le_bytes());
+		bytes[hdr + 32..hdr + 40].copy_from_slice(&((capacity_sectors - 1) as u64).to_le_bytes());
 		bytes[hdr + 40..hdr + 48].copy_from_slice(&34u64.to_le_bytes());
 		bytes[hdr + 48..hdr + 56].copy_from_slice(&((capacity_sectors - 34) as u64).to_le_bytes());
 		bytes[hdr + 72..hdr + 80].copy_from_slice(&entries_lba.to_le_bytes());
@@ -304,7 +367,7 @@ mod tests {
 
 	#[test]
 	fn parses_partitions_with_offsets() {
-		let image = build_image(&[(2048, 4095), (4096, 8191)], 8192);
+		let image = build_image(&[(2048, 4095), (4096, 8158)], 8192);
 		let parts = read_gpt(&image, 8192).expect("valid GPT must parse");
 
 		assert_eq!(parts.len(), 2);
@@ -314,7 +377,7 @@ mod tests {
 		assert_eq!(parts[0].type_guid, TYPE_LINUX);
 		assert_eq!(parts[1].number, 2);
 		assert_eq!(parts[1].start_lba, 4096);
-		assert_eq!(parts[1].sector_count, 4096);
+		assert_eq!(parts[1].sector_count, 4063);
 	}
 
 	#[test]
@@ -324,8 +387,8 @@ mod tests {
 		assert_eq!(parts.len(), 2);
 		assert_eq!(parts[0].start_lba, 2048);
 		assert_eq!(parts[1].start_lba, 8192);
-		/* Partition numbers stay contiguous even with a gap in the table */
-		assert_eq!(parts[1].number, 2);
+		/* Partition numbers retain their GPT entry indexes. */
+		assert_eq!(parts[1].number, 3);
 	}
 
 	#[test]
@@ -380,19 +443,47 @@ mod tests {
 	}
 
 	#[test]
-	fn clips_partition_at_disk_end() {
+	fn rejects_partition_past_disk_end() {
 		let image = build_image(&[(2048, 999_999)], 8192);
-		let parts = read_gpt(&image, 8192).expect("valid GPT must parse");
-		assert_eq!(parts.len(), 1);
-		/* Clipped to the last addressable sector */
-		assert_eq!(parts[0].sector_count, 8192 - 2048);
+		assert_eq!(read_gpt(&image, 8192), Err(GptError::BadBounds));
 	}
 
 	#[test]
-	fn skips_partition_starting_past_disk_end() {
+	fn rejects_partition_starting_past_disk_end() {
 		let image = build_image(&[(2048, 4095), (9000, 9500)], 8192);
-		let parts = read_gpt(&image, 8192).expect("valid GPT must parse");
-		assert_eq!(parts.len(), 1);
+		assert_eq!(read_gpt(&image, 8192), Err(GptError::BadBounds));
+	}
+
+	#[test]
+	fn rejects_overlapping_partitions() {
+		let image = build_image(&[(2048, 4095), (4095, 5000)], 8192);
+		assert_eq!(read_gpt(&image, 8192), Err(GptError::OverlappingPartitions));
+	}
+	#[test]
+	fn recovers_from_backup_header_and_array() {
+		let mut image = build_image(&[(2048, 4095)], 8192);
+		let primary = SECTOR_SIZE;
+		let backup = 8191 * SECTOR_SIZE;
+		let table_bytes =
+			read_u32(&image.0[primary..], 80) as usize * read_u32(&image.0[primary..], 84) as usize;
+		let table_sectors = table_bytes.div_ceil(SECTOR_SIZE);
+		let backup_lba = 8191 - table_sectors;
+		image.0.copy_within(
+			2 * SECTOR_SIZE..2 * SECTOR_SIZE + table_bytes,
+			backup_lba * SECTOR_SIZE,
+		);
+		image.0.copy_within(primary..primary + SECTOR_SIZE, backup);
+		let header = &mut image.0[backup..backup + SECTOR_SIZE];
+		header[24..32].copy_from_slice(&8191u64.to_le_bytes());
+		header[32..40].copy_from_slice(&1u64.to_le_bytes());
+		header[72..80].copy_from_slice(&(backup_lba as u64).to_le_bytes());
+		header[16..20].fill(0);
+		let crc = crc32(&header[..HEADER_MIN_SIZE]);
+		header[16..20].copy_from_slice(&crc.to_le_bytes());
+		image.0[primary] = 0;
+		let parts = read_gpt(&image, 8192).unwrap();
 		assert_eq!(parts[0].start_lba, 2048);
+		image.0[backup_lba * SECTOR_SIZE] ^= 1;
+		assert_eq!(read_gpt(&image, 8192), Err(GptError::NoGpt));
 	}
 }

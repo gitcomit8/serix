@@ -294,6 +294,39 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			reply.data[0..4].copy_from_slice(&(avail as u32).to_le_bytes());
 		}
 
+		proto::MSG_TRUNCATE => {
+			reply.data[0] = 1;
+			let ino = u32::from_le_bytes(d[..4].try_into().unwrap());
+			let Some(mut inode) = Inode::read(state.dev, &state.sb, &state.bgdt, ino) else { return; };
+			if !inode.is_file() || inode.flags & fs::ext4::inode::EXT4_EXTENTS_FL == 0 { return; }
+			/* Only inline, initialized extents are currently supported for destructive truncation. */
+			let mut raw = [0u8; 60];
+			for (chunk, word) in raw.chunks_exact_mut(4).zip(inode.block) { chunk.copy_from_slice(&word.to_le_bytes()); }
+			let entries = u16::from_le_bytes([raw[2], raw[3]]) as usize;
+			let magic = u16::from_le_bytes([raw[0], raw[1]]);
+			let depth = u16::from_le_bytes([raw[6], raw[7]]);
+			if inode.size() != 0 && magic != 0xF30A || depth != 0 || entries > 4 { return; }
+			let mut ranges: alloc::vec::Vec<core::ops::Range<u32>> = alloc::vec::Vec::new();
+			let mut count = 0u32;
+			for entry in raw[12..12 + entries * 12].chunks_exact(12) {
+				let len = u16::from_le_bytes([entry[4], entry[5]]) as u32;
+				let first = u32::from_le_bytes(entry[8..12].try_into().unwrap());
+				if len == 0 || len > 32768 || entry[6..8] != [0, 0] || first < state.sb.first_data_block || first.checked_add(len).is_none_or(|end| end > state.sb.blocks_count_lo) { return; }
+				if ranges.iter().any(|range| first < range.end && range.start < first + len) { return; }
+				count += len;
+				ranges.push(first..first + len);
+			}
+			if count * state.sb.sectors_per_block() as u32 != inode.blocks { return; }
+			inode.size = 0;
+			inode.blocks = 0;
+			inode.block = [0; 15];
+			inode.write(state.dev, &state.sb, &state.bgdt);
+			for range in ranges {
+				for block in range { bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block); }
+			}
+			reply.data[0] = 0;
+		}
+
 		proto::MSG_READDIR => {
 			let ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
 			let skip = u16::from_le_bytes([d[4], d[5]]) as usize;

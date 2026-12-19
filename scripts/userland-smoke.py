@@ -63,7 +63,7 @@ def monitor_reply(mon):
 
 def keyboard(mon, line):
     special = {".": "dot", " ": "spc", "/": "slash", "-": "minus", "\n": "ret",
-               "$": "shift-4", "?": "shift-slash"}
+               "$": "shift-4", "?": "shift-slash", "|": "shift-backslash", ">": "shift-dot"}
     for char in line + "\n":
         key = special.get(char, "shift-" + char.lower() if char.isupper() else char)
         mon.sendall(f"sendkey {key} 15\n".encode())
@@ -187,6 +187,10 @@ def test(work):
                 ("run /sbin/policyd", "permission denied"), ("echo $?", "\n126\n"),
                 ("run ../hello", "permission denied"), ("cd /", "cd /"),
                 ("set name Ayaan", "set name"), ("echo $name", "\nAyaan\n"),
+                ("run hello Ayaan | cat", "Hello, Ayaan! argc=2"),
+                ("ls /bin > /tmp/list", "[reap]"), ("cat /tmp/list", "\ncore\n"),
+                ("echo hi >> /tmp/list", "[reap]"), ("cat /tmp/list", "\nhi\n"),
+                ("echo no > /bin/core", "output failed"),
             ]
         commands += [("exit", "rsh exited 0, restarting")] * int(os.getenv("RESPAWNS", "0"))
         with socket.socket(socket.AF_UNIX) as mon:
@@ -223,10 +227,21 @@ def test(work):
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))
             monitor_reply(mon)
+            for n, (command, marker) in enumerate([
+                ("echo hi > /mnt/streamtest", "[reap]"),
+                ("cat /mnt/streamtest", "\nhi\n"),
+                ("echo again >> /mnt/streamtest", "[reap]"),
+                ("cat /mnt/streamtest", "\nhi\nagain\n"),
+                ("echo short > /mnt/streamtest", "[reap]"),
+                ("cat /mnt/streamtest", "\nshort\n"),
+                ("cat /bin/core | cat > /tmp/copy", "[reap]"),
+            ], 2):
+                keyboard(mon, command)
+                assert marker in expect("rsh> ", n).split("rsh> ")[-2]
             keyboard(mon, "run probe")
-            result = expect("rsh> ", 2)
+            result = expect("rsh> ", 9)
             assert "syscall gate verified" in result and "directory and duplicate handles verified" in result
-            assert "restricted admin verified" in result, result[-800:]
+            assert "restricted admin verified" in result and "pipeline bytes verified" in result, result[-800:]
     print("PASS mount isolation and data write", flush=True)
     # Exercise an actual user exception via a test ELF, not a production shell command.
     crash = work / "crash"

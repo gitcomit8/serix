@@ -29,7 +29,7 @@ const STDIO_GENERATION: u32 = 1;
  */
 pub struct OpenFile {
 	pub inode: Arc<dyn INode>,
-	pub offset: Mutex<usize>,
+	pub offset: Arc<Mutex<usize>>,
 	/// CapabilityId for this open file. Used by the syscall layer to
 	/// resolve the file through the caller's cspace during authorization.
 	pub cap_id: Option<capability::types::CapabilityId>,
@@ -90,7 +90,7 @@ pub fn insert_inode(tid: u64, inode: Arc<dyn INode>, rights: Rights) -> u64 {
 		tid,
 		Arc::new(OpenFile {
 			inode,
-			offset: Mutex::new(0),
+			offset: Arc::new(Mutex::new(0)),
 			cap_id: Some(record.id),
 		}),
 		None,
@@ -179,7 +179,7 @@ pub fn init_stdio(task_id: u64, cspace: &Arc<spin::Mutex<capability::cspace::Cap
 		(task_id, 0),
 		Arc::new(OpenFile {
 			inode: stdin_arc,
-			offset: Mutex::new(0),
+			offset: Arc::new(Mutex::new(0)),
 			cap_id: stdin_cap,
 		}),
 	);
@@ -187,7 +187,7 @@ pub fn init_stdio(task_id: u64, cspace: &Arc<spin::Mutex<capability::cspace::Cap
 		(task_id, 1),
 		Arc::new(OpenFile {
 			inode: stdout_arc,
-			offset: Mutex::new(0),
+			offset: Arc::new(Mutex::new(0)),
 			cap_id: stdout_cap,
 		}),
 	);
@@ -195,7 +195,7 @@ pub fn init_stdio(task_id: u64, cspace: &Arc<spin::Mutex<capability::cspace::Cap
 		(task_id, 2),
 		Arc::new(OpenFile {
 			inode: stderr_arc,
-			offset: Mutex::new(0),
+			offset: Arc::new(Mutex::new(0)),
 			cap_id: stderr_cap,
 		}),
 	);
@@ -262,8 +262,50 @@ pub fn bind_grant(
 		(pid, slot as u64),
 		Arc::new(OpenFile {
 			inode,
-			offset: Mutex::new(0),
+			offset: Arc::new(Mutex::new(0)),
 			cap_id: Some(id),
 		}),
 	);
+}
+
+/* inherit_stdio - Install an independently authorized child stream with the shared cursor. */
+pub fn inherit_stdio(
+	child: &task::TaskCB,
+	streams: &[Option<(Arc<OpenFile>, capability::CapabilityRecord)>; 3],
+) -> Result<(), &'static str> {
+	for (slot, source) in streams.iter().enumerate() {
+		let Some((file, record)) = source else {
+			continue;
+		};
+		let rights = if slot == 0 {
+			Rights::READ
+		} else {
+			Rights::WRITE
+		};
+		let mut space = child.cspace.lock();
+		let old = space.get(slot).ok_or("missing stdio")?.0;
+		let store = global_cap_store().lock();
+		let live = store.lookup(record.id).ok_or("stream closed")?;
+		if live.revoked || live.is_expired(apic::timer::ticks()) {
+			return Err("stream authority expired");
+		}
+		let derived = store
+			.delegate(&live, rights, 0)
+			.map_err(|_| "stream rights")?;
+		space.remove(slot);
+		if space.insert_with_generation(derived.id, false, STDIO_GENERATION) != Some(slot) {
+			store.remove(derived.id);
+			return Err("stdio slot unavailable");
+		}
+		FD_TABLE.lock().insert(
+			(child.id.0, slot as u64),
+			Arc::new(OpenFile {
+				inode: file.inode.clone(),
+				offset: file.offset.clone(),
+				cap_id: Some(derived.id),
+			}),
+		);
+		store.remove(old);
+	}
+	Ok(())
 }

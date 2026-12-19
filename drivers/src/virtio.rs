@@ -15,7 +15,7 @@
 use crate::pci::PciDevice;
 use crate::virtqueue::Virtqueue;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use spin::{Mutex, Once};
 use x86_64::structures::idt::InterruptStackFrame;
 
@@ -81,6 +81,7 @@ pub struct VirtioBlock {
 	queue: Option<Virtqueue>,
 	hhdm_offset: u64,
 	dma_buf: *mut BlkDmaBuffer,
+	failed: bool,
 }
 
 /* Raw pointers are MMIO addresses, only accessed under Mutex */
@@ -108,8 +109,8 @@ static BLK_DEVICES: [Once<Mutex<VirtioBlock>>; MAX_BLOCK_DEVICES] =
 static ISR_CFG_ADDRS: [AtomicU64; MAX_BLOCK_DEVICES] =
 	[const { AtomicU64::new(0) }; MAX_BLOCK_DEVICES];
 
-/* Set by ISR, polled by I/O functions */
-static VIRTIO_BLK_COMPLETE: AtomicBool = AtomicBool::new(false);
+/* Poll only the submitting device's used ring; no shared completion flag. */
+const COMPLETION_SPINS: usize = 50_000_000;
 
 const VIRTIO_BLK_VECTOR: u8 = 34;
 
@@ -117,7 +118,7 @@ const VIRTIO_BLK_VECTOR: u8 = 34;
  * virtio_blk_interrupt_handler - VirtIO block device ISR
  *
  * Reads ISR status register (which acknowledges the interrupt),
- * sets the completion flag, and sends EOI.
+ * and sends EOI. Device completion is polled from its own used ring.
  */
 extern "x86-interrupt" fn virtio_blk_interrupt_handler(_frame: InterruptStackFrame) {
 	for isr_addr in ISR_CFG_ADDRS.iter() {
@@ -129,7 +130,6 @@ extern "x86-interrupt" fn virtio_blk_interrupt_handler(_frame: InterruptStackFra
 			}
 		}
 	}
-	VIRTIO_BLK_COMPLETE.store(true, Ordering::Release);
 	unsafe {
 		apic::send_eoi();
 	}
@@ -367,6 +367,7 @@ impl VirtioBlock {
 			device_cfg,
 			pci_dev: dev,
 			queue: None,
+			failed: false,
 			hhdm_offset,
 			dma_buf: core::ptr::null_mut(),
 		})
@@ -462,6 +463,7 @@ impl VirtioBlock {
 	 * Return: Ok(()) on success, Err(BlockError) on failure
 	 */
 	pub fn read_sector(&mut self, sector: u64, buf: &mut [u8; 512]) -> Result<(), BlockError> {
+		if self.failed || sector >= self.capacity() { return Err(BlockError::IoError); }
 		let vq = self.queue.as_mut().ok_or(BlockError::IoError)?;
 
 		let dma = if self.dma_buf.is_null() {
@@ -498,11 +500,16 @@ impl VirtioBlock {
 			);
 
 			/* Wait for completion (polled) */
-			loop {
-				if let Some(_) = vq.pop_used() {
-					break;
-				}
-				core::hint::spin_loop();
+			let completion = (0..COMPLETION_SPINS).find_map(|_| {
+				let used = vq.pop_used();
+				if used.is_none() { core::hint::spin_loop(); }
+				used
+			});
+			if !completion.is_some_and(|(id, _)| id == head as u32) {
+				/* Leave descriptors and DMA buffer reserved; the controller may
+				 * still own them. No requests are submitted after failure. */
+				self.failed = true;
+				return Err(BlockError::IoError);
 			}
 
 			/* Check status */
@@ -529,6 +536,7 @@ impl VirtioBlock {
 	 * Return: Ok(()) on success, Err(BlockError) on failure
 	 */
 	pub fn write_sector(&mut self, sector: u64, buf: &[u8; 512]) -> Result<(), BlockError> {
+		if self.failed || sector >= self.capacity() { return Err(BlockError::IoError); }
 		let vq = self.queue.as_mut().ok_or(BlockError::IoError)?;
 
 		let dma = if self.dma_buf.is_null() {
@@ -566,11 +574,16 @@ impl VirtioBlock {
 				self.notify_off_multiplier,
 			);
 
-			loop {
-				if let Some(_) = vq.pop_used() {
-					break;
-				}
-				core::hint::spin_loop();
+			let completion = (0..COMPLETION_SPINS).find_map(|_| {
+				let used = vq.pop_used();
+				if used.is_none() { core::hint::spin_loop(); }
+				used
+			});
+			if !completion.is_some_and(|(id, _)| id == head as u32) {
+				/* Leave descriptors and DMA buffer reserved; the controller may
+				 * still own them. No requests are submitted after failure. */
+				self.failed = true;
+				return Err(BlockError::IoError);
 			}
 
 			let status = read_volatile(&raw const (*dma).status);

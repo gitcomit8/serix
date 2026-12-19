@@ -48,7 +48,7 @@ These came from the design interview and are not open for reinterpretation here.
 | Shell | `/usr/bin/rsh` comes from the workspace crate `rsh/`. Set `RSH_BIN` to select a built ELF. |
 | Shell respawn | Always restart after exit or crash. |
 | Spawn rights | Shell may start programs only from `/bin` and `/usr/bin`. |
-| Descriptor inheritance | Each process receives fresh stdio. B9 covers sharing open files across processes. |
+| Descriptor inheritance | v0.1.0 uses fresh stdio; development spawn requests map selected standard streams with independent capabilities and shared offsets. |
 | Exit status | POSIX wait-status encoding, code in bits 8–15. |
 | Capability enforcement | Full `authorization_for` table enforced before dispatch. |
 | Handle identity | Open returns an opaque `u64` token; the kernel validates generation internally (section 11, decision 1). |
@@ -189,7 +189,7 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 | Exit | `SYS_EXIT(0..255)`; parent receives wait-status, code in bits 8–15 |
 | Capability slots | 0 stdin, 1 stdout, 2 stderr, 3 root lookup for ordinary programs. Daemon slots are described in B10. |
 | Open handles | Returned as one opaque `u64` token, presented on every later call (section 11, decision 1) |
-| Descriptor inheritance | Fresh stdio per child. Inheritance is deferred to B9. |
+| Descriptor inheritance | Legacy spawn gives fresh stdio. Extended spawn accepts three source tokens; other descriptors are not implicitly inherited. |
 | Stdio | fd 0 keyboard, fd 1 framebuffer console and serial, fd 2 serial |
 | cwd | None in the kernel. `rsh` holds an opendir handle and resolves relative paths itself |
 | Runtime | `ulib`-compatible ABI. `rsh` is built in this workspace against the same `ulib` |
@@ -228,7 +228,7 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 | ELF loading | `kernel/src/process.rs` | Disk ELFs, initial argument block and bootstrap grants |
 | `SYS_SPAWN` | `kernel/src/syscall.rs` | A directory token, executable leaf, argv and envp. Only init and RSH have startup launch grants. |
 | `SYS_WAIT` | `kernel/src/syscall.rs` | works, wait-status encoding |
-| Descriptor handling | `kernel/src/fd.rs` | Generation-checked handles, shared duplicate offsets and fresh stdio per spawn |
+| Descriptor handling | `kernel/src/fd.rs` | Generation-checked handles, shared duplicate offsets and explicitly mapped stdio in development |
 | RamDir/RamFile | `vfs/src/lib.rs` | Temporary root and independent `/dev`, `/proc`, `/tmp`, `/root` mounts |
 | Policy | `ulib/examples/init.rs` | Init requests a reload from the payload and checks the daemon response. |
 | kshell | `kernel/src/kshell.rs` | Ring 0 fallback only |
@@ -252,11 +252,11 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 
 **Done when.** Both disks appear, report distinct capacities, and return distinct data.
 
-**Known limit.** Slots are contiguous, so a failed init in the middle of PCI enumeration hides later devices from `device_count()`. The completion flag is also global to the driver, so concurrent I/O on two disks is not safe; callers currently serialize it.
+**Known limit.** Slots are contiguous, so a failed init in the middle of PCI enumeration hides later devices from `device_count()`. The development path polls each device's own used ring and rejects timed-out/mismatched completions. Concurrent multi-disk validation remains outstanding.
 
 ### B2 — GPT and partition devices
 
-**State.** ✅ Done for the primary GPT. `fs/src/gpt.rs` is a dependency-free parser (host-testable, 11 unit tests) that validates signature, revision, header size, header CRC32, entry-array CRC32, and entry count/size bounds, and rejects a table whole on the first failure. `fs::PartitionDev` presents a partition as a `BlockDev` offset by its start LBA that refuses I/O past its end. Boot publishes `/dev/sdXN` nodes and keeps the whole-disk node.
+**State.** Development update: strict GPT validation and backup recovery. `fs/src/gpt.rs` is a dependency-free parser (host-testable, 13 unit tests) that validates signature, revision, header size, header CRC32, entry-array CRC32, and entry count/size bounds, and rejects a table whole on the first failure. `fs::PartitionDev` presents a partition as a `BlockDev` offset by its start LBA that refuses I/O past its end. Boot publishes `/dev/sdXN` nodes and keeps the whole-disk node.
 
 **Why it blocks.** The live system image is GPT with two partitions, and the data disk is GPT with one.
 
@@ -264,7 +264,7 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 
 - [x] Parse and validate the GPT header: signature, CRC32 of header and entry array, entry count/size bounds.
 - [x] Enumerate partitions as `/dev/sdXN`, each a `BlockDev` offset by its start LBA.
-- [ ] Reject overlapping, out-of-range, zero-length, and non-`512`-sector-table cases. Out-of-range entries are clipped and zero-length entries skipped, but overlap detection is not implemented and non-512-sector devices are out of scope.
+- [ ] Reject overlapping, out-of-range, zero-length, and non-`512`-sector-table cases. The development parser rejects malformed nonempty entries and overlaps, with entry-array/usable-LBA bounds and original GPT numbering. Non-512-sector devices remain out of scope.
 - [ ] Report partition type, start, and length to serial for diagnostics. Start and length are logged; the type GUID is parsed but not printed.
 - [x] Keep whole-disk devices addressable so an unpartitioned disk still works.
 
@@ -362,7 +362,7 @@ The B10 request carries argv and envp. The kernel copies and checks the UTF-8 st
 
 **Not a v0.1.0 blocker** (demoted 2026-11-14). Only the redirect and pipe items need it; the acceptance session's core path does not.
 
-**State.** Every spawn calls `init_stdio(child_id)` and mints fresh console inodes; nothing is inherited.
+**Development state.** The extended spawn request maps selected parent standard streams to child slots 0–2 with new capabilities and shared cursor ownership. The legacy request still mints fresh console inodes. The shell uses this for pipelines and redirection. General non-stdio descriptor inheritance and deep ext4 extent-tree truncation remain open.
 
 **Why it was a blocker.** The decision is all descriptors, shared `OpenFile`, so redirects, pipes, and descriptor passing work.
 

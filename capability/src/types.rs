@@ -207,6 +207,8 @@ impl Rights {
 	pub const DUP: Self = Self(1 << 15);
 	pub const PLATFORM_ADMIN: Self = Self(1 << 16); // mount/format/policy
 	pub const POWER: Self = Self(1 << 18);
+	pub const PIPE: Self = Self(1 << 19);
+	pub const CREATE_OUTPUT: Self = Self(1 << 20);
 
 	/* Check if this rights set contains all bits in `other` */
 	pub fn contains(self, other: Self) -> bool {

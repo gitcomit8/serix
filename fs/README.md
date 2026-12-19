@@ -7,7 +7,7 @@ The filesystem library contains block abstraction, registry, FAT32, ext2, ext4 i
 | Component | Implementation |
 |---|---|
 | `lib.rs` | `BlockDev` (512-byte sectors), registry and probe/mount, indexed `VirtioBlockDev`, `PartitionDev`, device inode |
-| `gpt.rs` | Primary GPT parser checks signature, revision, sizes, CRCs and entry bounds; partitions expose bounded relative I/O. Backup GPT recovery and overlap detection remain open. |
+| `gpt.rs` | GPT parser checks signature, revision, sizes, CRCs, metadata bounds and overlapping partitions. Recovers from valid backup metadata after primary corruption on protective GPT disks; partition numbers retain entry indexes. No repair/write-back. |
 | `block_cache.rs` | Block cache wrapper, separate from VFS page cache |
 | `fat32/` | FAT/BPB, cluster chains, LFN, read/write, create/delete and directory operations |
 | `ext2/` | Superblock, group descriptors, inode/block traversal, directory and allocation helpers. Live bootstrap is ext2 read-only. Sparse holes read as zeros. Extents are rejected by ext2 probe. |

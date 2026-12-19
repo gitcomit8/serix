@@ -29,6 +29,7 @@ const SYS_DUP2: usize = 16;
 const SYS_PIPE: usize = 17;
 const SYS_OPENDIR: usize = 19;
 const SYS_READDIR: usize = 24;
+const SYS_OPEN_OUTPUT: usize = 25;
 const SYS_GRANT: usize = 36;
 const SYS_GETDENTS: usize = 18;
 
@@ -649,6 +650,10 @@ pub fn grant(dir: DirHandle, pid: i64, rights: u32) -> i64 {
 }
 
 pub fn spawn_at(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str]) -> i64 {
+	spawn_at_with_stdio(dir, path, argv, envp, [None; 3])
+}
+
+pub fn spawn_at_with_stdio(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str], streams: [Option<CapabilityRef>; 3]) -> i64 {
 	if argv.len() > 16 || envp.len() > 16 {
 		return -22;
 	}
@@ -661,6 +666,7 @@ pub fn spawn_at(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str]) ->
 	}
 	let args = descriptors(argv);
 	let env = descriptors(envp);
+	let token = |cap: CapabilityRef| ((cap.generation as usize) << 32) | cap.slot;
 	let req = [
 		path.as_ptr() as usize,
 		path.len(),
@@ -668,6 +674,7 @@ pub fn spawn_at(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str]) ->
 		argv.len(),
 		env.as_ptr() as usize,
 		envp.len(),
+		token(streams[0].unwrap_or(STDIN_CAP)), token(streams[1].unwrap_or(STDOUT_CAP)), token(streams[2].unwrap_or(STDERR_CAP)),
 	];
 	unsafe {
 		syscall4(
@@ -926,4 +933,11 @@ mod tests {
 			assert_eq!(open_at(dir, name), Err(-22));
 		}
 	}
+}
+
+/* Open a writable output file relative to a directory with output-creation authority. */
+pub fn open_output(parent: DirHandle, name: &str, append: bool) -> Result<Handle, Errno> {
+	let cap = parent.0.cap();
+	let result = unsafe { syscall5(SYS_OPEN_OUTPUT, cap.slot, cap.generation as usize, name.as_ptr() as usize, name.len(), append as usize) as isize };
+	Handle::result(result)
 }

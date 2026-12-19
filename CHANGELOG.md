@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Explicit spawn standard-stream inheritance with shared cursor and independent attenuated capabilities; shell pipelines, RAM and inline-extent ext4 output truncation, new-file redirection and append.
+- Strict GPT partition bounds and overlap rejection, retaining original GPT entry numbers, with validated backup metadata recovery.
+
 ### Documentation
 
 - Reconcile the v0.1.0 architecture, native ABI, boot flow, memory ownership, hardware and subsystem references with the released implementation and test evidence.
@@ -18,6 +23,9 @@ The Live Userspace CLI milestone completes the process lifecycle for the self-co
 - QEMU lifecycle checks for 50 consecutive program launches on both one and four CPUs, along with shell-fault recovery and daemon startup failures. The local validation recorded zero free-frame drift across both 50-launch runs.
 
 ### Fixed
+
+- Correct ext4 block bitmap offsets for first data block, and prevent lossy automatic HTree conversion during linear directory insertion.
+- Bound VirtIO completion polling, validate completion identity, and isolate failed devices without reusing DMA buffers still potentially owned by hardware.
 
 - Prevent kernel tasks from retaining a terminated process's page table. Use the active process address space for file mappings and release mapped frames when unmapping.
 - Roll back incomplete ELF and stack allocations and reject malformed segment bounds.

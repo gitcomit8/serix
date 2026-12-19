@@ -80,6 +80,11 @@ pub struct Ext4DirStub {
 }
 
 impl INode for Ext4FileStub {
+	fn truncate(&self) -> Result<(), &'static str> {
+		if self.volume != proto::DATA_VOLUME { return Err("read-only volume"); }
+		let reply = send_and_recv(mk_req(self.volume | proto::MSG_TRUNCATE, self.ino, &[]));
+		if reply.id == (proto::MSG_TRUNCATE | 0x8000_0000) && reply.data[0] == 0 { Ok(()) } else { Err("truncate failed") }
+	}
 	fn read(&self, offset: usize, buf: &mut [u8]) -> usize {
 		let mut done = 0usize;
 		while done < buf.len() {

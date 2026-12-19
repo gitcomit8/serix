@@ -46,6 +46,9 @@ pub enum FileType {
  * that drivers only need to implement operations they support.
  */
 pub trait INode: Send + Sync {
+	fn is_keyboard(&self) -> bool { false }
+	fn is_pipe(&self) -> bool { false }
+	fn truncate(&self) -> Result<(), &'static str> { Err("truncate unsupported") }
 	fn read(&self, offset: usize, buf: &mut [u8]) -> usize;
 	fn write(&self, offset: usize, buf: &[u8]) -> usize;
 	fn metadata(&self) -> FileType;
@@ -388,6 +391,7 @@ impl RamFile {
 }
 
 impl INode for RamFile {
+	fn truncate(&self) -> Result<(), &'static str> { self.data.lock().clear(); Ok(()) }
 	fn read(&self, offset: usize, buf: &mut [u8]) -> usize {
 		let data = self.data.lock();
 		if offset >= data.len() {

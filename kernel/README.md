@@ -12,7 +12,7 @@ The kernel binary owns Ring 0 startup, the native syscall ABI, task creation, de
 | `init/{memory,acpi,drivers,graphics,filesystem}.rs` | Frame allocator, platform discovery, device enumeration, console and VFS |
 | `init/{scheduler,process,smp,cpu}.rs` | Boot IPC ports, payload discovery, AP setup, timer and keyboard setup |
 | `gdt.rs` | GDT/TSS, per-CPU state, syscall stack, task switch hook |
-| `syscall.rs` | 35 native syscalls, centralized authorization, user pointer/argument checking, exit/wait |
+| `syscall.rs` | 35 v0.1.0 native syscalls; 36 in development, centralized authorization, user pointer/argument checking, exit/wait |
 | `process.rs` | ELF loading, argument construction, scoped grants, staged rsh, teardown and orphan cleanup |
 | `fd.rs`, `pipe.rs`, `stdio.rs` | Generation-bound file/dir handles, duplicate cursors, pipe endpoints and console I/O |
 | `les_bridge.rs`, `procfs.rs` | Path policy and capability audit exposure |

@@ -84,6 +84,8 @@ pub fn alloc_block(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTab
 
 		let mut bitmap = read_block(dev, sb, bitmap_blk);
 		if let Some(bit) = find_free_bit(&bitmap) {
+			let phys = sb.first_data_block.checked_add((g as u32).checked_mul(sb.blocks_per_group)?)?.checked_add(bit as u32)?;
+			if bit >= sb.blocks_per_group as usize || phys >= sb.blocks_count_lo { continue; }
 			set_bit(&mut bitmap, bit);
 			write_block(dev, sb, bitmap_blk, &bitmap);
 
@@ -93,7 +95,6 @@ pub fn alloc_block(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTab
 			sb.free_blocks_lo = sb.free_blocks_lo.saturating_sub(1);
 			sb.write_free_counts(dev);
 
-			let phys = g as u32 * sb.blocks_per_group + bit as u32;
 			return Some(phys);
 		}
 	}
@@ -104,11 +105,14 @@ pub fn alloc_block(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTab
  * free_block - Clear a block's bit in the bitmap.
  */
 pub fn free_block(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTable, block: u32) {
-	let g = (block / sb.blocks_per_group) as usize;
-	let bit_idx = (block % sb.blocks_per_group) as usize;
+	let Some(relative) = block.checked_sub(sb.first_data_block) else { return; };
+	if block >= sb.blocks_count_lo { return; }
+	let g = (relative / sb.blocks_per_group) as usize;
+	let bit_idx = (relative % sb.blocks_per_group) as usize;
 
 	let bitmap_blk = bgdt.get(g).block_bitmap;
 	let mut bitmap = read_block(dev, sb, bitmap_blk);
+	if bitmap.get(bit_idx / 8).is_none_or(|byte| byte & (1 << (bit_idx % 8)) == 0) { return; }
 	clear_bit(&mut bitmap, bit_idx);
 	write_block(dev, sb, bitmap_blk, &bitmap);
 

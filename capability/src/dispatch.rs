@@ -71,6 +71,7 @@ pub const SYS_POWER: u64 = 96;
 
 pub const SYS_OPENDIR: u64 = 19;
 pub const SYS_READDIR: u64 = 24;
+pub const SYS_OPEN_OUTPUT: u64 = 25;
 pub const SYS_SEND: u64 = 30;
 pub const SYS_RECV: u64 = 31;
 pub const SYS_RECV_BLOCK: u64 = 32;
@@ -126,11 +127,12 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 			rights: Rights::DUP,
 		},
 		SYS_PIPE => SyscallAuthorization::Capability {
-			rights: Rights::CONTROL,
+			rights: Rights::PIPE,
 		},
 		SYS_MKDIR | SYS_UNLINK | SYS_RMDIR => SyscallAuthorization::Capability {
 			rights: Rights::METADATA,
 		},
+		SYS_OPEN_OUTPUT => SyscallAuthorization::Capability { rights: Rights::CREATE_OUTPUT },
 		SYS_FORMAT => SyscallAuthorization::Capability {
 			rights: Rights::PLATFORM_ADMIN,
 		},
@@ -232,7 +234,7 @@ mod tests {
 			(14, Rights::SEEK),
 			(15, Rights::DUP),
 			(16, Rights::DUP),
-			(17, Rights::CONTROL),
+			(17, Rights::PIPE),
 			(18, Rights::READ),
 			(19, Rights::LOOKUP),
 			(20, Rights::METADATA),
@@ -240,6 +242,7 @@ mod tests {
 			(22, Rights::METADATA),
 			(23, Rights::PLATFORM_ADMIN),
 			(24, Rights::READ),
+			(25, Rights::CREATE_OUTPUT),
 			(30, Rights::SEND),
 			(31, Rights::RECV),
 			(32, Rights::RECV),
