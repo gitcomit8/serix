@@ -38,7 +38,7 @@ The v0.0.9 fix corrected LAPIC LVT timer mask/unmask register offset (`0x320`) a
 
 ## Payload discovery and process entry
 
-`kernel/src/init/scheduler.rs::boot_payload()` checks the Limine module partitions for an ext2 volume with `/SERIX.MRK` and valid ELF magic at `/sbin/init` and `/sbin/ext4d`. Rejected candidates are dropped. A failed spawn restores the previous root. Three attempts are made before recovery. Other compatible GPT ext4 partitions are passed to init as optional data candidates.
+`kernel/src/init/scheduler.rs::boot_payload()` checks the Limine module partitions for an ext2 volume with `/SERIX.MRK` and valid ELF magic at `/sbin/init` and `/sbin/ext4d`. Rejected candidates are dropped. A failed spawn restores the previous root. Three attempts are made before recovery. The selected separate data device comes only from the `serix.data=/dev/...` Limine command-line option and is passed to init.
 
 `kernel/src/process.rs` reads the complete ELF, creates an isolated PML4, maps PT_LOAD segments and a 16 KiB user stack, copies `argc`, `argv`, and `envp`, creates a 1 MiB kernel stack and a `TaskCB`, installs capabilities and enqueues the task. The first scheduling entry uses `user_entry_trampoline` and `iretq`. Later syscalls enter with `SYSCALL` and return with `SYSRET`. User faults are routed to process exit. Kernel faults invoke fatal diagnostics.
 
@@ -46,10 +46,10 @@ The v0.0.9 fix corrected LAPIC LVT timer mask/unmask register offset (`0x320`) a
 
 The init program is [`ulib/examples/init.rs`](../ulib/examples/init.rs).
 
-1. Start `/sbin/ext4d` with the read-only payload partition and optional data partition. Wait for IPC readiness.
+1. Start `/sbin/ext4d` with the read-only payload partition and, when selected by `serix.data=/dev/...`, the optional data partition. Wait for IPC readiness.
 2. Mount `/dev/live2` read-only at `/` using `SYS_MOUNT`.
 3. Start `/sbin/policyd`, read and load the policy from the payload, verify readiness/rules.
-4. Mount a compatible separate ext4 data partition at `/mnt` when present.
+4. Mount the separate ext4 data partition selected by `serix.data=/dev/...` at `/mnt` when the Limine command line sets it.
 5. Open `/bin` and `/usr/bin` with executable-directory rights, stage `/usr/bin/rsh`, grant both directories, then publish the child to the scheduler.
 6. Wait, report exit status and restart the shell. Initialization failure exits init and starts the recovery shell.
 

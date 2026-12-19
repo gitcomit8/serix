@@ -4,8 +4,13 @@
 
 ### Added
 
-- Explicit spawn standard-stream inheritance with shared cursor and independent attenuated capabilities; shell pipelines, RAM and inline-extent ext4 output truncation, new-file redirection and append.
+- Explicit spawn standard-stream and general non-stdio descriptor inheritance: 96-byte `SYS_SPAWN` request with up to 16 map/close entries, attenuated rights, shared open-file cursors, child-token results, rollback on failed setup, and `ulib` wrappers `spawn_at_with_stdio_fds`, `fd_inherit` and `fd_close`.
+- Shell pipelines, RAM and inline-extent ext4 output truncation, new-file redirection and append. Pipe drop handling is atomic, and tests cover malformed pipelines, read-only destinations, early reader close (EPIPE path), shared cursor, rollback, close and generation reuse.
+- Generic polled xHCI driver with boot-protocol USB HID keyboard support, hotplug and input routing into the existing keyboard queue. QEMU typing works with PS/2 absent, and disconnect/reconnect passes.
+- Generic polled NVMe driver with owned contiguous DMA regions, admin/I/O queues, 512/4096-byte LBA support, bounded completion and quarantine, plus `/dev/nvme0n1` and GPT partition exposure.
+- Explicit data-device selection with `serix.data=/dev/...` on the Limine command line; `/mnt` is mounted only when explicitly selected.
 - Strict GPT partition bounds and overlap rejection, retaining original GPT entry numbers, with validated backup metadata recovery.
+- Ext4 unlink now keeps inode blocks while other links remain and reclaims blocks/inode on the last link.
 
 ### Documentation
 

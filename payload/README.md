@@ -66,6 +66,6 @@ Checked in under `payload/`:
 
 The image builder places `init` and `ext4d` on ext2 and `policyd`, `rsh`, `hello` and `core` on ext4. The host creates hardlinks for `ls`, `cat` and `echo` before populating ext4. Make builds the workspace shell in `rsh/` against the same `ulib` as init. The bundled shell sources and their license come from [rsh revision 612b053](https://github.com/gitcomit8/rsh/tree/612b05338ae02b090d92e3c995aef6509af86659). To package a compatible external ELF, pass `RSH_BIN=/path/to/rsh` to make.
 
-The persistent 64 MiB `data.img` has one journal-free ext4 partition starting at sector 2048. Use `DATA_IMG` to choose another file. Init selects the first supported ext4 partition on another GPT disk. Without one, the shell still starts. The legacy `disk.img` and `gpt.img` fixtures are separate.
+The persistent 64 MiB `data.img` has one journal-free ext4 partition starting at sector 2048. Use `DATA_IMG` to choose another file. To mount it at `/mnt`, add `serix.data=/dev/sda1` (or the selected NVMe partition path) to the Limine command line for that test ISO. Without that option, `/mnt` stays empty and the shell still starts. The legacy `disk.img` and `gpt.img` fixtures are separate.
 
 Run `python3 scripts/userland-smoke.py` after `make iso data` for keyboard, mount, recovery, and repeated process reclamation checks on disposable images.

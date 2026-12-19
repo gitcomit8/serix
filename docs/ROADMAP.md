@@ -19,10 +19,10 @@ Serix is developing toward a general-purpose operating system with a native capa
 | B3 | Mount syscall | Init replaces bootstrap root with read-only ext4 and optional data mount. Returning independent mount capabilities remains pending. |
 | B4 | ISO payload discovery | Validated marker and ELF bootstrap, retry/recovery path. |
 | B5 | Init orchestration | One normal kernel spawn; init starts daemons, loads policy, mounts and supervises rsh. Ext4d failure enters recovery; general restart policy pending. |
-| B6 | Hardlinked core utilities | Host-generated hardlinks verified in guest; runtime link/unlink accounting remains open. |
+| B6 | Hardlinked core utilities | Host-generated hardlinks verified in guest; unlink keeps blocks and inode while links remain and frees them on the last link. Runtime link creation remains open. |
 | B7 | Opaque file/directory handles | Generation tokens and directory-relative lookup verified. |
 | B8 | Spawn args | Copied argv/envp and invoked-name dispatch. |
-| B9 | Descriptor inheritance | Explicit standard-stream inheritance, pipelines and output redirection implemented. General non-stdio descriptor inheritance and deep ext4 extent truncation remain open. |
+| B9 | Descriptor inheritance | Explicit standard-stream and general non-stdio inheritance, close and rollback semantics, pipelines and redirection implemented and QEMU-tested. Deep ext4 extent truncation remains open. |
 | B10 | Authorization | Central table, scoped executable grants, stale/denied syscall tests. |
 | B11 | Native ulib and rsh | In-tree shell and separate static utilities built against matching ABI. |
 | B12 | Process teardown | Reclaim inactive PML4/user frames, recycle stacks, failed spawn and orphan cleanup. Fixed 65,536-frame pool, shared-frame accounting pending. |
@@ -34,7 +34,7 @@ The order below keeps each change independently bootable and verifiable. No vers
 
 ### 1. Descriptor inheritance and shell composition (B9)
 
-Validated increment: selected child standard streams share the parent open-file cursor using independently derived rights and fixed startup slots. Pipelines close unused endpoints. RAM file truncation and new-file/append output are supported; truncation of deeper ext4 extent trees is pending.
+Validated increment: selected child standard streams and general non-stdio descriptors share parent open-file cursors using independently derived rights. The extended 96-byte spawn request accepts up to 16 mapping/close entries and returns child tokens. Pipelines close unused endpoints; pipe EOF, last-writer lifetime and EPIPE are handled. RAM file truncation and new-file/append output are supported; truncation of deeper ext4 extent trees is pending. QEMU checks cover redirection, malformed pipelines, read-only denial, shared cursor, rollback, close and generation reuse, plus 50 starts on one and four CPUs with constant free-frame counts.
 
 - Define native spawn inheritance semantics for opaque handles, including independent slots/generations in the child, shared `OpenFile` references and offsets, and safe attenuation of rights. No parent token becomes valid merely because a slot number matches.
 - Install inherited standard streams before scheduling the child. Preserve direct init/daemon bootstrap assignments and scoped executable grants. Decide how explicit descriptor mappings/close behavior interact with existing spawn requests.
@@ -44,17 +44,17 @@ Validated increment: selected child standard streams share the parent open-file 
 
 ### 2. Native persistent storage
 
-- Start with NVMe PCI enumeration, BAR mapping and controller initialization, admin and I/O queues, namespace identify, bounded polling/completion, and block read path. Define safe DMA buffer ownership and errors. Add writes only after read correctness is demonstrated on a disposable image.
-- Integrate a native device into the indexed block layer and GPT partition exposure. GPT now rejects overlapping and out-of-usable-range entries, retains original GPT numbering, validates metadata bounds, and recovers from a valid backup when primary CRC/signature or reads fail on a protective GPT disk. Repair tooling remains. Per-device used-ring completion now validates request identity and quarantines a device on bounded poll failure; end-to-end concurrent multi-device testing remains.
-- Mount a selected data partition at `/mnt` without modifying the live module or silently writing unrelated disks. Use explicit test-device selection while hardware support is experimental.
-- Acceptance: QEMU NVMe disk read/write/readback across reboot, simultaneous VirtIO and NVMe operation with independent completion, invalid GPT rejection and a bounded timeout for failed I/O, followed by qualification on a physical device.
-- Ext4 work: validate journal replay, HTree behavior, malformed metadata and Linux image interoperability. Verify `e2fsck` on disposable fixtures before enabling broader write support. Add runtime hardlinks with correct inode accounting and zero-link reclamation.
+- Polled NVMe PCI driver with BAR mapping, admin and I/O queues, namespace identify, 512/4096-byte LBA formats, bounded completion and owned contiguous DMA buffers is implemented. Writes are enabled after QEMU read/write/readback checks.
+- NVMe devices join the indexed block layer and GPT partition exposure. GPT rejects overlapping and out-of-usable-range entries, retains original GPT numbering, validates metadata bounds, and recovers from a valid backup when primary CRC/signature or reads fail on a protective GPT disk. Repair tooling remains. Per-device completion validates request identity and a bounded poll failure quarantines the device; fault-injected timeout testing remains.
+- Mount a selected data partition at `/mnt` only when `serix.data=/dev/...` is set on the Limine command line. The live module is never written and unrelated disks are not auto-mounted.
+- Acceptance: QEMU NVMe disk read/write/readback across reboot, simultaneous VirtIO and NVMe operation with independent selection, invalid GPT rejection, backup GPT recovery and `e2fsck` after guest writes passed. A bounded timeout for failed I/O is implemented; physical-device qualification remains pending.
+- Ext4 work: journal replay, HTree behavior, malformed metadata and Linux image interoperability still require broader validation. `e2fsck` passed on a disposable NVMe fixture after guest writes. Unlink now keeps inode blocks while links remain and reclaims them at zero links; runtime link creation remains open.
 
 ### 3. USB and input
 
-- xHCI controller discovery, command/event rings, transfer rings, enumeration and device lifetime.
-- USB HID keyboard support and input routing to the existing TTY, followed by hotplug and other HID classes.
-- Acceptance: live ISO can boot and accept typed commands with PS/2 absent when a supported USB keyboard is attached; disconnect/reconnect without kernel failure. QEMU fixtures first, real hardware matrix second.
+- Polled xHCI controller discovery, command/event rings, transfer rings, slot/endpoint setup and root-port hotplug are implemented.
+- Boot-protocol USB HID keyboard input routes into the existing keyboard queue and TTY. Hotplug disconnect/reconnect works without kernel failure.
+- Acceptance: QEMU live ISO boots and accepts typed commands with `i8042=off` and a USB keyboard, and hotplug passes. External hubs, other HID classes and a physical hardware matrix remain pending.
 
 ### 4. Follow-up kernel and service foundations
 
@@ -83,11 +83,11 @@ Keep each gate as a separately tested increment on `dev`. The release workflow r
 | 1 Foundation | Limine, higher-half mapping, fixed 1 MiB heap at `0xFFFF_C000_0000_0000`, serial, APIC and IDT operational | General full-RAM/frame allocator, per-CPU exception stack qualification |
 | 2 Infrastructure | Static ELF launch, native syscall entry with 35 v0.1.0 calls (36 development calls), capability spaces, framebuffer, PS/2 | Stable ABI versioning, wider runtime APIs, complete input stack |
 | 3 Scheduling/IPC/block | WFQ, priority inheritance, local run queues, port IPC, VirtIO multi-device, x87/SSE | SMP correctness/migration, shared completion fix, port lifetime, measured scheduling/IPC performance |
-| 4 Filesystem/storage | VFS mount table, FAT32 R/W implementation, ext2 bootstrap, ext4d proxy, primary GPT, optional data disk | Ext4 recovery/validation, hardlinks, unified cache/writeback, GPT robustness, native storage |
+| 4 Filesystem/storage | VFS mount table, FAT32 R/W implementation, ext2 bootstrap, ext4d proxy, primary GPT, optional data disk, VirtIO + NVMe, backup GPT recovery | Ext4 recovery/validation, runtime link creation, deep extent truncation, unified cache/writeback |
 | 5 LES | Policy snapshot, path matching, Ring 3 policyd, audit ring | Policy coverage/deny semantics, complete audit/accountability and interoperability |
-| 6 Capability enforcement | 31 protected native numbers at v0.1.0 plus the development output-open call, four unprotected, generation checks and scoped grants | Descriptor inheritance, fork/exec contracts, delegation/revocation stress and adversarial tests |
-| 7 Hardware | ACPI inventory, xAPIC/x2APIC, MP callbacks, IPI mailboxes, PCI BAR/MSI-X inventory, Q35 power | General interrupts/ACPI power, IOMMU isolation, NVMe, xHCI, physical compatibility matrix |
-| 8 Userspace | ISO-only Ring 3 init/rsh, argument and status propagation, bounded process lifecycle | Persistence, shell pipelines, native runtime expansion, install/update path |
+| 6 Capability enforcement | 31 protected native numbers at v0.1.0 plus development calls, four unprotected, generation checks, scoped grants and descriptor inheritance | fork/exec contracts, delegation/revocation stress and adversarial tests |
+| 7 Hardware | ACPI inventory, xAPIC/x2APIC, MP callbacks, IPI mailboxes, PCI BAR/MSI-X inventory, polled NVMe and xHCI keyboard, Q35 power | General interrupts/ACPI power, IOMMU isolation, USB hubs/other HID, physical compatibility matrix |
+| 8 Userspace | ISO-only Ring 3 init/rsh, argument and status propagation, bounded process lifecycle, pipelines/redirection, selected NVMe/VirtIO persistence | Native runtime expansion, install/update path |
 | 9 Networking | Planned | Ethernet driver, network stack, socket ABI, DHCP and DNS, network capability model |
 | 10 Tooling and performance | CI automated boot/userland checks, tagged ISO publication, serial/framebuffer diagnostics, GDB | Broader tests, performance baselines, fuzzing, crash reports, release qualification |
 

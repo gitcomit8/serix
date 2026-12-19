@@ -19,7 +19,7 @@ The normal boot starts one user process from the ISO module. Ring 3 init launche
 A recorded session that does all of the following on one boot:
 
 1. Limine delivers the ISO module at boot. Under `/dev/live`, the kernel finds its bootstrap partition by marker and starts `/sbin/init` from it.
-2. `init` starts `ext4d`, mounts the ext4 userland partition read-only at `/`, and optionally mounts a compatible data partition at `/mnt`.
+2. `init` starts `ext4d`, mounts the ext4 userland partition read-only at `/`, and optionally mounts a data partition at `/mnt` when `serix.data=/dev/...` is set on the Limine command line.
 3. `init` starts `policyd`, loads `/etc/serix/policy.toml`, and starts `/usr/bin/rsh`.
 4. `rsh` reaches a prompt with no kernel shell involvement; `ls /bin` shows `ls`, `cat`, `echo`, and `core` as names for the same inode.
 5. `ls /usr/bin`, `ls /`, `ls /tmp`, and `ls /root` resolve to the partitions and RAM directories defined below.
@@ -48,7 +48,7 @@ These came from the design interview and are not open for reinterpretation here.
 | Shell | `/usr/bin/rsh` comes from the workspace crate `rsh/`. Set `RSH_BIN` to select a built ELF. |
 | Shell respawn | Always restart after exit or crash. |
 | Spawn rights | Shell may start programs only from `/bin` and `/usr/bin`. |
-| Descriptor inheritance | v0.1.0 uses fresh stdio; development spawn requests map selected standard streams with independent capabilities and shared offsets. |
+| Descriptor inheritance | v0.1.0 uses fresh stdio; development spawn requests map selected standard streams and non-stdio descriptors with independent capabilities and shared offsets. |
 | Exit status | POSIX wait-status encoding, code in bits 8–15. |
 | Capability enforcement | Full `authorization_for` table enforced before dispatch. |
 | Handle identity | Open returns an opaque `u64` token; the kernel validates generation internally (section 11, decision 1). |
@@ -56,7 +56,7 @@ These came from the design interview and are not open for reinterpretation here.
 | Home | RAM-backed `/root`. |
 | Devices | `/dev/null` and `/dev/console` in addition to disk nodes. |
 | `/boot` | Reserved now, empty, for the future installed layout. |
-| Data disk | Separate disk, GPT, one ext4 partition, at `/mnt`; absent is not fatal. |
+| Data disk | Separate disk, GPT, one ext4 partition, mounted at `/mnt` only when explicitly selected with `serix.data=/dev/...`; absent is not fatal. |
 
 ---
 
@@ -79,7 +79,7 @@ The kernel does **not** mount ext4, spawn `ext4d`, spawn `policyd`, or synthesiz
 1. Spawn `/sbin/ext4d` from the bootstrap volume and wait until its request port answers.
 2. Mount partition 2 of the live image (`/dev/live2`) read-only at `/`. The current mount syscall returns zero on success. Init retains its bootstrap admin capability, and later spawns receive the new root.
 3. Spawn `/sbin/policyd` from the ext4 root, read `/etc/serix/policy.toml`, and apply it with `SYS_POLICY_RELOAD`.
-4. Mount the first candidate data partition the kernel listed (an ext4 partition on an attached disk) at `/mnt`. Failure only logs.
+4. Mount the partition named by `serix.data=/dev/...` on the Limine command line at `/mnt`. If the option is absent or the device is unavailable, continue without a data mount and log the condition.
 5. Open the two executable directories. Spawn `/usr/bin/rsh`, delegate both search grants, wait for exit, log its status and repeat.
 
 ### 3.3 Why the bootstrap partition exists
@@ -109,7 +109,7 @@ Partition 2 is found by convention (same disk, partition 2), which is why the bo
 |---|---|---|---|---|
 | 1 | Linux filesystem | ext4 | user data, mounted at `/mnt` | read/write |
 
-Any attached GPT disk with an ext4 partition is eligible. The kernel lists the candidates and init takes the first. Missing data disk leaves `/mnt` empty.
+The kernel lists attached VirtIO and NVMe GPT partitions. Init mounts a partition at `/mnt` only when the Limine command line contains `serix.data=/dev/<name>`, for example `serix.data=/dev/nvme0n1p1`. The live device `/dev/live` is rejected. Missing or unselected data leaves `/mnt` empty.
 
 ### 4.3 Host build
 
@@ -295,7 +295,7 @@ The kernel passes the disk path as `argv[1]` and compatible GPT ext4 partitions 
 
 ### B5 — Init: orchestration, switch root, respawn
 
-**Verified in QEMU.** The kernel enqueues only `/sbin/init` on normal boot. Init starts ext4d with a read-only partition descriptor and an optional writable data descriptor. A ping checks readiness before the first ext4 mount. Init selects the first compatible data partition, launches policyd, reloads the payload policy, checks the rule count and supervises rsh. Missing data leaves an empty `/mnt`. A startup failure exits init into kshell.
+**Verified in QEMU.** The kernel enqueues only `/sbin/init` on normal boot. Init starts ext4d with a read-only partition descriptor and an optional writable data descriptor. A ping checks readiness before the first ext4 mount. Init mounts a data partition only when `serix.data=/dev/...` is set, launches policyd, reloads the payload policy, checks the rule count and supervises rsh. Missing or unselected data leaves an empty `/mnt`. A startup failure exits init into kshell.
 
 Run the following from the repository root.
 
@@ -472,9 +472,9 @@ Ordered for independently demonstrable checkpoints. Each step ends in a bootable
 | 7 | B11 ABI and `ulib`, then `rsh` | 3, 6 | **C:** Ring 3 prompt |
 | 8 | B10 `SYS_GRANT`, then enforcement | 5, 7 | Scoped spawn proven by a denial |
 | 9 | B12 address-space teardown | 5 | Bounded frames over fifty starts |
-| 10 | B9 inheritance, B6 hardlinks | 6 | Optional for v0.1.0 |
+| 10 | B9 inheritance, B6 hardlinks | 6 | Follow-up to v0.1.0 |
 
-The live shell exercises relative handles, scoped spawn, and bounded address-space teardown. Descriptor inheritance and writable-volume hardlink accounting remain follow-up work.
+The live shell exercises relative handles, scoped spawn, and bounded address-space teardown. Development spawn requests add general non-stdio descriptor inheritance and close entries. Writable-volume unlink accounting keeps shared inodes until the last link; runtime link creation remains follow-up work.
 
 **Step 2 before step 3** is deliberate: `MS_RDONLY` is what keeps a wrong write from destroying the payload image during discovery testing.
 
@@ -485,7 +485,7 @@ The live shell exercises relative handles, scoped spawn, and bounded address-spa
 Settled 2026-11-14. These constrain implementation; do not reopen them mid-step.
 
 1. **Handle encoding** uses a 64-bit token with a 32-bit slot and generation. The sign bit is reserved for errors.
-2. **Spawn** uses `SYS_SPAWN(slot, generation, request_ptr, 48)`. Six consecutive 64-bit words hold the name pointer and length, argv pointer and count, and envp pointer and count. Each vector entry contains a pointer and byte length.
+2. **Spawn** uses `SYS_SPAWN(slot, generation, request_ptr, size)`. The legacy 48-byte request has six 64-bit words: name pointer and length, argv pointer and count, envp pointer and count. The 72-byte development request adds three parent stream tokens. The 96-byte development request adds a descriptor-map pointer, map count and child-token result pointer. Each vector entry contains a pointer and byte length.
 
 3. **Delegation — `SYS_GRANT`.** Explicit transfer of rights on a capability, with the receiver's slot chosen by the kernel. A path-keyed spawn table cannot express "this shell may spawn from `/bin` and `/usr/bin`" without duplicating the policy engine.
 4. **Daemon readiness.** Init sends a ping and yields between reply checks. The bounded wait lets a failed daemon trigger recovery.
