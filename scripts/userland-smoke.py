@@ -92,7 +92,7 @@ def replace_file(work, path, replacement=None, root=False, data=False):
     return disk
 
 
-def image_with_module(work, module):
+def image_with_module(work, module, *, cmdline=None):
     iso = work / "test.iso"
     stage = work / "iso-root"
     if not stage.exists():
@@ -104,6 +104,11 @@ def image_with_module(work, module):
         destination.unlink(missing_ok=True)
     else:
         shutil.copyfile(module, destination)
+    if cmdline is not None:
+        config = config.replace(
+            "kernel_path: boot():/boot/kernel",
+            f"kernel_path: boot():/boot/kernel\n    cmdline: {cmdline}",
+        )
     (stage / "limine.conf").write_text(config.rstrip() + "\n")
     subprocess.run(["make", "pack-test-iso", f"TEST_STAGE={stage}", f"TEST_ISO={iso}"],
                    check=True, stdout=subprocess.DEVNULL)
@@ -188,6 +193,7 @@ def test(work):
                 ("run ../hello", "permission denied"), ("cd /", "cd /"),
                 ("set name Ayaan", "set name"), ("echo $name", "\nAyaan\n"),
                 ("run hello Ayaan | cat", "Hello, Ayaan! argc=2"),
+                ("cat /bin/core | echo hi", "\nhi\n"),
                 ("ls /bin > /tmp/list", "[reap]"), ("cat /tmp/list", "\ncore\n"),
                 ("echo hi >> /tmp/list", "[reap]"), ("cat /tmp/list", "\nhi\n"),
                 ("echo no > /bin/core", "output failed"),
@@ -204,8 +210,13 @@ def test(work):
                     inos = re.findall(r"^(\d+) (?:ls|cat|echo|core)$", output, re.M)
                     assert len(inos) == 4 and len(set(inos)) == 1, output
     print("PASS normal boot, shell commands and respawn", flush=True)
-    for disks, check in [([], "no data disk"), ([DATA], "/dev/sda1 -> /mnt")]:
-        with guest(work, disks, 1) as (expect, _):
+    explicit = image_with_module(work, PAYLOAD, cmdline="serix.data=/dev/sda1")
+    for disks, iso, check in [
+        ([], "serix.iso", "no data disk"),
+        ([DATA], "serix.iso", "no data disk"),
+        ([DATA], explicit, "/dev/sda1 -> /mnt"),
+    ]:
+        with guest(work, disks, 1, iso=iso) as (expect, _):
             boot = expect("rsh> ")
             assert "/dev/live2 -> / (read-only)" in boot and check in boot
         print("PASS", check, flush=True)
@@ -222,7 +233,7 @@ def test(work):
     probe = "target/x86_64-unknown-none/release/examples/volumetest"
     test_data = replace_file(work, "/probe", "payload/bootstrap/SERIX.MRK", data=True)
     test_payload = replace_file(work, "/usr/bin/probe", probe, root=True)
-    with guest(work, [test_data], iso=image_with_module(work, test_payload)) as (expect, monitor):
+    with guest(work, [test_data], iso=image_with_module(work, test_payload, cmdline="serix.data=/dev/sda1")) as (expect, monitor):
         expect("rsh> ")
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))
