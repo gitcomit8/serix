@@ -11,7 +11,28 @@
 
 use alloc::sync::Arc;
 use hal::serial_println;
+use limine::request::ExecutableCmdlineRequest;
 use task::Scheduler;
+
+static EXECUTABLE_CMDLINE: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
+
+/* selected_data_device - Read serix.data=/dev/... from the boot command line. */
+fn selected_data_device() -> Option<alloc::string::String> {
+	let cmdline = EXECUTABLE_CMDLINE.get_response()?.cmdline().to_str().ok()?;
+	for arg in cmdline.split_whitespace() {
+		if let Some(path) = arg.strip_prefix("serix.data=") {
+			if path.starts_with("/dev/")
+				&& !path.starts_with("/dev/live")
+				&& !path.contains("..")
+				&& path.len() <= 64
+			{
+				return Some(alloc::string::String::from(path));
+			}
+			serial_println!("[boot] rejecting invalid serix.data value");
+		}
+	}
+	None
+}
 
 /*
  * init_scheduler - Initialize the task scheduler and spawn initial processes
@@ -109,15 +130,12 @@ fn boot_payload() -> Result<u64, &'static str> {
 		vfs::mount_with_flags("/", root, true);
 
 		let mut args = alloc::vec!["/sbin/init", disk.as_str()];
-		/* Init selects the first compatible data partition on another disk. */
-		args.extend(partitions.iter().filter_map(|(parent, candidate)| {
-			if parent == disk {
-				return None;
-			}
-			let dev = fs::lookup_block_device(candidate)?;
-			let sb = fs::ext4::Superblock::read(&*dev)?;
-			sb.supports_live_mount().then_some(candidate.as_str())
-		}));
+		/* Mount only an explicitly selected data device; never probe other disks. */
+		let selected = selected_data_device();
+		if let Some(ref path) = selected {
+			serial_println!("[boot] selected data device {}", path);
+			args.push(path.as_str());
+		}
 		match crate::process::spawn_user_process_args("/sbin/init", 0, &args, &[]) {
 			Ok(pid) => return Ok(pid),
 			Err(err) => {
