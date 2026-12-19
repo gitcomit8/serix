@@ -1,6 +1,6 @@
 # Serix Development Roadmap
 
-> **Last Updated:** 2026-12-18 · **Target Architecture:** x86_64 (AMD64) · **Current Release:** v0.0.9 · **Next Milestone:** v0.1.0 "Live Userspace CLI"
+> **Last Updated:** 2026-12-19 · **Target Architecture:** x86_64 (AMD64) · **Current Release:** v0.1.0 · **Next Milestone:** Persistent Userspace and Hardware Support
 
 This document defines the phased development plan for the Serix hybrid kernel. Each phase specifies concrete deliverables, acceptance criteria, and subsystem dependencies. Phases are ordered by the project's critical path; no calendar estimates are provided.
 
@@ -8,7 +8,7 @@ This document defines the phased development plan for the Serix hybrid kernel. E
 
 For architectural context on the subsystems referenced below, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## Current Status (v0.0.9)
+## Current Status (v0.1.0)
 
 The kernel has completed Phases 1–2 and the four core features of Phase 3. Current operational capabilities:
 
@@ -31,19 +31,19 @@ These are the gaps that currently prevent the kernel from delivering a usable us
 
 - **Primary GPT only:** `fs/src/gpt.rs` reads the primary header, ignores the backup table, and does not detect overlapping entries; MBR-only disks are treated as whole-disk devices.
 - **Shared completion flag:** `VIRTIO_BLK_COMPLETE` is a single global flag, so two devices completing concurrently can consume each other's completion. I/O is effectively serialized by the callers today.
-- **Handles have no usable generation:** `SYS_OPEN` returns a bare fd while `ulib` hardcodes capability generation 1; there is no `opendir` and no relative open.
-- **Enforcement is per-arm, not table-driven:** `authorization_for(nr)` is defined in `kernel/src/syscall.rs` but never called; `SYS_SPAWN` uses path restrictions.
-- **Nothing is reclaimed:** exit closes descriptors and pushes a zombie, but address spaces, page tables, user pages, and kernel stacks are never freed and the frame allocator has no free path.
+- **Handle ABI:** generation-checked opaque tokens and relative directory lookup are implemented.
+- **Enforcement:** protected syscalls use a centralized authorization table and scoped executable directory grants.
+- **Bounded process memory:** user pages and page tables return to the boot frame allocator and kernel stacks are recycled; the fixed-capacity frame pool and general shared-frame accounting remain future work.
 - **Kernel tasks inherit RFLAGS:** `context_switch` resumes a task with `ret` and does not restore the interrupt flag, so a Ring 0 task entered from a syscall path starts with interrupts disabled. `kshell` compensates with an explicit `sti`; any new kernel task must do the same until the switch restores RFLAGS generically.
 - **Lock discipline is manual:** a spin lock taken with interrupts enabled can be preempted, and a waiter that spins from the syscall path (interrupts off) then deadlocks the CPU permanently. The serial port was fixed this way; every other lock is still up to its caller.
 
 ---
 
-## Next Milestone: v0.1.0 — Live Userspace CLI
+## Completed Milestone: v0.1.0 — Live Userspace CLI
 
-**Status:** In progress (design and interface decisions locked; step 0 done, step 3b / B13 done, steps 1-4 in flight). Full specification: [USERLAND.md](USERLAND.md).
+**Status:** Live ISO with scoped userland execution and bounded frame use. Full specification: [USERLAND.md](USERLAND.md).
 
-This milestone replaces the old assumption that Phase 8 would arrive after all hardware work. It is now the critical path: a single recorded QEMU session must boot the live ISO, read its bundled module, start `/sbin/init`, mount the read-only ext4 userland, and reach an `rsh` prompt where external programs start with arguments, exit statuses, inherited descriptors, and real capability enforcement.
+This milestone replaces the old assumption that Phase 8 would arrive after all hardware work. It is now the critical path: a single recorded QEMU session must boot the live ISO, read its bundled module, start `/sbin/init`, mount the read-only ext4 userland, and reach an `rsh` prompt where external programs start with arguments, exit statuses and capability enforcement. Descriptor inheritance follows in B9.
 
 **Ownership after the milestone:** the kernel discovers disks, exposes GPT partitions, validates the marker on the Limine module, mounts the ext2 bootstrap volume at `/`, and spawns exactly one process (`/sbin/init`) with the boot device path as `argv[1]` and candidate data partitions as later arguments. Init mounts the ext4 userland and optional data partitions, starts and respawns `ext4d`, `policyd`, and `rsh`, and loads policy. `kshell` becomes a Ring 0 fallback only.
 
@@ -57,12 +57,12 @@ This milestone replaces the old assumption that Phase 8 would arrive after all h
 | **B4** | Payload discovery | Done. GPT marker, read-only ext2, ELF validation and bounded retry. | Verified normal and recovery paths in QEMU. |
 | **B5** | Init and switch root | Done. One kernel spawn, two daemon replies, mounts and shell supervision. | Verified status reporting and respawn after exit and fault. |
 | **B6** | ext4 hardlinks | Host-built links verified by guest inode numbers. | Runtime link creation and unlink accounting remain open. |
-| **B7** | Opaque open handles and `opendir` | Bare fds; stale generations unknowable | Relative `opendir`/`open` works and stale generations are rejected |
-| **B8** | Arguments for spawn | `argv` works and reaches the child stack; `envp` is always empty and `argv[0]` is the resolved path, not the invoked name | `argv[0]` dispatch works; a test program prints correct args |
+| **B7** | Opaque open handles and `opendir` | Done — generation-checked tokens and relative directory operations | Relative `opendir`/`open` works and stale generations are rejected |
+| **B8** | Arguments for spawn | Done — argv/envp copied into the child stack; scoped launch preserves invoked leaf | `argv[0]` dispatch works; a test program prints correct args |
 | **B9** | Descriptor inheritance | Fresh stdio minted per spawn. **Not a v0.1.0 blocker** — required only for redirection and pipes | Redirection and pipes work across spawn with shared `OpenFile` offsets |
-| **B10** | Full authorization enforcement | `authorization_for` never called; `SYS_SPAWN` ungated | Table enforced before dispatch; `rsh` can start `/bin/ls` but not `/sbin/policyd` |
-| **B11** | `ulib` and the `rsh` contract | In-tree shell, argument helpers, formatting and bump allocator available. External ABI integration pending. | A program built against the published ABI runs; `rsh` builds against the same crate |
-| **B12** | Lifecycle and address-space teardown | Address spaces, pages, and kernel stacks never freed. Split: teardown, with a minimal `free_frame` path, is a v0.1.0 item; a full reclaiming allocator is not | Fifty starts and one shell crash leave free frames within a documented bound |
+| **B10** | Full authorization enforcement | Done — table-driven checks before protected dispatch and scoped launch authority | Table enforced before dispatch; `rsh` can start `/bin/ls` but not `/sbin/policyd` |
+| **B11** | `ulib` and the `rsh` contract | Done — workspace rsh and independently built utilities use ulib. | A program built against the published ABI runs; `rsh` builds against the same crate |
+| **B12** | Lifecycle and address-space teardown | Done — user pages and page tables freed, kernel stacks recycled, orphan and failed spawn cleanup. | Fifty starts and one shell crash leave free frames within a documented bound |
 | **B13** | Extended CPU state (x87/SSE) | ✅ Done — 512-byte eager `FXSAVE`/`FXRSTOR` area in every `CPUContext`, `CR4.OSFXSR`/`OSXMMEXCPT` enabled on the BSP and all APs, two-process XMM stress test passes | Two Ring 3 programs keep distinct XMM/x87 state across preemptions on 1 and multiple CPUs |
 
 ### Order of work
@@ -522,7 +522,7 @@ Existing Rust shell to be ported from `std` to `#![no_std]` + `ulib` for Serix u
 | **5** | LES (Least-Elevated Security) Policy Bridge | ✅ Policy engine + audit ring + `policyd` integration; hot-reload implemented; audit pagination pending |
 | **6** | Security Bridge & Capability Enforcement | 🔄 Core enforcement operational (24 of 29 syscalls classified capability-gated); process-control gating and adversarial validation pending |
 | **7** | Hardware Enablement (SMP, IOMMU, ACPI, NVMe, XHCI) | 🔄 SMP operational; ACPI MADT/FADT/DMAR decoding, x2APIC, IPI mailboxes, MSI-X inventory; IOMMU/power/NVMe/XHCI pending |
-| **0.1.0** | **Live Userspace CLI** (single ISO, `SYS_MOUNT`, init, `rsh`, argv, enforcement) | 🔄 **In progress.** B1–B8, B13 and the B4/B5 boot slice verified; B7, B9–B12 remain. See [next implementation plan](USERLAND.md#next-two-implementation-steps) and [QEMU evidence](USERLAND.md#b5--init-orchestration-switch-root-respawn) |
+| **0.1.0** | **Live Userspace CLI** (single ISO, `SYS_MOUNT`, init, `rsh`, argv, enforcement) | ✅ **Complete.** See [QEMU evidence](USERLAND.md#b5--init-orchestration-switch-root-respawn) and [lifecycle acceptance](USERLAND.md#b12--lifecycle-and-reclamation). B9 and writable-volume hardlink accounting follow. |
 | **8** | Userspace & MVP Deliverables (rsh shell, /proc, demo) | 📋 Re-scoped: follows the v0.1.0 milestone (kshell Ring-0 shell exists with 14 commands) |
 | **9** | Networking (VirtIO-net, zero-copy, TCP/IP) | 📋 Planned |
 | **10** | Optimization & Tooling (perf, debug, CI/CD) | 📋 Planned |
@@ -531,10 +531,10 @@ Existing Rust shell to be ported from `std` to `#![no_std]` + `ulib` for Serix u
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for development guidelines. High-priority items for contributors:
 
-1. **Mount handles (B3)** — return a usable capability for the newly mounted root.
-2. **Address-space teardown (B12)** — bound frame use across repeated launches.
-3. **Spawn arguments and handle generations (B7, B8)** — `argc`/`argv`/`envp` on the user stack and opaque handle tokens with relative `opendir`/`open`
-4. **Table-driven capability enforcement (B10)** — actually call `authorization_for(nr)` before dispatch and gate `SYS_SPAWN`, then add adversarial QEMU tests
-5. **Ext4 acceptance validation** — image interoperability, journal replay after interrupted writes, and malformed-metadata rejection (Phase 4)
+1. **Descriptor inheritance (B9)** — support redirection and pipelines through shared open-file offsets and inherited descriptors.
+2. **Persistent storage** — implement NVMe for physical hardware, strengthen GPT and ext4 interoperability, and validate a safe writable data volume.
+3. **USB and input** — xHCI enumeration and USB HID for broader hardware support.
+4. **Mount handles (B3)** — return a usable capability for the newly mounted root.
+5. **General memory lifecycle** — add frame ownership accounting and stress-test SMP task migration.
 
 File issues or open draft PRs on [GitHub](https://github.com/gitcomit8/serix) to claim a task.

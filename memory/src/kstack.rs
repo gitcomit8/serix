@@ -11,9 +11,7 @@
  */
 
 use spin::Mutex;
-use x86_64::structures::paging::{
-	FrameAllocator, Mapper, OffsetPageTable, Page, PageTableFlags, Size4KiB,
-};
+use x86_64::structures::paging::{FrameAllocator, Mapper, Page, PageTableFlags, Size4KiB};
 use x86_64::{PhysAddr, VirtAddr};
 
 use crate::heap::StaticBootFrameAllocator;
@@ -87,6 +85,17 @@ impl KStackAllocator {
 	}
 }
 
+/* Reuse mapped stacks of the same size. Keeping their shared kernel mappings
+ * intact avoids invalidating translations on other processors. */
+static FREE_STACKS: Mutex<alloc::vec::Vec<(VirtAddr, usize)>> = Mutex::new(alloc::vec::Vec::new());
+
+/* recycle_kernel_stack - Return a stack after its task has switched away. */
+pub unsafe fn recycle_kernel_stack(top: VirtAddr, size: usize) {
+	assert!(top.as_u64() >= KSTACK_VA_START + size as u64);
+	assert!(top.as_u64() <= KSTACK_VA_END);
+	FREE_STACKS.lock().push((top, size));
+}
+
 static KSTACK_ALLOC: Mutex<KStackAllocator> = Mutex::new(KStackAllocator {
 	next_va: KSTACK_VA_START,
 });
@@ -113,6 +122,12 @@ pub fn init_kstack_region() -> Option<()> {
  * The allocated memory is guaranteed to be visible in all page tables.
  */
 pub fn alloc_kernel_stack(size: usize) -> Option<VirtAddr> {
+	{
+		let mut free = FREE_STACKS.lock();
+		if let Some(index) = free.iter().position(|(_, bytes)| *bytes == size) {
+			return Some(free.swap_remove(index).0);
+		}
+	}
 	let mut alloc = KSTACK_ALLOC.lock();
 
 	/* Allocate VA space */
@@ -134,34 +149,38 @@ pub fn alloc_kernel_stack(size: usize) -> Option<VirtAddr> {
 	/* Map the pages using PAGE_ALLOC */
 	let pa = crate::PAGE_ALLOC.get()?;
 
+	let mut guard = pa.lock();
+	let crate::PageAllocator {
+		mapper,
+		frame_alloc,
+	} = &mut *guard;
+	let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
 	let n_pages = size / 4096;
 	for i in 0..n_pages {
-		let vaddr = VirtAddr::new(base + (i as u64) * 4096);
-		let page = Page::<Size4KiB>::containing_address(vaddr);
-
-		/* Allocate frame in one lock scope */
-		let frame = {
-			let mut pa_guard = pa.lock();
-			pa_guard.frame_alloc.allocate_frame()?
+		let page = Page::<Size4KiB>::containing_address(VirtAddr::new(base + i as u64 * 4096));
+		let mapped = match frame_alloc.allocate_frame() {
+			Some(frame) => match unsafe { mapper.map_to(page, frame, flags, frame_alloc) } {
+				Ok(flush) => {
+					flush.flush();
+					true
+				}
+				Err(_) => {
+					unsafe { frame_alloc.free_frame(frame) };
+					false
+				}
+			},
+			None => false,
 		};
-
-		/* Map page in another lock scope using unsafe to bypass borrow checker */
-		{
-			let mut pa_guard = pa.lock();
-			let flags =
-				PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
-
-			unsafe {
-				/* Use raw pointers to work around borrow checker limitations */
-				let mapper_ptr: *mut OffsetPageTable = &mut pa_guard.mapper as *mut _;
-				let frame_alloc_ptr: *mut StaticBootFrameAllocator =
-					&mut pa_guard.frame_alloc as *mut _;
-
-				(*mapper_ptr)
-					.map_to(page, frame, flags, &mut *frame_alloc_ptr)
-					.ok()?
-					.flush();
+		if !mapped {
+			/* No task has ever used this reserved range. Roll back only its leaves. */
+			for j in 0..i {
+				let allocated =
+					Page::<Size4KiB>::containing_address(VirtAddr::new(base + j as u64 * 4096));
+				let (frame, flush) = mapper.unmap(allocated).expect("stack rollback");
+				flush.flush();
+				unsafe { frame_alloc.free_frame(frame) };
 			}
+			return None;
 		}
 	}
 

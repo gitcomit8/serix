@@ -89,6 +89,7 @@ pub extern "C" fn ap_init_callback(cpu: &limine::mp::Cpu) -> ! {
 
     /* Enter idle loop — timer interrupts drive preemptive scheduling */
     loop {
+        crate::process::reap_orphans();
         x86_64::instructions::hlt();
     }
 }

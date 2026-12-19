@@ -32,7 +32,7 @@ use util::panic::halt_loop;
 use x86_64::instructions::hlt;
 
 /* Single source of truth for the kernel version shown at boot. */
-pub const VERSION: &str = "0.0.8";
+pub const VERSION: &str = "0.1.0";
 
 /* Limine protocol requests */
 static MMAP_REQ: MemoryMapRequest = MemoryMapRequest::new();
@@ -216,6 +216,7 @@ pub extern "C" fn _start() -> ! {
 
 	/* Idle loop — timer interrupts drive preemptive scheduling */
 	loop {
+		process::reap_orphans();
 		hlt();
 	}
 }

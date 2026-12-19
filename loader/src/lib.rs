@@ -62,7 +62,11 @@ pub fn load_elf(data: &[u8]) -> Result<LoadedImage, &'static str> {
 	let ph_count = header.e_phnum as usize;
 	let ph_size = header.e_phentsize as usize;
 
-	if data.len() < ph_offset + (ph_count * ph_size) {
+	if ph_size < core::mem::size_of::<ProgramHeader>()
+		|| ph_offset
+			.checked_add(ph_count * ph_size)
+			.is_none_or(|end| end > data.len())
+	{
 		return Err("Program headers truncated");
 	}
 
@@ -75,12 +79,28 @@ pub fn load_elf(data: &[u8]) -> Result<LoadedImage, &'static str> {
 		// We only care about LOAD segments
 		if ph.p_type == SegmentType::Load as u32 {
 			// Check bounds
-			if ph.p_offset + ph.p_filesz > data.len() as u64 {
+			if ph.p_memsz < ph.p_filesz
+				|| ph
+					.p_offset
+					.checked_add(ph.p_filesz)
+					.is_none_or(|end| end > data.len() as u64)
+			{
 				return Err("Segment truncated");
 			}
 
 			// Prepare data
-			let mut segment_data = Vec::with_capacity(ph.p_memsz as usize);
+			let address = VirtAddr::try_new(ph.p_vaddr).map_err(|_| "Invalid segment address")?;
+			if ph
+				.p_vaddr
+				.checked_add(ph.p_memsz)
+				.is_none_or(|end| end > 0x0000_8000_0000_0000)
+			{
+				return Err("Segment outside user address space");
+			}
+			let mut segment_data = Vec::new();
+			segment_data
+				.try_reserve_exact(ph.p_memsz as usize)
+				.map_err(|_| "Segment too large")?;
 
 			// Copy file data
 			let start = ph.p_offset as usize;
@@ -92,7 +112,7 @@ pub fn load_elf(data: &[u8]) -> Result<LoadedImage, &'static str> {
 			segment_data.resize(segment_data.len() + zero_fill, 0);
 
 			segments.push(LoadableSegment {
-				virtual_address: VirtAddr::new(ph.p_vaddr),
+				virtual_address: address,
 				size: ph.p_memsz,
 				flags: SegmentFlags {
 					readable: ph.p_flags & PF_R != 0,
@@ -105,7 +125,7 @@ pub fn load_elf(data: &[u8]) -> Result<LoadedImage, &'static str> {
 	}
 
 	Ok(LoadedImage {
-		entry_point: VirtAddr::new(header.e_entry),
+		entry_point: VirtAddr::try_new(header.e_entry).map_err(|_| "Invalid entry address")?,
 		segments,
 	})
 }

@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [v0.1.0] - 2026-12-19
+
+The Live Userspace CLI milestone completes the process lifecycle for the self-contained live ISO introduced in v0.0.9. Init supervises the Ring 3 shell, which launches unprivileged programs using generation-checked handles and scoped executable grants.
+
+### Added
+
+- Physical frame reuse and accounting, user address-space and page-table reclamation on child reap, and a reusable kernel stack pool bounded by peak concurrent tasks.
+- Automatic reclamation of exited orphan tasks and cancelled or partially constructed processes.
+- QEMU lifecycle checks for 50 consecutive program launches on both one and four CPUs, along with shell-fault recovery and daemon startup failures. The local validation recorded zero free-frame drift across both 50-launch runs.
+
+### Fixed
+
+- Prevent kernel tasks from retaining a terminated process's page table. Use the active process address space for file mappings and release mapped frames when unmapping.
+- Roll back incomplete ELF and stack allocations and reject malformed segment bounds.
+- Limit GitHub release notes to the changelog section for the published tag.
+
+## [v0.0.9] - 2026-12-19
+
+This release delivers a self-contained live ISO with init-managed Ring 3 userland, validated in QEMU and on a physical laptop that reaches the `rsh` prompt.
+
 ### Added
 
 - Per-task x87/SSE state: `CPUContext` carries a 512-byte, 16-byte-aligned `FxSaveArea` saved and restored with `fxsave64`/`fxrstor64` on every context switch (`task/src/context_switch.rs`), with compile-time assertions pinning the hand-written struct offsets. `hal::cpu::enable_sse()` clears `CR0.EM`, sets `CR0.MP`, and sets `CR4.OSFXSR`/`CR4.OSXMMEXCPT` on the BSP and on every AP.
@@ -16,6 +36,11 @@
 - Guest power control: `SYS_POWER` (96) issues ACPI shutdown (QEMU Q35 S5 via PM1a 0x604) and reboot (FADT reset register) through `kernel/src/power.rs`, gated behind the new `Rights::POWER`. `ulib` exposes `serix_power`/`PowerAction`; rsh gains `shutdown` and `reboot`, and kshell replaces its triple-fault reboot hack with the same path.
 - QEMU checks for the clear escape sequence, framebuffer pixels after `clear`, a guest reboot and poweroff in `scripts/userland-smoke.py`.
 
+- Generation-checked file and directory handles, relative lookup, scoped executable grants, table-driven syscall authorization, and argv/envp for spawned programs.
+- In-tree Ring 3 `rsh` with external utilities, directory navigation and shell supervision.
+- Framebuffer boot diagnostics and fallback panic reporting for hardware without accessible serial logging.
+- Read-only ext4 payload and writable optional data mounts, with a kernel recovery shell if bootstrap fails.
+
 ### Changed
 
 - Per-CPU current-task tracking: `task::CURRENT_TASKS` (one slot per CPU) replaces the single global `CURRENT_TASK`, and `current_cpu_id()` reads CPUID leaf 1 `EBX[31:24]` instead of `IA32_APIC_BASE`, which holds no APIC id in its low byte — every CPU previously reported id 0 and shared one run queue, one current-task slot, and one TSS stack hook.
@@ -24,15 +49,16 @@
 
 ### Fixed
 
+- Modern hardware boot hangs: corrected the LAPIC timer mask/unmask register and held scheduler preemption until boot diagnostics completed.
+- Logical CPU IDs for SMP scheduling, sparse ext2 reads during ELF loading, and user fault isolation.
+
 - The framebuffer console ignored ANSI control codes, so `clear` left the screen covered. The TTY now tracks escape sequences across writes: `ESC[2J` erases the display, `ESC[H` homes the cursor, and serial receives the same sequence unchanged.
 - `SYSRET` returned with the user *data* selector (`CS = 0x23`) because `Star::write` was given the data selector for the CS field. The first return to Ring 3 raised `#GP` with error `0x20`; the frame dump showed `[0x2009cc, 0x23, 0x10246, 0x7fff…, 0x1b]`.
 - Spawned tasks had empty c-spaces: `init_stdio` minted the stdio capabilities via `find_task_by_id`, which cannot see a child that has not been enqueued yet, so writes to fds 0-2 returned `EBADF`. It now receives the child's `&tcb.cspace` directly, with `CapabilitySpace::insert_with_generation` and `STDIO_GENERATION = 1` preserving generation validation.
 - `kshell` ran with interrupts disabled after the `SYS_EXIT` path switched to it: kernel tasks are resumed by `ret` from `context_switch`, which does not restore RFLAGS, so the shell inherited the syscall path's cleared interrupt flag. The LAPIC timer then stopped on that CPU and every queued task starved behind the shell. It now enables interrupts on entry.
 - Serial output could wedge the machine: `serial_read_byte()` held the `SERIAL_PORT` lock in a window where it could be preempted, and the next task to print spun on that lock from the syscall path, where interrupts are off, so nothing could resume the holder. The read and log-replay paths now hold their locks with interrupts disabled.
 
-## [v0.0.9] - 2026-11-10
-
-### Added
+### Storage and filesystem improvements
 
 - Auto-mount ext4 filesystem at boot: `probe_and_mount()` detects ext4 on `/dev/sda` and mounts at `/mnt` after ext4d daemon is spawned, with RamDir fallback if no filesystem is detected.
 - ext4 HTree index creation: `create_htree_index()` allocates dx_root header and leaf block for new directories; `maybe_convert_to_htree()` automatically converts linear directories when entry count reaches 3.
