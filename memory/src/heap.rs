@@ -6,7 +6,7 @@
  */
 
 use linked_list_allocator::LockedHeap;
-use x86_64::VirtAddr;
+use x86_64::{PhysAddr, VirtAddr};
 use x86_64::structures::paging::{
 	FrameAllocator, Mapper, OffsetPageTable, Page, PageTableFlags, PhysFrame, Size4KiB,
 };
@@ -74,6 +74,7 @@ pub fn init_heap(
 pub struct StaticBootFrameAllocator {
 	next: usize,
 	limit: usize,
+	free_runs: alloc::vec::Vec<(PhysFrame, usize)>,
 }
 
 impl StaticBootFrameAllocator {
@@ -85,6 +86,63 @@ impl StaticBootFrameAllocator {
 		StaticBootFrameAllocator {
 			next: 0,
 			limit: frame_count,
+			free_runs: alloc::vec::Vec::new(),
+		}
+	}
+
+	/*
+	 * alloc_contiguous - Allocate a physically contiguous run of frames
+	 * @pages: Number of 4 KiB pages; must be non-zero
+	 *
+	 * Used for device rings and DMA buffers. The frames are removed from
+	 * BOOT_FRAMES and are not visible to ordinary single-frame allocation.
+	 */
+	pub fn alloc_contiguous(&mut self, pages: usize) -> Option<PhysFrame> {
+		if pages == 0 {
+			return None;
+		}
+		for index in 0..self.free_runs.len() {
+			let (start, count) = self.free_runs[index];
+			if count < pages {
+				continue;
+			}
+			self.free_runs.swap_remove(index);
+			if count > pages {
+				let rest = PhysFrame::containing_address(PhysAddr::new(
+					start.start_address().as_u64() + (pages as u64) * 4096,
+				));
+				self.free_runs.push((rest, count - pages));
+			}
+			return Some(start);
+		}
+		let mut index = self.next;
+		while index + pages <= self.limit {
+			let Some(first) = (unsafe { BOOT_FRAMES[index] }) else {
+				index += 1;
+				continue;
+			};
+			let base = first.start_address().as_u64();
+			let contiguous = (1..pages).all(|offset| {
+				unsafe { BOOT_FRAMES[index + offset] }
+					.map(|frame| frame.start_address().as_u64() == base + (offset as u64) * 4096)
+					.unwrap_or(false)
+			});
+			if contiguous {
+				for offset in 0..pages {
+					unsafe { BOOT_FRAMES[index + offset] = None };
+				}
+				return Some(first);
+			}
+			index += 1;
+		}
+		None
+	}
+
+	/* release_contiguous - Return a DMA run previously taken by alloc_contiguous. */
+	pub unsafe fn release_contiguous(&mut self, start: PhysFrame, pages: usize) {
+		if pages != 0 {
+			// Release into the DMA run list, not the single-frame bump allocator.
+			self.free_runs.push((start, pages));
 		}
 	}
 
