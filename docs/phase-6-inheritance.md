@@ -1,5 +1,7 @@
 # Capability Inheritance Contracts
 
+> Future design contract for fork, clone, exec and close-on-exec. v0.1.0 supports scoped spawn and fresh stdio; descriptor inheritance is the next milestone. See [ROADMAP.md](ROADMAP.md).
+
 This document specifies the contracts for capability inheritance and closure
 during `fork()`/`clone()` and `execve()` syscalls. These contracts are referenced
 by future implementations of process cloning and execution replacement.

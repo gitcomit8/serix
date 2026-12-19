@@ -1,8 +1,8 @@
 # Serix: Long-Term Linux Alternative Roadmap
 
-> **Status snapshot:** 2026-11-13  
+> **Status snapshot:** 2026-12-19
 > **Repository branch audited:** `dev`  
-> **Roadmap baseline:** `docs/ROADMAP.md` (v0.0.9) and `docs/ARCHITECTURE.md`  
+> **Roadmap baseline:** `docs/ROADMAP.md` (v0.1.0) and `docs/ARCHITECTURE.md`
 > **Target architecture:** x86_64 (AMD64)  
 > **Document type:** Strategic product and engineering roadmap — not a release promise.
 
@@ -56,42 +56,44 @@ This section records what the `dev` branch documentation says exists today. A ch
 - [x] Limine MP-based AP bootstrap, per-CPU data through GS_BASE, per-CPU run queues, and SMP operation.
 - [x] Preemptive per-CPU WFQ scheduling and priority inheritance.
 - [x] Task control blocks, asynchronous task infrastructure, context switching, and kernel stacks.
-- [x] Serix-native `SYSCALL`/`SYSRET` entry and a 29-syscall interface documented in the current roadmap.
+- [x] Serix-native `SYSCALL`/`SYSRET` entry and a 35-syscall interface documented in the current roadmap.
 - [x] Ring 3 ELF loading for static `PT_LOAD` binaries and `PT_GNU_STACK`.
 - [x] Per-task capability spaces, capability validation, delegation/revocation primitives, generation checks, and authorization helpers.
 - [x] LES (Least-Elevated Security) policy bridge, Ring 3 `policyd`, TOML policy parsing, hot reload, and an audit ring.
 - [x] VFS, mount table, path resolution, file descriptors, and standard descriptors.
 - [x] FAT32 read/write support, including long file names and Linux image interoperability.
 - [x] Ring 3 `ext4d` daemon with ext4 superblock, group descriptor, inode, extent, directory, read/write, and JBD2/HTree implementation work.
-- [x] Page-cache data structures, LRU/dirty tracking helpers, demand paging, file-backed mappings, and `mmap`/CoW support.
+- [x] Page-cache data structures, LRU/dirty tracking helpers, demand paging, file-backed mappings, and experimental file-backed mmap support.
 - [x] VirtIO-blk driver and byte-oriented VFS block-device integration.
 - [x] PCI enumeration, safe BAR decoding, device class identification, and bounded MSI-X metadata discovery.
 - [x] PS/2 keyboard input and framebuffer/serial console output.
-- [x] Kernel-resident `kshell` with filesystem, logging, policy, mount, and system commands.
+- [x] Kernel-resident recovery `kshell`, init-managed live ISO and Ring 3 `rsh` with scoped external programs.
+- [x] Process page-table/frame reclamation, reusable kernel stacks and orphan cleanup with bounded launch tests.
+- [x] CI boot and userland smoke tests, tag-driven ISO publication.
 - [x] QEMU boot/build workflow documented in the repository.
 
 ### 2.2 Current work is not yet equivalent to a usable Linux replacement
 
 The following limitations are especially important. They should shape engineering priorities more than the number of implemented subsystems.
 
-- [ ] **Physical memory reclamation is incomplete:** the current `StaticBootFrameAllocator` has no general frame deallocation path. This blocks long-running, memory-intensive workloads and safe VM lifecycle management.
+- [ ] **Physical memory reclamation is incomplete:** the current `StaticBootFrameAllocator` supports returning exclusively owned frames, but is capped at 65,536 frames and lacks general shared ownership and full-RAM allocation. This blocks long-running, memory-intensive workloads and safe VM lifecycle management.
 - [ ] **VM correctness and reclamation are incomplete:** TLB shootdown primitives exist, but wiring them into VMA reclamation and related paths remains unfinished.
 - [ ] **Page cache is not integrated end-to-end:** helpers exist, but the FAT32/ext4 paths do not yet use the unified cache and writeback machinery.
-- [ ] **FPU/SSE/AVX task-state management is incomplete:** robust extended processor-state save/restore is required before general userspace workloads can be trusted.
+- [ ] **FPU/SSE/AVX task-state management is incomplete:** eager x87/SSE preservation is implemented; AVX/XSAVE and wider migration correctness remain open.
 - [ ] **Process model is incomplete:** `fork`/`clone`, `execve`, dynamic linking, signals, and full process/thread semantics are not complete.
-- [ ] **Userspace is immature:** `kshell` is Ring 0; the planned Ring 3 `rsh` port, init/service management, and independent userland are not yet complete.
+- [ ] **Userspace is immature:** Ring 3 init and rsh now boot from the portable ISO. Descriptor inheritance, pipelines, native persistence, general service restart and the broader runtime are unfinished.
 - [ ] **Storage reliability is not proven:** ext4 journaling and recovery code exist, but interrupted-write replay, Linux `e2fsck` interoperability, malformed-metadata rejection, and other acceptance tests remain.
 - [ ] **Hardware support is narrow:** VirtIO-blk and PS/2 exist; NVMe, xHCI/USB, HID, Wi-Fi, Bluetooth, audio, GPU acceleration, and broad laptop support are not implemented.
 - [ ] **DMA isolation is absent:** DMAR discovery exists, but IOMMU page tables, per-device DMA domains, and interrupt remapping are not implemented.
 - [ ] **Networking is not implemented:** no completed network driver, TCP/IP stack, socket API, DHCP, DNS, firewall, or ordinary network services.
-- [ ] **Power management is incomplete:** ACPI discovery exists, but robust ACPI shutdown/reboot, CPU idle states, performance states, and thermal management remain.
+- [ ] **Power management is incomplete:** ACPI discovery, Q35 shutdown and compatible FADT reset exist, but broader ACPI shutdown/reboot, CPU idle states, performance states, and thermal management remain.
 - [ ] **No mature application ecosystem:** no stable POSIX layer, libc/dynamic linker stack, package manager, broad native applications, or Linux userspace compatibility.
 - [ ] **No complete graphical desktop:** framebuffer console is not a desktop stack; display, GPU drivers, compositor, audio, and desktop services remain future work.
-- [ ] **Reliability infrastructure is immature:** the current developer notes say there is no automated test suite; systematic CI, stress testing, fuzzing, fault injection, and hardware qualification are required.
+- [ ] **Reliability infrastructure is immature:** CI builds the ISO and runs the automated userland/recovery matrix. Broader stress testing, fuzzing, fault injection and physical qualification are required.
 
 ### 2.3 Repository documentation consistency
 
-The current `docs/ROADMAP.md` identifies the branch as v0.0.9 and was updated 2026-11-13. Other documentation (notably `CLAUDE.md`) contains older status/version statements. Treat the current roadmap and code/tests as the baseline for this tracker, and reconcile stale documentation as part of release hygiene.
+The current roadmap and release notes identify v0.1.0. The [live CLI milestone](USERLAND.md) records the QEMU results and v0.0.9 physical laptop report. Current work prioritizes descriptor inheritance, native persistent storage and wider input support. The following strategic pillars describe subsequent goals.
 
 ---
 

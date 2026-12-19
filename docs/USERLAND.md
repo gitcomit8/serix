@@ -1,20 +1,20 @@
 # Serix Userland
 
-> **Status** · Live Userspace CLI · 2026-12-19 · Portable ISO boot and bounded process lifecycle
+> **Status** · Released v0.1.0 · 2026-12-19 · Portable ISO boot and bounded process lifecycle
 
-This file defines the userland Serix presents on a live boot: the disk layout that carries it, the root layout programs see, the program ABI, who owns boot orchestration, and the exact work remaining before a session is usable.
+This file defines the userland Serix presents on a live boot: the disk layout that carries it, the root layout programs see, the program ABI, who owns boot orchestration, and the completed live session and remaining optional or longer-term work.
 
-The first release target is a self-contained live ISO. Limine loads its packaged GPT image into RAM before entering the kernel. Disk installation follows validation of the portable session on hardware.
+The released v0.1.0 system is a self-contained live ISO. Limine loads its packaged GPT image into RAM before entering the kernel. Disk installation and native hardware storage are subsequent work.
 
 ---
 
-## 1. The goal
+## 1. Completed live CLI goal
 
 > **Boot the live ISO, mount its bundled system image, and land in `rsh`: a shell running in Ring 3, starting unprivileged programs from a read-only ext4 userland, with init owning the boot sequence instead of the kernel.**
 
 The normal boot starts one user process from the ISO module. Ring 3 init launches both daemons and the interactive shell. The Ring 0 kernel shell is reserved for recovery.
 
-### Definition of done
+### Release acceptance criteria
 
 A recorded session that does all of the following on one boot:
 
@@ -137,19 +137,18 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 │   ├── policyd
 │   └── ...
 ├── etc/                  ext4 payload, read-only
-│   ├── motd
 │   └── serix/
 │       └── policy.toml
 ├── boot/                 ext4 payload, read-only, reserved and empty
 ├── dev/                  RAM, writable
-│   ├── null
-│   ├── console
-│   └── sda, sda1, ...    block devices and partitions
+│   ├── live, live1, live2  read-only ISO module and partitions
+│   └── sda, sda1, ...    optional block devices and partitions
 ├── proc/                 pseudo-filesystem, read-only
 │   └── serix/
 │       └── cap-audit
 ├── tmp/                  RAM, writable, cleared on boot
-└── root/                 RAM, writable, cleared on boot
+├── root/                 RAM, writable, cleared on boot
+└── mnt/                  optional ext4 data disk (empty when absent)
 ```
 
 | Path | Backing | Writable | State |
@@ -162,6 +161,7 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 | `/root` | `RamDir` mounted by kernel | yes | live |
 | `/mnt` | data ext4, mounted by init | yes | optional, live |
 | `/dev/null`, `/dev/console` | special inodes | n/a | missing |
+| `/dev/live*` | read-only ISO module and partitions | no | live |
 | `/dev/sda*` | block devices and partitions | device | whole disks plus GPT partitions |
 
 ### Layout rules
@@ -190,9 +190,9 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 | Capability slots | 0 stdin, 1 stdout, 2 stderr, 3 root lookup for ordinary programs. Daemon slots are described in B10. |
 | Open handles | Returned as one opaque `u64` token, presented on every later call (section 11, decision 1) |
 | Descriptor inheritance | Fresh stdio per child. Inheritance is deferred to B9. |
-| Stdio | fd 0 keyboard, fd 1 framebuffer console, fd 2 serial |
+| Stdio | fd 0 keyboard, fd 1 framebuffer console and serial, fd 2 serial |
 | cwd | None in the kernel. `rsh` holds an opendir handle and resolves relative paths itself |
-| Runtime | `ulib`-compatible ABI. `rsh` is built in its own repo and must target this ABI |
+| Runtime | `ulib`-compatible ABI. `rsh` is built in this workspace against the same `ulib` |
 
 Generation 1 is reserved for startup grants. Dynamic handles carry their actual generation. Use `Handle::cap()` to pass a validated token back through the split syscall arguments.
 
@@ -395,7 +395,7 @@ The interactive shell uses `SYS_POWER` (96) with its slot 3 token and an action 
 
 `clear` sends ANSI erase-display and cursor-home sequences to stdout. The serial terminal receives them unchanged. The framebuffer TTY tracks escape sequences across writes and resets its cursor. The smoke test captures QEMU pixels and checks that only the new prompt remains, then requires a second daemon startup after reboot and a successful QEMU exit after shutdown.
 
-Port creation requires CONTROL and writes a slot and generation pair to the output buffer. File mutation takes a METADATA grant and one child name. Mount, unmount, format and policy reload require PLATFORM_ADMIN. The legacy policy reader uses the granted inode and requires a 4096-byte output buffer.
+Port creation requires CONTROL, writes a slot and generation pair to the output buffer, and returns the allocated internal port ID. The port ID by itself is not authorization. File mutation takes a METADATA grant and one child name. Mount, unmount, format and policy reload require PLATFORM_ADMIN. The legacy policy reader uses the granted inode and requires a 4096-byte output buffer.
 
 ### B11 — `ulib` and the `rsh` contract
 

@@ -1,9 +1,9 @@
 name: CI
 
 # Build the whole tree (kernel + userland + live ISO) and prove the
-# image still boots. The repository has no unit-test suite; a QEMU boot that
-# reaches the post-init checkpoints is the project's acceptance signal, so the
-# smoke test is the job's real assertion.
+# image boots to Ring 3 rsh. The QEMU boot smoke and extended userland matrix
+# cover initialization, recovery, authorization and bounded process lifecycle.
+# Host-side library tests are documented separately.
 on:
   push:
     branches:

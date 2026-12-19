@@ -34,7 +34,7 @@ The repository's pinned toolchain is nightly. Existing warnings in other crates 
 
 ## 3. Boot smoke test under QEMU
 
-The normal `make run` target builds the ISO and starts QEMU with four CPUs and the VirtIO block device:
+The normal `make run` target builds the self-contained ISO and starts QEMU with four CPUs. Attach a separate optional fixture for VirtIO storage tests.
 
 ```sh
 make run
@@ -62,13 +62,11 @@ For a one-CPU baseline, use the same build artifacts and run:
 
 ```sh
 qemu-system-x86_64 -cpu max -m 4G -smp 1 -boot d -cdrom serix.iso \
-  -drive file=disk.img,if=none,format=raw,id=x0 \
-  -device virtio-blk-pci,drive=x0,disable-legacy=on,disable-modern=off \
   -device intel-iommu \
   -serial stdio
 ```
 
-For a four-CPU topology check, use `-smp 4` in place of `-smp 1`. Compare the ACPI logical/APIC entries with QEMU's CPU topology, confirm one `[CPU]` line for every vCPU, and verify the system reaches `Serix OS ... ready.` In kshell, run `logs` to review recent serial output and `clear` to clear the framebuffer. APs still start through Limine's MP callback; normal boot does not yet use the kernel INIT/SIPI helper.
+For a four-CPU topology check, use `-smp 4` in place of `-smp 1`. Compare the ACPI logical/APIC entries with QEMU's CPU topology, confirm one `[CPU]` line for every vCPU, and verify the system reaches `rsh> `. In recovery kshell, `logs` reviews recent serial output; in the normal Ring 3 shell, `clear` clears the framebuffer. APs still start through Limine's MP callback; normal boot does not yet use the kernel INIT/SIPI helper.
 
 To exercise the xAPIC fallback, use the same command with `-cpu max,-x2apic -smp 1`. Expected output starts with `xAPIC enabled` and continues through the ACPI diagnostics.
 
@@ -76,6 +74,6 @@ The APIC mode line verifies which register path was selected. AP callback startu
 
 ## 4. Current implementation boundary
 
-ACPI table discovery currently validates RSDP, root SDT, child SDT checksums and bounds, and parses MADT topology, DMAR remapping-unit descriptors, and selected FADT fields. DMAR/FADT are diagnostic only. MADT data is not yet the source of I/O APIC routing or AP startup. The kernel still uses its existing APIC setup and Limine MP callback path.
+ACPI table discovery currently validates RSDP, root SDT, child SDT checksums and bounds, and parses MADT topology, DMAR remapping-unit descriptors, and selected FADT fields. DMAR is diagnostic only. FADT supplies the limited Q35 shutdown and compatible reset controls. MADT data is not yet the source of I/O APIC routing or AP startup. The kernel still uses its existing APIC setup and Limine MP callback path.
 
-Do not use this branch to test IOMMU isolation, Ring 3 NVMe/XHCI drivers, ACPI power transitions, kernel AP startup via INIT/SIPI, or end-to-end TLB shootdown; those Phase 7 deliverables are not implemented yet. x2APIC selection and AP callback startup are QEMU-tested; mailbox acknowledgement behavior is not yet exercised end to end. The roadmap remains unchecked for the end-to-end deliverables.
+Remaining implementation work includes IOMMU isolation, Ring 3 NVMe/XHCI drivers, broad ACPI power transitions, kernel AP startup via INIT/SIPI, or end-to-end TLB shootdown; the full Phase 7 deliverables remain unfinished. x2APIC selection and AP callback startup are QEMU-tested; mailbox acknowledgement behavior is not yet exercised end to end. The roadmap records their current boundaries. For the live CLI, run `make iso data`, `scripts/boot-smoke.sh` and `python3 scripts/userland-smoke.py` (including shell `shutdown`/`reboot` on Q35).

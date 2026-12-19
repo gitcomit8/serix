@@ -1,0 +1,17 @@
+# Ring 3 rsh
+
+> Current implementation: Serix v0.1.0 · 2026-12-19 · `dev`
+
+The workspace shell is built against `../ulib`; `make rsh` builds it and `make iso` includes it under `/usr/bin/rsh`. The live init process stages the shell until both executable directory grants (`/bin`, `/usr/bin`) are ready, then waits and restarts it after exit or fault.
+
+| Command | Behavior |
+|---|---|
+| `pwd`, `cd DIR`, `ls [-i] [DIR]` | Local cwd, directory handles, inode listing |
+| `cat FILE`, `run PROGRAM [ARGS]` or `PROGRAM [ARGS]` | Scoped external invocation and exit status |
+| `echo`, `set`, `get`, `if`, `repeat`, `history` | Shell variables, simple control and command history |
+| `clear` | ANSI erase and home |
+| `exit [code]`, `shutdown`, `reboot` | Exit/restart by init, or authorized supported power transition |
+
+`paths.rs` normalizes local paths without climbing above root, `state.rs` maintains cwd and up to 64 history entries, `tokenizer.rs` parses arguments, `builtins.rs` handles built-ins, and `commands.rs` handles directory operations and native spawn. `echo $?` displays the previous command status. `run missing` reports 127; denied launches return 126. The shell uses fresh descriptors on each spawn. Pipelines, output redirection and descriptor inheritance are the next development milestone. The shell's persistent state uses a reclaiming allocator.
+
+The source originates from the rsh revision named in [payload documentation](../payload/README.md). See bundled [license](LICENSE). Test with `make iso data` and `python3 scripts/userland-smoke.py`.

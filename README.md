@@ -4,6 +4,8 @@ Serix is an experimental x86_64 operating system written in `#![no_std]` Rust. I
 
 ## Live userspace
 
+[Download v0.1.0 ISO](https://github.com/gitcomit8/serix/releases/tag/v0.1.0) · [Release history](CHANGELOG.md)
+
 The v0.1.0 Live Userspace CLI boots a self-contained ISO into Ring 3 `rsh`, supervises the shell with init, and reclaims process memory after exit. The preceding v0.0.9 ISO reached the shell on a physical laptop. See [userland validation](docs/USERLAND.md#b12--lifecycle-and-reclamation) and the [changelog](CHANGELOG.md).
 
 ## Implementation status
@@ -22,7 +24,7 @@ The v0.1.0 Live Userspace CLI boots a self-contained ISO into Ring 3 `rsh`, supe
 | VFS & mount table | **Implemented & Tested in QEMU** | Init replaces the ext2 bootstrap root with read-only ext4 and mounts optional writable data at `/mnt`. Independent mounts preserve `/dev`, `/proc`, `/tmp` and `/root`. |
 | Block layer & partitions | **Implemented & Tested in QEMU** | A table of up to 8 VirtIO-blk devices, each with its own IRQ vector and ISR status address, replaces the old single-device singleton. `fs/src/gpt.rs` validates the GPT header and entry array by CRC32 and rejects corrupt tables whole; `PartitionDev` presents each partition as an offset `BlockDev`. Only the primary GPT is read; overlap checks, MBR fallback, and write-back of partition tables are not implemented. |
 | FAT32 | **Implemented & Tested in QEMU** | BPB parsing, cluster-chain traversal and allocation, 8.3 + LFN directory entries, file read/write, `mkdir`, and `unlink`; images written by Serix were validated with Linux mount interop. |
-| Page cache & mmap | **Partial** | A 256-page LRU page cache is allocated at boot, and VMA demand paging/CoW is handled on page faults. The cache is not yet used by the FAT32/ext4 read/write paths and has no unified writeback. |
+| Page cache & mmap | **Partial** | A 256-page LRU cache is initialized at boot and experimental VMA demand loading uses process-owned frames. The cache is not yet used by the FAT32/ext4 read/write paths and has no unified writeback. |
 | Driver Manager | **Planned / Stubbed** | No userspace driver manager or Ring 3 driver-server framework. VirtIO-blk initialization is orchestrated in kernel code. |
 | BlockDaemon | **Planned / Stubbed** | No BlockDaemon. The VirtIO-blk driver runs in Ring 0 and exposes a VFS block-device inode. |
 | NetDaemon | **Planned / Stubbed** | No network driver, network daemon, or TCP/IP stack. |
@@ -60,7 +62,7 @@ Requirements:
 - `sfdisk` and `mke2fs` for GPT and filesystem construction. The extended QEMU tests also use Python 3, GNU binutils and `debugfs`.
 
 ```sh
-git clone https://github.com/gitcomit8/serix.git
+git clone --branch dev https://github.com/gitcomit8/serix.git
 cd serix
 make run
 ```
@@ -69,12 +71,13 @@ Build with `make iso`. The release artifact is **`serix.iso`**. Write it as a ra
 
 At the framebuffer prompt, try `ls -i /bin`, `run hello Ayaan`, and `exit 7`. Init reports the exit status and starts a new shell. Input currently uses the PS/2 driver. A laptop whose keyboard requires USB HID or I²C input may display the prompt without accepting keystrokes.
 
-Run `scripts/boot-smoke.sh` after building to check ISO-only boot. For keyboard, recovery and optional writable-volume checks, also run `make data` and `python3 scripts/userland-smoke.py`. The default QEMU boot attaches only the ISO. See the [userland layout](payload/README.md).
+Run `make iso data`, `scripts/boot-smoke.sh`, and `python3 scripts/userland-smoke.py` for ISO-only, one/four CPU launch reclamation, keyboard, power, recovery, authorization and optional writable-volume checks. The default QEMU boot attaches only the ISO. See the [userland layout](payload/README.md).
 
-For UEFI testing, the ISO includes Limine's UEFI boot image. Install OVMF from your host distribution and pass its firmware code image using QEMU's `-bios` option; firmware paths vary by distribution.
+For UEFI testing, the ISO includes Limine's UEFI boot image. Install OVMF from your host distribution and boot with its code image and a private writable copy of the firmware variables. Firmware paths vary by distribution. v0.1.0 has passed local OVMF and BIOS boot and both CI runs. The exact v0.1.0 release ISO has yet to be physically qualified.
 
 ## Documentation
 
+- [Complete documentation index](docs/README.md)
 - [Roadmap](docs/ROADMAP.md) — phases, invariants, status, and acceptance checks
 - [Architecture](docs/ARCHITECTURE.md) — privilege split, IPC, and subsystem boundaries
 - [Boot process](docs/BOOT_PROCESS.md)

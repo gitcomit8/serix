@@ -1,5 +1,7 @@
 # Phase 3 & Phase 4 Completion Plan
 
+> Historical v0.0.6 planning baseline. Retained for design rationale and detailed acceptance ideas. See [ROADMAP.md](ROADMAP.md) for current status and [filesystem reference](../fs/README.md) for implementation.
+
 **Current State:** v0.0.6
 **Target:** Complete Phase 3 (Preemptive Scheduling & IPC Hardening) and Phase 4 (Storage & Filesystem Stack)
 

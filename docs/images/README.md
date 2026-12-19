@@ -1,69 +1,11 @@
-# Graphics Documentation Images
+# Graphics documentation images
 
-This directory contains screenshots and visual assets for the graphics subsystem
-documentation (`GRAPHICS_API.md`).
+Capture current Serix framebuffer evidence for the [graphics reference](../GRAPHICS_API.md) and [boot process](../BOOT_PROCESS.md). Screenshots should identify the ISO version, QEMU CPU count and whether BIOS or UEFI firmware was used. No example images are checked into this directory yet.
 
-## Required Images
+Suggested captures: normal `rsh>` prompt, `clear` before/after, bootstrap recovery console, and panic report from a deliberately faulting diagnostic image. Do not invent screenshots of a feature that is not present.
 
-### framebuffer-screen.png
-
-Screenshot showing:
-
-- Blue framebuffer background
-- Colored memory map visualization bars
-- Memory regions (usable, reserved, ACPI, etc.)
-
-To capture: Boot Serix in QEMU and take screenshot after graphics initialization
-
-### console-output.png
-
-Screenshot showing:
-
-- Text console rendering with 8×16 bitmap font
-- Kernel initialization messages
-- System information output (memory, CPU cores, etc.)
-
-To capture: Boot Serix and take screenshot after console text output
-
-### graphics-primitives.png
-
-Screenshot demonstrating:
-
-- Rectangle drawing (filled and outline)
-- Line drawing (diagonal, horizontal, vertical)
-- Pixel plotting
-- Various colors
-
-To capture: Run graphics primitives demo and take screenshot
-
-## Capture Instructions
-
-Using QEMU with Serix:
-
-```bash
-
-## Run QEMU with monitor
+```sh
 make run
-
-
-## In QEMU monitor (Ctrl+Alt+2):
-screendump framebuffer-screen.png
-
-
-## Or use external tools:
-scrot -s framebuffer-screen.png  # Linux with scrot
 ```
 
-Convert to web-friendly format:
-
-```bash
-convert framebuffer-screen.png -resize 800x600 framebuffer-screen.png
-optipng -o7 framebuffer-screen.png
-```
-
-## Image Specifications
-
-- Format: PNG
-- Max width: 800px (for documentation embedding)
-- Compression: Optimized with optipng or similar
-- Color depth: 24-bit RGB
+Switch to the QEMU graphical monitor (typically Ctrl+Alt+2) and use `screendump framebuffer.ppm`. Convert to PNG with an installed image conversion utility. Keep diagnostic text legible and preserve full resolution for crash reports. The automated userland smoke suite also uses QEMU monitor screenshots to assert the framebuffer clear behavior.

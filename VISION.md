@@ -1,11 +1,11 @@
-# Serix: General-Purpose OS Vision, Modern DOS Feature Study, and v0.1.0 Release Plan
+# Serix: General-Purpose OS Vision and Modern DOS Feature Study
 
 > **Document type:** Architecture direction, feature inventory, and release proposal  
 > **Target:** Serix x86-64 / AMD64, `#![no_std]` Rust, Limine boot flow  
-> **Current release baseline supplied by project metadata:** `v0.0.8` (`docs/ROADMAP.md` on `dev` now reports `v0.0.9`)  
+> **Historical release baseline supplied by project metadata:** `v0.0.8` (the roadmap in that historical snapshot reported `v0.0.9`)
 > **Repository snapshot reviewed:** `dev` branch, commit `2550e02567d9db99413c52951604b01e791f7de7` (13 November 2026)  
 > **Strategic objective:** Build a credible general-purpose operating system and long-term Linux alternative
-> **Status:** Proposal — not an assertion that the features below are implemented. Long-horizon direction only: the near-term v0.1.0 milestone is defined in [docs/USERLAND.md](docs/USERLAND.md)
+> **Status:** Historical strategic proposal (November 2026). The v0.1.0 live CLI was released on December 19, 2026. The detailed proposal and original release gates below are retained for context. The actual release definition and next milestones are in [userland](docs/USERLAND.md) and [roadmap](docs/ROADMAP.md).
 
 ## Contents
 
@@ -32,7 +32,7 @@
 - [Part III — Recommended v0.1.0 definition](#part-iii--recommended-v010-definition)
   - [17. What v0.1.0 should mean](#17-what-v010-should-mean)
   - [18. v0.1.0 release gates](#18-v010-release-gates--split-priority-matrix)
-  - [19. End-to-end demonstration](#19-the-v010-end-to-end-demonstration)
+  - [19. End-to-end demonstration](#19-the-v01-end-to-end-demonstration)
   - [20. Implementation sequence](#20-recommended-implementation-sequence)
   - [21. Long-range roadmap](#21-long-range-roadmap-toward-a-credible-general-purpose-os)
   - [22. Decisions to make now](#22-decisions-to-make-now)

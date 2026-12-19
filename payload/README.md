@@ -1,5 +1,7 @@
 # Live ISO system image
 
+> Current release v0.1.0 · 2026-12-19
+
 `make payload` builds `payload.img` (96 MiB, GPT), the build intermediate that carries
 the userland described in [docs/USERLAND.md](../docs/USERLAND.md). It is
 packaged as `/boot/payload.img` inside the ISO. Limine loads the 96 MiB into RAM and the kernel exposes the bytes read-only at `/dev/live`. Distribute only `serix.iso`.
@@ -66,4 +68,4 @@ The image builder places `init` and `ext4d` on ext2 and `policyd`, `rsh`, `hello
 
 The persistent 64 MiB `data.img` has one journal-free ext4 partition starting at sector 2048. Use `DATA_IMG` to choose another file. Init selects the first supported ext4 partition on another GPT disk. Without one, the shell still starts. The legacy `disk.img` and `gpt.img` fixtures are separate.
 
-Run `python3 scripts/userland-smoke.py` after `make iso data` for keyboard, mount and recovery checks on disposable images.
+Run `python3 scripts/userland-smoke.py` after `make iso data` for keyboard, mount, recovery, and repeated process reclamation checks on disposable images.

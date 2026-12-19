@@ -1,5 +1,7 @@
 # Phase 6.2+ Completion Plan
 
+> Historical Phase 6 implementation proposal. The v0.1.0 dispatcher and generation-checked ABI are documented in [docs/KERNEL_API.md](docs/KERNEL_API.md); current remaining work is in [docs/ROADMAP.md](docs/ROADMAP.md).
+
 ## Summary
 
 Complete Phase 6.2–6.4 and the Phase 6 security review. Phase 7 is out of scope, but this plan defines the security contracts Phase 7 must consume.

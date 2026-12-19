@@ -206,3 +206,7 @@ Before submitting, please ensure:
 
 **If yes, estimated availability:**
 [e.g., "Can start next week, 10-15 hours per week available"]
+
+## Milestone and acceptance
+
+<!-- Identify the roadmap area and a repeatable test or successful user-visible outcome. -->

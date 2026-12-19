@@ -43,6 +43,7 @@ Before you begin, ensure you have the following installed:
 - **QEMU**: `qemu-system-x86_64` for testing
 - **xorriso**: For ISO image creation
 - **Git**: For version control
+- **C compiler, sfdisk, e2fsprogs, GNU binutils and Python 3**: Limine, live/data image creation and smoke tests
 
 ### First Steps
 
@@ -55,7 +56,7 @@ Before you begin, ensure you have the following installed:
 2. **Clone Your Fork**
 
    ```bash
-   git clone https://github.com/YOUR_USERNAME/serix.git
+   git clone --branch dev https://github.com/YOUR_USERNAME/serix.git
    cd serix
    ```
 
@@ -75,9 +76,11 @@ Before you begin, ensure you have the following installed:
 
 ## Development Setup
 
+The active development branch is `dev`. The maintainer currently works exclusively on `dev` until further notice. Release promotion and tags are separate, explicitly authorized operations.
+
 ### Repository Structure
 
-The Serix kernel is organized as a Cargo workspace with multiple crates:
+The workspace has 22 crates; see the [complete workspace documentation index](docs/README.md). Key crates include:
 
 | Crate | Purpose |
 | ------- | --------- |
@@ -103,7 +106,7 @@ The Serix kernel is organized as a Cargo workspace with multiple crates:
 cargo build --release --manifest-path kernel/Cargo.toml --target x86_64-unknown-none
 
 
-## Build bootable ISO (includes kernel + init + Limine)
+## Build bootable ISO (includes kernel, Limine and ext2/ext4 userland)
 make iso
 
 
@@ -251,16 +254,17 @@ qemu-system-x86_64 -cdrom serix.iso -serial stdio -m 4G \
   - Heap allocation before `init_heap()`
 - **QEMU monitor**: Press `Ctrl-A C` to access QEMU monitor
 
-### No Automated Tests Yet
+### Automated validation
 
-The kernel is currently validated by:
+```sh
+make iso data
+scripts/boot-smoke.sh serix.iso boot-smoke.log 120
+python3 scripts/userland-smoke.py
+```
 
-- Booting in QEMU
-- Verifying serial console output shows initialization messages
-- Checking blue framebuffer appears
-- Testing keyboard and timer interrupts work
+CI runs both smoke scripts on pushes and PRs. The userland matrix tests iso-only boot, optional storage, 50 sequential starts on one and four CPUs with bounded frames, shell/daemon faults, stale capability rejection, framebuffer clear and Q35 power. Use `RESPAWNS=50` for additional shell restarts. Run host unit tests with the host target from outside the workspace as described in [USERLAND.md](docs/USERLAND.md#reproducing-b7-and-b10-checks). ACPI tests are documented in [PHASE_7_TESTING.md](docs/PHASE_7_TESTING.md). Include the actual commands/results and relevant hardware limitations in PR descriptions.
 
-Automated testing infrastructure is planned for the future (see roadmap).
+For release work, update the kernel version and `CHANGELOG.md` matching the tag. GitHub Actions builds `serix.iso` and extracts only that release's notes. Do not publish a release without maintainer authorization.
 
 ## Commit Guidelines
 
@@ -329,12 +333,12 @@ build instructions, and commit message format.
 
 ### Before Submitting
 
-1. **Create a feature branch from `dev`**:
+1. **Synchronize your fork’s `dev` branch**:
 
    ```bash
-   git checkout dev
-   git pull origin dev
-   git checkout -b feature/my-new-feature
+   git switch dev
+   git fetch upstream dev
+   git merge --ff-only upstream/dev
    ```
 
 2. **Make your changes** following the code style guidelines
@@ -367,7 +371,7 @@ build instructions, and commit message format.
 1. **Push to your fork**:
 
    ```bash
-   git push origin feature/my-new-feature
+   git push origin dev
    ```
 
 2. **Create Pull Request** on GitHub with base branch `dev`
@@ -378,7 +382,7 @@ build instructions, and commit message format.
    - List testing performed
    - Note any breaking changes
 
-4. **Ensure CI passes** (when available)
+4. **Ensure CI passes**
 
 5. **Address review feedback** promptly
 
@@ -398,26 +402,23 @@ build instructions, and commit message format.
 1. **Update your local repository**:
 
    ```bash
-   git checkout main
-   git pull upstream main
+   git switch dev
+   git fetch upstream dev
+   git merge --ff-only upstream/dev
    ```
 
-2. **Delete your feature branch** (optional):
-
-   ```bash
-   git branch -d feature/my-new-feature
-   ```
 
 ## Areas to Contribute
 
 Based on the [roadmap](docs/ROADMAP.md), here are areas where contributions are welcome:
 
-### High Priority (Phase 4-5 - Current Focus)
+### Current Focus
 
-- **Ext4 daemon hardening**: HTree directories, `rmdir` semantics, journaling (JBD2)
-- **LES policy daemon**: TOML config, hot-reload, audit log pagination
-- **Capability delegation**: Userspace `grant()` syscall, child cspace inheritance
-- **Mount table enhancements**: Auto-mount root filesystem at boot, multi-filesystem layouts
+- **Descriptor inheritance**: shared open-file references and explicit child grants, shell redirection and pipelines.
+- **Native storage**: NVMe read/write validation on disposable devices and reliable GPT/Ext4 persistence.
+- **USB input**: xHCI and HID keyboard support.
+- **Ext4 daemon hardening**: journaling, HTree, writable hardlinks and Linux interoperability.
+- **Process and memory**: shared-frame ownership, robust SMP and generalized lifecycle tests.
 
 ### Medium Priority (Phase 5-6)
 

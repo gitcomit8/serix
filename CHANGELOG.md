@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Documentation
+
+- Reconcile the v0.1.0 architecture, native ABI, boot flow, memory ownership, hardware and subsystem references with the released implementation and test evidence.
+- Document the `dev`-only workflow and the next milestone for descriptor inheritance, persistent storage and USB input.
+
 ## [v0.1.0] - 2026-12-19
 
 The Live Userspace CLI milestone completes the process lifecycle for the self-contained live ISO introduced in v0.0.9. Init supervises the Ring 3 shell, which launches unprivileged programs using generation-checked handles and scoped executable grants.

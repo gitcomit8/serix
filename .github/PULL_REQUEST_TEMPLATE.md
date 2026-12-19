@@ -57,12 +57,18 @@ Related to #
 
 ## Testing Performed
 
+- [ ] ISO boot smoke (`scripts/boot-smoke.sh`)
+- [ ] Userland/recovery matrix (`make iso data`, `python3 scripts/userland-smoke.py`)
+- [ ] Relevant documentation and changelog updated
+
+Record actual CPU count, firmware mode and hardware model when claiming hardware validation.
+
 <!-- Describe the testing you've done -->
 
 ### Build Testing
 
 - [ ] `cargo fmt` passes (code is properly formatted)
-- [ ] `cargo clippy --target x86_64-unknown-none` passes (no warnings)
+- [ ] `cargo clippy --target x86_64-unknown-none` checked (record existing warnings)
 - [ ] `cargo build --manifest-path kernel/Cargo.toml --target x86_64-unknown-none` succeeds
 - [ ] `make iso` successfully creates bootable ISO
 

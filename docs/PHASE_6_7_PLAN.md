@@ -1,5 +1,7 @@
 # Phase 6 & Phase 7 Completion Plan
 
+> Historical v0.0.6 planning baseline. Retained for design rationale and future acceptance requirements. Current ABI and hardware status are in [KERNEL_API.md](KERNEL_API.md), [PHASE_7_TESTING.md](PHASE_7_TESTING.md) and [ROADMAP.md](ROADMAP.md).
+
 **Current State:** v0.0.6
 **Target:** Complete Phase 6 (Security Bridge & Capability Enforcement) and Phase 7 (Hardware Enablement)
 

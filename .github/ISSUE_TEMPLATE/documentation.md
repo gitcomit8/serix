@@ -131,3 +131,7 @@ Before submitting, please ensure:
 - [ ] Yes, with guidance on structure/style
 - [ ] No, but I can review proposed changes
 - [ ] No, just reporting the issue
+
+## Version / source
+
+<!-- Identify the release, branch, file and inaccurate statement. Link relevant code or validation evidence if available. -->

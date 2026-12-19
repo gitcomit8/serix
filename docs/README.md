@@ -1,93 +1,52 @@
-# Serix Kernel Documentation
+# Serix documentation
 
-This directory contains comprehensive technical documentation for the Serix hybrid-kernel operating system.
+Current release [v0.1.0](https://github.com/gitcomit8/serix/releases/tag/v0.1.0) · 2026-12-19 · Development on `dev`.
 
-## Core Documentation
+## Start here
 
-### System Architecture
+- [README and build/run](../README.md) — requirements, portable ISO and interactive commands.
+- [Architecture](ARCHITECTURE.md) — subsystem and privilege boundaries.
+- [Boot process](BOOT_PROCESS.md) — firmware through init and recovery.
+- [Memory layout](MEMORY_LAYOUT.md) — virtual regions, allocation and task cleanup.
+- [Native kernel and user API](KERNEL_API.md) — capability arguments, 35 syscall numbers and return values.
+- [Userland](USERLAND.md) — live disk layout, services, scope of the ABI and acceptance results.
+- [Interrupt handling](INTERRUPT_HANDLING.md), [HAL API](HAL_API.md), [graphics API](GRAPHICS_API.md).
+- [Roadmap](ROADMAP.md), [long-term roadmap](LINUX_REPLACEMENT_ROADMAP.md), [vision](../VISION.md), [v1.0 checklist](CHECKLIST_v1.md).
+- [Contributing](../CONTRIBUTING.md), [agent guidance](../CLAUDE.md), [release changelog](../CHANGELOG.md).
 
-- **[Architecture Overview](ARCHITECTURE.md)** - High-level system design, ring model, subsystem organization, and crate map
-- **[Boot Process](BOOT_PROCESS.md)** - Detailed boot sequence from firmware to userspace
-- **[Memory Layout](MEMORY_LAYOUT.md)** - Virtual and physical memory organization
-- **[Roadmap](ROADMAP.md)** - Development roadmap, milestones, and implementation status
+## Workspace reference
 
-### Hardware & Interrupts
+| Package | Documentation |
+|---|---|
+| kernel | [Startup, syscalls, process and recovery](../kernel/README.md) |
+| acpi | [ACPI parsing](../acpi/README.md) |
+| apic | [APIC/timer/IPI](../apic/README.md) |
+| capability | [C-space, authorization, audit](../capability/README.md) |
+| drivers | [PCI and VirtIO](../drivers/README.md) |
+| ext4d | [Ext4 daemon](../ext4d/README.md) |
+| fs | [Filesystems/block devices](../fs/README.md) |
+| fs/user | [Userspace library feature split](../fs/user/README.md) |
+| graphics | [Framebuffer TTY](../graphics/README.md) |
+| hal | [Hardware abstraction](../hal/README.md) |
+| idt | [Exception/IRQ registration](../idt/README.md) |
+| ipc | [Port routing](../ipc/README.md) |
+| ipc_types | [Message layout](../ipc_types/README.md) |
+| keyboard | [PS/2 input](../keyboard/README.md) |
+| loader | [ELF parser](../loader/README.md) |
+| memory | [Page and frame management](../memory/README.md) |
+| policyd | [Policy service](../policyd/README.md) |
+| rsh | [Interactive shell](../rsh/README.md) |
+| task | [Scheduler and context switch](../task/README.md) |
+| ulib | [Native user library](../ulib/README.md) |
+| util | [Fatal and halt utilities](../util/README.md) |
+| vfs | [INode, mount and cache abstraction](../vfs/README.md) |
 
-- **[Interrupt Handling](INTERRUPT_HANDLING.md)** - IDT, APIC, and interrupt flow
-- **[HAL API](HAL_API.md)** - Hardware abstraction layer interface
+The [payload build](../payload/README.md) is the disk image reference. [Phase 7 testing](PHASE_7_TESTING.md) documents platform discovery tests and [image capture](images/README.md) documents gathering framebuffer evidence.
 
-### APIs & Interfaces
+## Historical designs and proposed features
 
-- **[Kernel API](KERNEL_API.md)** - Syscall interface, argument conventions, and usage
-- **[Graphics API](GRAPHICS_API.md)** - Framebuffer operations and console
+- [Phase 3/4 plan](PHASE_3_4_PLAN.md), [Phase 6/7 plan](PHASE_6_7_PLAN.md) and [Phase 6 implementation proposal](../PHASE_6_IMPLEMENTATION.md) preserve the older plans and acceptance ideas. Use the current roadmap to determine completion.
+- [Capability inheritance contracts](phase-6-inheritance.md) specify planned fork/clone/exec behavior. Current native spawn gives new standard streams; B9 is next.
+- [Vision](../VISION.md) preserves the original design interview and feature study. The completed v0.1.0 gates are documented in USERLAND.md.
 
-### Development
-
-- **[Contributing](../CONTRIBUTING.md)** - Code style, build procedures, and PR process
-
-## Module Documentation
-
-Each subsystem has its own README with implementation details:
-
-| Module | Description | Documentation |
-| ------ | ----------- | ------------- |
-| **kernel** | Entry point, syscalls, GDT, kshell, LES bridge | [kernel/README.md](../kernel/README.md) |
-| **memory** | Page tables, heap, frame allocator, kstack, VMA | [memory/README.md](../memory/README.md) |
-| **hal** | Hardware abstraction (serial, CPU, I/O ports) | [hal/README.md](../hal/README.md) |
-| **apic** | APIC interrupt controller (LAPIC, I/O APIC, timer) | [apic/README.md](../apic/README.md) |
-| **idt** | Interrupt descriptor table | [idt/README.md](../idt/README.md) |
-| **graphics** | Framebuffer console, drawing primitives | [graphics/README.md](../graphics/README.md) |
-| **task** | Async task executor, scheduler, WFQ | [task/README.md](../task/README.md) |
-| **capability** | Capability-based security system | [capability/](../capability/README.md) |
-| **ipc** | Port-based IPC, message passing | [ipc/README.md](../ipc/README.md) |
-| **vfs** | Virtual filesystem, mount table | [vfs/README.md](../vfs/README.md) |
-| **fs** | Filesystem drivers (FAT32, ext2, ext4) | [fs/README.md](../fs/README.md) |
-| **drivers** | Device drivers (VirtIO, PCI) | [drivers/README.md](../drivers/README.md) |
-| **keyboard** | PS/2 keyboard driver | [keyboard/README.md](../keyboard/README.md) |
-| **util** | Utility functions, panic handler | [util/README.md](../util/README.md) |
-
-## Quick Navigation
-
-### Getting Started
-
-1. New to Serix? Start with the [main README](../README.md)
-2. Want to contribute? Read [CONTRIBUTING.md](../CONTRIBUTING.md)
-3. Understand the architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
-4. Understand the boot process: [BOOT_PROCESS.md](BOOT_PROCESS.md)
-5. Learn the memory layout: [MEMORY_LAYOUT.md](MEMORY_LAYOUT.md)
-
-### Developer References
-
-- Building and testing: See [README.md - Building](../README.md#building)
-- Code style guidelines: See [CONTRIBUTING.md - Code Style](../CONTRIBUTING.md#code-style-guidelines)
-- Syscall reference: [KERNEL_API.md](KERNEL_API.md)
-- Hardware interaction: [HAL_API.md](HAL_API.md)
-
-### Architecture Deep Dives
-
-- System architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
-- How interrupts work: [INTERRUPT_HANDLING.md](INTERRUPT_HANDLING.md)
-- Memory management: [MEMORY_LAYOUT.md](MEMORY_LAYOUT.md)
-- Graphics system: [GRAPHICS_API.md](GRAPHICS_API.md)
-
-## External Resources
-
-- **Limine Bootloader Protocol**: [GitHub - Limine Protocol](https://github.com/limine-bootloader/limine/blob/trunk/PROTOCOL.md)
-- **OSDev Wiki**: [https://wiki.osdev.org](https://wiki.osdev.org)
-- **Intel x86_64 Manual**: [Intel® 64 and IA-32 Architectures Software Developer Manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
-- **AMD64 Architecture**: [AMD64 Architecture Programmer's Manual](https://www.amd.com/en/support/tech-docs)
-
-## Documentation Standards
-
-All documentation in this repository follows:
-
-- **GitHub Flavored Markdown** syntax
-- **ATX-style headings** (using `#` symbols)
-- **Fenced code blocks** with language identifiers
-- **Consistent linking** for cross-references
-
-For detailed documentation guidelines, see [CONTRIBUTING.md](../CONTRIBUTING.md).
-
-## License
-
-All documentation is licensed under GNU General Public License v3.0. See [LICENSE](../LICENSE) file.
+Keep implementation references aligned with code and indicate whether a feature has been implemented, tested, or remains proposed. Include reproducible commands and avoid treating historical diagrams as current behavior. Documentation follows the repository licensing notice in [LICENSE](../LICENSE).
