@@ -2,6 +2,10 @@
 
 Serix is an experimental x86_64 operating system written in `#![no_std]` Rust. It uses a Limine boot flow, a Ring 0 kernel, and a small Ring 3 userspace. See the [development roadmap](docs/ROADMAP.md) for work organized around boot and runtime invariants.
 
+## Live userspace
+
+The v0.1.0 Live Userspace CLI boots a self-contained ISO into Ring 3 `rsh`, supervises the shell with init, and reclaims process memory after exit. The preceding v0.0.9 ISO reached the shell on a physical laptop. See [userland validation](docs/USERLAND.md#b12--lifecycle-and-reclamation) and the [changelog](CHANGELOG.md).
+
 ## Implementation status
 
 “Implemented & Tested in QEMU” means the capability has an implementation and its documented QEMU validation has passed. “Partial” means some path exists but the named subsystem or its acceptance criteria are incomplete. “Planned / Stubbed” means there is no complete runnable implementation.
@@ -13,7 +17,7 @@ Serix is an experimental x86_64 operating system written in `#![no_std]` Rust. I
 | SMP AP startup | **Implemented & Tested in QEMU** | Limine MP starts AP callbacks; APs initialize per-CPU state, per-CPU WFQ run queues, and priority inheritance, then enter the idle loop. Maximum configured per-CPU slots: 16; work stealing is not validated. |
 | PCI enumeration | **Implemented & Tested in QEMU** | Configuration-space scan enumerates PCI devices, supplies VirtIO block discovery, and provides bounded MSI-X layout metadata for NVMe/xHCI inventory. MSI-X is not enabled or assigned, and there is no hotplug or resource manager. |
 | ACPI | **Partial** | RSDP/root-table validation plus MADT, FADT, and DMAR decoding are used for boot-time topology discovery. FADT supplies the reset register and QEMU Q35 power control port. APIC routing and IOMMU programming remain separate. |
-| Capability enforcement | **Partial** | Per-task capability spaces with `(slot, generation)` references, a central per-syscall authorization table, transitive revocation, validation epochs, and a bounded audit ring at `/proc/serix/cap-audit`. File, memory, and IPC send/receive paths validate authority; process-control and port-creation paths are not fully gated yet. |
+| Capability enforcement | **Partial** | Per-task capability spaces with `(slot, generation)` references, a central per-syscall authorization table, transitive revocation, validation epochs, and a bounded audit ring at `/proc/serix/cap-audit`. Protected syscalls validate authority before dispatch; scoped spawn and service grants constrain launch privileges. |
 | LES policy bridge | **Implemented & Tested in QEMU** | Explicit allow/deny path rules from `/etc/serix/policy.toml` are evaluated in-kernel; unmatched paths and no-policy boots default to allow. `policyd` answers queries when no local snapshot is loaded, and `SYS_POLICY_RELOAD` swaps snapshots transactionally. Audit pagination and device/IPC rules are pending. |
 | VFS & mount table | **Implemented & Tested in QEMU** | Init replaces the ext2 bootstrap root with read-only ext4 and mounts optional writable data at `/mnt`. Independent mounts preserve `/dev`, `/proc`, `/tmp` and `/root`. |
 | Block layer & partitions | **Implemented & Tested in QEMU** | A table of up to 8 VirtIO-blk devices, each with its own IRQ vector and ISR status address, replaces the old single-device singleton. `fs/src/gpt.rs` validates the GPT header and entry array by CRC32 and rejects corrupt tables whole; `PartitionDev` presents each partition as an offset `BlockDev`. Only the primary GPT is read; overlap checks, MBR fallback, and write-back of partition tables are not implemented. |

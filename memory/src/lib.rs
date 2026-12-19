@@ -39,6 +39,13 @@ pub struct PageAllocator {
 pub static PAGE_ALLOC: Once<Mutex<PageAllocator>> = Once::new();
 
 static HHDM_OFFSET: Once<VirtAddr> = Once::new();
+static KERNEL_ROOT: Once<PhysFrame> = Once::new();
+
+pub fn kernel_root() -> PhysFrame {
+	*KERNEL_ROOT
+		.get()
+		.expect("kernel page table not initialized")
+}
 
 pub fn set_hhdm_offset(offset: VirtAddr) {
 	HHDM_OFFSET.call_once(|| offset);
@@ -60,6 +67,7 @@ pub fn init_page_allocator(
 	mapper: OffsetPageTable<'static>,
 	frame_alloc: StaticBootFrameAllocator,
 ) {
+	KERNEL_ROOT.call_once(|| Cr3::read().0);
 	PAGE_ALLOC.call_once(|| {
 		Mutex::new(PageAllocator {
 			mapper,
@@ -179,4 +187,40 @@ pub unsafe fn create_mapper(pml4_frame: PhysFrame, offset: VirtAddr) -> OffsetPa
 	let virt = offset + phys;
 	let table = &mut *(virt.as_mut_ptr() as *mut PageTable);
 	OffsetPageTable::new(table, offset)
+}
+
+/* destroy_user_page_table - Reclaim an inactive, exclusively owned user address space.
+ * The upper half belongs to the shared kernel and is never traversed.
+ * All user mappings currently own individual 4 KiB frames; shared frame
+ * ownership will require reference counting before this contract changes.
+ */
+pub unsafe fn destroy_user_page_table(root: PhysFrame, allocator: &mut StaticBootFrameAllocator) {
+	use x86_64::structures::paging::PageTableFlags;
+
+	unsafe fn reclaim_table(
+		frame: PhysFrame,
+		level: usize,
+		entries: usize,
+		allocator: &mut StaticBootFrameAllocator,
+	) {
+		let table = unsafe {
+			&mut *(hhdm_offset() + frame.start_address().as_u64()).as_mut_ptr::<PageTable>()
+		};
+		for entry in table.iter_mut().take(entries) {
+			if !entry.flags().contains(PageTableFlags::PRESENT) {
+				continue;
+			}
+			let child = entry.frame().expect("unexpected huge user mapping");
+			entry.set_unused();
+			if level == 1 {
+				unsafe { allocator.free_frame(child) };
+			} else {
+				unsafe { reclaim_table(child, level - 1, 512, allocator) };
+			}
+		}
+		unsafe { allocator.free_frame(frame) };
+	}
+
+	assert_ne!(Cr3::read().0, root, "cannot reclaim active address space");
+	unsafe { reclaim_table(root, 4, 256, allocator) };
 }

@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [v0.1.0] - 2026-12-19
+
+The Live Userspace CLI milestone completes the process lifecycle for the self-contained live ISO introduced in v0.0.9. Init supervises the Ring 3 shell, which launches unprivileged programs using generation-checked handles and scoped executable grants.
+
+### Added
+
+- Physical frame reuse and accounting, user address-space and page-table reclamation on child reap, and a reusable kernel stack pool bounded by peak concurrent tasks.
+- Automatic reclamation of exited orphan tasks and cancelled or partially constructed processes.
+- QEMU lifecycle checks for 50 consecutive program launches on both one and four CPUs, along with shell-fault recovery and daemon startup failures.
+
+### Fixed
+
+- Prevent kernel tasks from retaining a terminated process's page table. Use the active process address space for file mappings and release mapped frames when unmapping.
+- Roll back incomplete ELF and stack allocations and reject malformed segment bounds.
+- Limit GitHub release notes to the changelog section for the published tag.
+
 ## [v0.0.9] - 2026-12-19
 
 This release delivers a self-contained live ISO with init-managed Ring 3 userland, validated in QEMU and on a physical laptop that reaches the `rsh` prompt.

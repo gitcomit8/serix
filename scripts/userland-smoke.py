@@ -141,8 +141,29 @@ def test_console_power(work):
     print("PASS serial and framebuffer clear, guest reboot and poweroff", flush=True)
 
 
+def test_reclamation(work, cpus):
+    with guest(work, [], cpus) as (expect, monitor):
+        expect("rsh> ")
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.connect(str(monitor))
+            monitor_reply(mon)
+            free_counts = []
+            for n in range(2, 52):
+                keyboard(mon, "run hello Ayaan")
+                text = expect("rsh> ", n)
+                assert "Hello, Ayaan! argc=2" in text.split("rsh> ")[-2]
+                reclaimed = re.findall(r"\[reap\] pid=\d+ free_frames=(\d+)", text)
+                assert len(reclaimed) == n - 1, text[-1000:]
+                free_counts.append(int(reclaimed[-1]))
+            assert max(free_counts) - min(free_counts) <= 4, free_counts
+            print(f"PASS {cpus} CPU reclamation: 50 starts, free frames "
+                  f"{min(free_counts)}..{max(free_counts)}", flush=True)
+
+
 def test(work):
     test_console_power(work)
+    for cpus in (1, 4):
+        test_reclamation(work, cpus)
     with guest(work, []) as (expect, monitor):
         boot = expect("rsh> ")
         assert boot.count("[SPAWN]") == 4 and "kshell" not in boot
@@ -213,10 +234,13 @@ def test(work):
                    input=b".global _start\n_start: ud2\n")
     subprocess.run(["ld", "-Ttext=0x200000", "-o", crash, work / "crash.o"], check=True)
     with guest(work, [], iso=image_with_module(work, replace_file(work, "/usr/bin/rsh", crash, root=True))) as (expect, _):
-        expect("rsh exited 132, restarting", 2)
+        text = expect("rsh exited 132, restarting", 3)
+        counts = [int(n) for n in re.findall(r"\[reap\] pid=\d+ free_frames=(\d+)", text)]
+        assert len(counts) >= 3 and max(counts) - min(counts) <= 4, counts
     print("PASS user fault and respawn", flush=True)
     with guest(work, [], iso=image_with_module(work, replace_file(work, "/sbin/ext4d", crash))) as (expect, _):
         assert "ext4d unavailable" in expect("recovery kshell ready")
+        expect("[reap]", 2)
     print("PASS daemon failure before readiness", flush=True)
 
 

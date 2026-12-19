@@ -123,7 +123,14 @@ pub unsafe extern "C" fn kshell_task() -> ! {
  * Serial (COM1) is checked second as a fallback for -serial stdio mode.
  */
 fn read_byte() -> u8 {
+	let mut last_reap = apic::timer::ticks();
+	crate::process::reap_orphans();
 	loop {
+		let now = apic::timer::ticks();
+		if now != last_reap {
+			crate::process::reap_orphans();
+			last_reap = now;
+		}
 		x86_64::instructions::interrupts::enable();
 
 		if let Some(b) = keyboard::pop_key() {
@@ -664,7 +671,7 @@ pub fn spawn_kshell() -> Result<u64, &'static str> {
 	let mut ctx = task::CPUContext::default();
 	ctx.rsp = kstack.as_u64();
 	ctx.rip = kshell_task as u64;
-	ctx.cr3 = 0; /* 0 = keep kernel CR3 */
+	ctx.cr3 = memory::kernel_root().start_address().as_u64();
 	ctx.cs = 0x08;
 	ctx.ss = 0x10;
 	ctx.rflags = 0x202;

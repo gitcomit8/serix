@@ -23,6 +23,53 @@ use x86_64::structures::paging::{
 
 /* User stack size; the argument block must fit inside it (see build_arg_block) */
 const USER_STACK_SIZE: u64 = 16384;
+const PROCESS_KSTACK_SIZE: usize = 1024 * 1024;
+
+/* Children of exited parents are reaped by the local CPU after exit. */
+static ORPHANS: Mutex<alloc::collections::BTreeSet<u64>> =
+	Mutex::new(alloc::collections::BTreeSet::new());
+
+pub fn orphan_children(children: &[u64]) {
+	ORPHANS.lock().extend(children.iter().copied());
+}
+
+pub fn reap_orphans() {
+	x86_64::instructions::interrupts::without_interrupts(|| {
+		loop {
+			let mut orphans = ORPHANS.lock();
+			let Some(zombie) = task::scheduler::take_orphan_zombie(|t| {
+				t.parent_id == 0 || orphans.contains(&t.id.0)
+			}) else {
+				break;
+			};
+			let mut dead = zombie.lock();
+			orphans.remove(&dead.id.0);
+			drop(orphans);
+			reclaim_process(&mut dead);
+		}
+	});
+}
+
+/* reclaim_process - Release the resources of a task that can never run again. */
+pub fn reclaim_process(task: &mut task::TaskCB) {
+	crate::fd::cleanup(task.id.0);
+	let space = task.cspace.lock();
+	let store = capability::global_cap_store().lock();
+	for (_, id, _) in space.iter() {
+		store.remove(id);
+	}
+	drop(store);
+	drop(space);
+	if let Some(root) = task.pml4_frame.take() {
+		let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
+		unsafe { memory::destroy_user_page_table(root, &mut allocator.frame_alloc) };
+		let free = allocator.frame_alloc.free_count();
+		drop(allocator);
+		unsafe { memory::kstack::recycle_kernel_stack(task.kstack, PROCESS_KSTACK_SIZE) };
+		task.kstack = VirtAddr::zero();
+		hal::serial_println!("[reap] pid={} free_frames={}", task.id.0, free);
+	}
+}
 
 /*
  * user_entry_trampoline - Ring 0 → Ring 3 bridge for newly spawned tasks
@@ -59,12 +106,13 @@ pub unsafe extern "C" fn user_entry_trampoline() -> ! {
  */
 pub unsafe fn map_segment(
 	mapper: &mut (impl Mapper<Size4KiB> + Translate),
-	allocator: &mut impl FrameAllocator<Size4KiB>,
+	allocator: &mut memory::heap::StaticBootFrameAllocator,
 	segment: &LoadableSegment,
 	phys_offset: VirtAddr,
-) {
-	use x86_64::structures::paging::mapper::MapToError;
-
+) -> Result<(), &'static str> {
+	if segment.size == 0 {
+		return Ok(());
+	}
 	let start = segment.virtual_address;
 	let end = start + segment.size;
 	let start_page = Page::<Size4KiB>::containing_address(start);
@@ -85,24 +133,19 @@ pub unsafe fn map_segment(
 				/* Overlapping ELF segments may require adding permissions on an existing page. */
 				mapper
 					.update_flags(page, flags)
-					.expect("map_segment: update_flags failed")
+					.map_err(|_| "spawn: segment flag update failed")?
 					.flush();
 				(frame, false)
 			} else {
-				let new_frame = allocator.allocate_frame().expect("OOM during segment load");
+				let new_frame = allocator.allocate_frame().ok_or("spawn: OOM segment")?;
 				match mapper.map_to(page, new_frame, flags, allocator) {
-					Ok(f) => {
-						f.flush();
-						(new_frame, true)
+					Ok(flush) => flush.flush(),
+					Err(_) => {
+						unsafe { allocator.free_frame(new_frame) };
+						return Err("spawn: segment mapping failed");
 					}
-					Err(MapToError::PageAlreadyMapped(_)) => {
-						let phys = mapper
-							.translate_addr(page.start_address())
-							.expect("map_segment: mapped page missing translation");
-						(PhysFrame::containing_address(phys), false)
-					}
-					Err(e) => panic!("map_segment: {:?}", e),
 				}
+				(new_frame, true)
 			};
 
 		let frame_virt = phys_offset + frame.start_address().as_u64();
@@ -137,6 +180,7 @@ pub unsafe fn map_segment(
 			);
 		}
 	}
+	Ok(())
 }
 
 /*
@@ -149,9 +193,9 @@ pub unsafe fn map_segment(
  */
 pub unsafe fn allocate_user_stack(
 	mapper: &mut impl Mapper<Size4KiB>,
-	allocator: &mut impl FrameAllocator<Size4KiB>,
+	allocator: &mut memory::heap::StaticBootFrameAllocator,
 	phys_offset: VirtAddr,
-) -> VirtAddr {
+) -> Result<VirtAddr, &'static str> {
 	let stack_top = VirtAddr::new(0x0000_7FFF_FFFF_F000);
 	let stack_bottom = stack_top - USER_STACK_SIZE;
 
@@ -161,14 +205,18 @@ pub unsafe fn allocate_user_stack(
 		PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
 
 	for page in Page::range_inclusive(start_page, end_page) {
-		let frame = allocator.allocate_frame().expect("OOM: user stack");
-		if let Ok(r) = mapper.map_to(page, frame, flags, allocator) {
-			r.flush();
+		let frame = allocator.allocate_frame().ok_or("spawn: OOM user stack")?;
+		match mapper.map_to(page, frame, flags, allocator) {
+			Ok(flush) => flush.flush(),
+			Err(_) => {
+				unsafe { allocator.free_frame(frame) };
+				return Err("spawn: stack mapping failed");
+			}
 		}
 		let ptr = (phys_offset + frame.start_address().as_u64()).as_mut_ptr::<u8>();
 		ptr.write_bytes(0, 4096);
 	}
-	stack_top
+	Ok(stack_top)
 }
 
 /*
@@ -306,7 +354,11 @@ pub fn cancel_pending(parent: u64) {
 		.is_some_and(|t| t.lock().parent_id == parent)
 	{
 		let task = pending.take().unwrap();
-		crate::fd::cleanup(task.lock().id.0);
+		let mut task = task.lock();
+		if let Some(parent) = task::scheduler::current_task_arc() {
+			parent.lock().children.retain(|&id| id != task.id.0);
+		}
+		reclaim_process(&mut task);
 	}
 }
 
@@ -368,7 +420,10 @@ pub fn spawn_inode(
 	if size == 0 {
 		return Err("spawn: ELF is empty");
 	}
-	let mut data: Vec<u8> = vec![0u8; size];
+	let mut data = Vec::new();
+	data.try_reserve_exact(size)
+		.map_err(|_| "spawn: ELF too large")?;
+	data.resize(size, 0);
 	let mut off = 0usize;
 	while off < size {
 		let n = inode.read(off, &mut data[off..]);
@@ -380,6 +435,15 @@ pub fn spawn_inode(
 
 	/* 2. Parse ELF segments */
 	let image = loader::load_elf(&data)?;
+	let image_end = memory::vma::MMAP_START;
+	if image.segments.iter().any(|seg| {
+		seg.virtual_address
+			.as_u64()
+			.checked_add(seg.size)
+			.is_none_or(|end| end > image_end)
+	}) {
+		return Err("spawn: segment outside user image range");
+	}
 
 	/* 3-6. Build address space under PAGE_ALLOC lock */
 	let phys_offset = memory::hhdm_offset();
@@ -395,35 +459,39 @@ pub fn spawn_inode(
 				.ok_or("spawn: OOM creating PML4")?
 		};
 
-		let mut user_mapper = unsafe { memory::create_mapper(pml4, phys_offset) };
-
-		for seg in &image.segments {
-			unsafe {
-				map_segment(
-					&mut user_mapper,
-					&mut alloc_guard.frame_alloc,
-					seg,
-					phys_offset,
-				);
+		let user_rsp = (|| {
+			let mut user_mapper = unsafe { memory::create_mapper(pml4, phys_offset) };
+			for seg in &image.segments {
+				unsafe {
+					map_segment(
+						&mut user_mapper,
+						&mut alloc_guard.frame_alloc,
+						seg,
+						phys_offset,
+					)?;
+				}
 			}
-		}
-
-		let ust = unsafe {
-			allocate_user_stack(&mut user_mapper, &mut alloc_guard.frame_alloc, phys_offset)
+			let ust = unsafe {
+				allocate_user_stack(&mut user_mapper, &mut alloc_guard.frame_alloc, phys_offset)?
+			};
+			let (user_rsp, arg_block) = build_arg_block(ust, argv, envp)?;
+			unsafe { write_stack_bytes(&user_mapper, phys_offset, user_rsp, &arg_block)? };
+			Ok(user_rsp)
+		})();
+		let user_rsp = match user_rsp {
+			Ok(rsp) => rsp,
+			Err(error) => {
+				unsafe { memory::destroy_user_page_table(pml4, &mut alloc_guard.frame_alloc) };
+				return Err(error);
+			}
 		};
+		drop(alloc_guard);
 
-		/* Lay out argc/argv/envp before the address space leaves our hands:
-		 * writing them needs the stack frames, which only the mapper knows. */
-		let (user_rsp, arg_block) = build_arg_block(ust, argv, envp)?;
-		unsafe {
-			write_stack_bytes(&user_mapper, phys_offset, user_rsp, &arg_block)?;
-		}
-
-		drop(alloc_guard); /* release before kernel stack alloc */
-
-		/* Allocate kernel stack from dedicated fixed range (always mapped) */
-		let ks =
-			memory::kstack::alloc_kernel_stack(1024 * 1024).ok_or("spawn: OOM kernel stack")?;
+		let Some(ks) = memory::kstack::alloc_kernel_stack(PROCESS_KSTACK_SIZE) else {
+			let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
+			unsafe { memory::destroy_user_page_table(pml4, &mut allocator.frame_alloc) };
+			return Err("spawn: OOM kernel stack");
+		};
 
 		(pml4, user_rsp, ks)
 	};
@@ -471,46 +539,57 @@ pub fn spawn_inode(
 	 * STDIN_CAP and STDOUT_CAP resolve correctly. */
 	crate::fd::init_stdio(child_id, &tcb.cspace);
 
-	/* Only kernel-launched init receives mount authority and delegable ports. */
-	use capability::Rights;
-	use fs::ext4::ipc::{EXT4_REQ_PORT, EXT4_REPLY_BASE};
-	let init = parent_id == 0 && path == "/sbin/init";
-	let mut rights = Rights::LOOKUP;
-	let mut volumes = [None, None];
-	let mut node = vfs::lookup_path("/").ok_or("no root")?;
-	if init {
-		tcb.name = "init";
-		rights = rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL;
-	} else if path == "/usr/bin/rsh" {
-		rights = rights | Rights::WAIT | Rights::POWER;
-	} else if path == "/sbin/ext4d" {
-		grant_bootstrap_ipc(&mut tcb, EXT4_REQ_PORT, Rights::RECV)?;
-		grant_bootstrap_ipc(&mut tcb, EXT4_REPLY_BASE, Rights::SEND)?;
-		/* Pin only the requested partition, read-only, in slot 5. */
-		let dev = fs::lookup_block_device(argv.get(1).ok_or("missing ext4 device")?)
-			.ok_or("unknown ext4 device")?;
-		volumes[0] = Some(dev.clone());
-		volumes[1] = argv.get(2).and_then(|path| fs::lookup_block_device(path));
-		node = Arc::new(fs::BlockDevINode(dev));
-		rights = Rights::READ | Rights::SEEK;
-	} else if path == "/sbin/policyd" {
-		node=vfs::lookup_path("/etc/serix/policy.toml").ok_or("missing policy")?;
-		rights=Rights::READ;
-		grant_bootstrap_ipc(&mut tcb, 0x5000, Rights::RECV)?;
-		grant_bootstrap_ipc(&mut tcb, 0x5001, Rights::SEND)?;
-	}
-	crate::fd::grant_inode(&tcb, node, rights)?;
-	if volumes[0].is_some() {
-		if let Some(dev) = &volumes[1] {
-			crate::fd::grant_inode(&tcb, Arc::new(fs::BlockDevINode(dev.clone())),
-				Rights::READ | Rights::WRITE | Rights::SEEK)?;
+	let setup = (|| {
+		/* Only kernel-launched init receives mount authority and delegable ports. */
+		use capability::Rights;
+		use fs::ext4::ipc::{EXT4_REPLY_BASE, EXT4_REQ_PORT};
+		let init = parent_id == 0 && path == "/sbin/init";
+		let mut rights = Rights::LOOKUP;
+		let mut volumes = [None, None];
+		let mut node = vfs::lookup_path("/").ok_or("no root")?;
+		if init {
+			tcb.name = "init";
+			rights =
+				rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL;
+		} else if path == "/usr/bin/rsh" {
+			rights = rights | Rights::WAIT | Rights::POWER;
+		} else if path == "/sbin/ext4d" {
+			grant_bootstrap_ipc(&mut tcb, EXT4_REQ_PORT, Rights::RECV)?;
+			grant_bootstrap_ipc(&mut tcb, EXT4_REPLY_BASE, Rights::SEND)?;
+			/* Pin only the requested partition, read-only, in slot 5. */
+			let dev = fs::lookup_block_device(argv.get(1).ok_or("missing ext4 device")?)
+				.ok_or("unknown ext4 device")?;
+			volumes[0] = Some(dev.clone());
+			volumes[1] = argv.get(2).and_then(|path| fs::lookup_block_device(path));
+			node = Arc::new(fs::BlockDevINode(dev));
+			rights = Rights::READ | Rights::SEEK;
+		} else if path == "/sbin/policyd" {
+			node = vfs::lookup_path("/etc/serix/policy.toml").ok_or("missing policy")?;
+			rights = Rights::READ;
+			grant_bootstrap_ipc(&mut tcb, 0x5000, Rights::RECV)?;
+			grant_bootstrap_ipc(&mut tcb, 0x5001, Rights::SEND)?;
 		}
-		*fs::ext4::DEVICES.lock() = volumes;
-	}
-	if init {
-		for port in [EXT4_REQ_PORT, EXT4_REPLY_BASE, 0x5000, 0x5001] {
-			grant_bootstrap_ipc(&mut tcb, port, Rights::SEND | Rights::RECV)?;
+		crate::fd::grant_inode(&tcb, node, rights)?;
+		if volumes[0].is_some() {
+			if let Some(dev) = &volumes[1] {
+				crate::fd::grant_inode(
+					&tcb,
+					Arc::new(fs::BlockDevINode(dev.clone())),
+					Rights::READ | Rights::WRITE | Rights::SEEK,
+				)?;
+			}
+			*fs::ext4::DEVICES.lock() = volumes;
 		}
+		if init {
+			for port in [EXT4_REQ_PORT, EXT4_REPLY_BASE, 0x5000, 0x5001] {
+				grant_bootstrap_ipc(&mut tcb, port, Rights::SEND | Rights::RECV)?;
+			}
+		}
+		Ok(())
+	})();
+	if let Err(error) = setup {
+		reclaim_process(&mut tcb);
+		return Err(error);
 	}
 
 	/* 11. Register child in parent's children list */
@@ -554,15 +633,22 @@ fn grant_bootstrap_ipc(
 		cspace.iter().find_map(|(_, id, _)| {
 			let record = store.lookup(id)?;
 			match record.cap_type {
-				capability::CapabilityType::IpcPort { port_id: id, .. } if id == port_id => Some(record),
+				capability::CapabilityType::IpcPort { port_id: id, .. } if id == port_id => {
+					Some(record)
+				}
 				_ => None,
 			}
 		})
-	}.ok_or("bootstrap: IPC root capability missing")?;
+	}
+	.ok_or("bootstrap: IPC root capability missing")?;
 	let child_record = capability::global_cap_store()
 		.lock()
 		.delegate_checked(source.id, rights, 0, apic::timer::ticks())
 		.map_err(|_| "bootstrap: unable to delegate IPC capability")?;
-	child.cspace.lock().insert_with_generation(child_record.id, false, 1).ok_or("bootstrap: C-space full")?;
+	child
+		.cspace
+		.lock()
+		.insert_with_generation(child_record.id, false, 1)
+		.ok_or("bootstrap: C-space full")?;
 	Ok(())
 }

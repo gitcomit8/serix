@@ -14,10 +14,9 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use spin::Mutex;
-use x86_64::structures::paging::{FrameAllocator, Mapper, PageTableFlags as Flags, Size4KiB};
 use x86_64::VirtAddr;
+use x86_64::structures::paging::{FrameAllocator, Mapper, Size4KiB};
 
-use crate::heap::{HEAP_ALLOCATOR, StaticBootFrameAllocator};
 use crate::PAGE_ALLOC;
 use crate::PAGE_SIZE;
 use crate::hhdm_offset;
@@ -67,8 +66,8 @@ impl VmaPermissions {
  */
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MappingType {
-	Private,  /* MAP_PRIVATE — CoW */
-	Shared,   /* MAP_SHARED — write-through */
+	Private, /* MAP_PRIVATE — CoW */
+	Shared,  /* MAP_SHARED — write-through */
 }
 
 /* ------------------------------------------------------------------ */
@@ -138,14 +137,15 @@ impl Vma {
  *
  * Uses a BTreeMap keyed by start address for efficient lookup.
  */
+#[derive(Clone)]
 pub struct VmaManager {
-	pub maps: Mutex<BTreeMap<u64, Vma>>,
+	pub maps: Arc<Mutex<BTreeMap<u64, Vma>>>,
 }
 
 impl VmaManager {
 	pub fn new() -> Self {
 		Self {
-			maps: Mutex::new(BTreeMap::new()),
+			maps: Arc::new(Mutex::new(BTreeMap::new())),
 		}
 	}
 
@@ -162,13 +162,15 @@ impl VmaManager {
 	 */
 	pub fn find_vma(&self, addr: VirtAddr) -> Option<Vma> {
 		let maps = self.maps.lock();
-		maps.range(..addr.as_u64() + 1).next_back().and_then(|(_, vma)| {
-			if vma.contains(addr) {
-				Some(vma.clone())
-			} else {
-				None
-			}
-		})
+		maps.range(..addr.as_u64() + 1)
+			.next_back()
+			.and_then(|(_, vma)| {
+				if vma.contains(addr) {
+					Some(vma.clone())
+				} else {
+					None
+				}
+			})
 	}
 
 	/*
@@ -222,19 +224,21 @@ pub fn get_vma_manager() -> Option<&'static VmaManager> {
  * allocate_vma_region - Find a free region in userspace for a VMA
  *
  * Userspace is 0x0000_0000_0000_0000 to 0x0000_8000_0000_0000 (128 TiB).
- * We allocate from the bottom up, aligned to 4 KiB.
+ * A dedicated region above the ELF image and below the user stack is aligned to 4 KiB.
  *
  * Uses the given VMA manager to find gaps.
  *
  * Returns the start address, or None if no space available.
  */
+pub const MMAP_START: u64 = 0x0000_4000_0000_0000;
+
 pub fn allocate_vma_region(manager: &VmaManager, size: usize) -> Option<VirtAddr> {
 	/* Align size to 4 KiB */
-	let aligned_size = (size + 0xFFF) & !0xFFF;
+	let aligned_size = size.checked_add(0xFFF)? & !0xFFF;
 
 	/* Userspace start */
-	let start = VirtAddr::new(0x0000_0000_0010_0000); /* 1 MiB, leave room for binary */
-	let end = VirtAddr::new(0x0000_7FFF_FFFF_F000); /* 128 TiB - page */
+	let start = VirtAddr::new(MMAP_START);
+	let end = VirtAddr::new(0x0000_7FFF_FFFF_B000); /* below user stack */
 
 	/* Find first gap that fits */
 	let mut next_free = start.as_u64();
@@ -249,7 +253,7 @@ pub fn allocate_vma_region(manager: &VmaManager, size: usize) -> Option<VirtAddr
 			}
 		}
 		if vma.end.as_u64() > next_free {
-			next_free = vma.end.as_u64();
+			next_free = (vma.end.as_u64() + 0xFFF) & !0xFFF;
 		}
 	}
 
@@ -274,41 +278,28 @@ pub fn map_file_page(
 ) -> Result<(), &'static str> {
 	use x86_64::structures::paging::{Page, PageTableFlags as Flags};
 
-	/* Allocate a physical frame */
-	let page_alloc = PAGE_ALLOC.get().ok_or("page allocator not initialized")?;
-	let frame = {
-		let mut alloc = page_alloc.lock();
-		alloc
-			.frame_alloc
-			.allocate_frame()
-			.ok_or("no free frames")?
-	};
-
-	/* Build page table flags */
-	let mut flags = Flags::PRESENT;
+	let mut alloc = PAGE_ALLOC
+		.get()
+		.ok_or("page allocator not initialized")?
+		.lock();
+	let mut mapper = unsafe { crate::init_offset_page_table(hhdm_offset()) };
+	let page = Page::<Size4KiB>::containing_address(vaddr);
+	let frame = alloc.frame_alloc.allocate_frame().ok_or("no free frames")?;
+	let mut flags = Flags::PRESENT | Flags::USER_ACCESSIBLE;
 	if perms.allows_write() {
 		flags |= Flags::WRITABLE;
 	}
-	flags |= Flags::USER_ACCESSIBLE;
-
-	/* Map the page */
-	let page = Page::<x86_64::structures::paging::Size4KiB>::containing_address(vaddr);
-	let mut alloc = page_alloc.lock();
-	/* Use raw pointers to avoid double mutable borrow of `alloc` */
-	let mapper_ptr = &mut alloc.mapper as *mut x86_64::structures::paging::OffsetPageTable<'static>;
-	let frame_alloc_ptr = &mut alloc.frame_alloc as *mut StaticBootFrameAllocator;
-	unsafe {
-		(*mapper_ptr)
-			.map_to(page, frame, flags, &mut *frame_alloc_ptr)
-			.map_err(|_| "failed to map page")?;
+	if !perms.allows_exec() {
+		flags |= Flags::NO_EXECUTE;
 	}
-
-	/* Copy data into the frame */
-	let hhdm = hhdm_offset();
-	let frame_virt = hhdm + frame.start_address().as_u64();
-	let frame_ptr = frame_virt.as_mut_ptr::<u8>();
-	unsafe {
-		core::ptr::copy_nonoverlapping(page_data.as_ptr(), frame_ptr, crate::PAGE_SIZE);
+	let ptr = (hhdm_offset() + frame.start_address().as_u64()).as_mut_ptr::<u8>();
+	unsafe { core::ptr::copy_nonoverlapping(page_data.as_ptr(), ptr, PAGE_SIZE) };
+	match unsafe { mapper.map_to(page, frame, flags, &mut alloc.frame_alloc) } {
+		Ok(flush) => flush.flush(),
+		Err(_) => {
+			unsafe { alloc.frame_alloc.free_frame(frame) };
+			return Err("failed to map page");
+		}
 	}
 
 	Ok(())
@@ -317,15 +308,8 @@ pub fn map_file_page(
 /*
  * page_fault_handler - Handle page faults for mmap'd pages
  *
- * When a page fault occurs on a VMA-backed address, this function
- * handles demand paging and copy-on-write:
- *
- * - Shared mapping + read fault: demand-load page from backing inode
- * - Shared mapping + write fault: map writable (page should already exist
- *   from upfront SYS_MMAP mapping)
- * - Private mapping + read fault: demand-load page as read-only
- * - Private mapping + write fault: CoW — allocate private frame, copy
- *   original page data, mark writable
+ * Demand-load an independently owned page from the backing inode with the
+ * VMA permissions. Shared mappings are initially populated by SYS_MMAP.
  *
  * The vma_mgr parameter must be the caller's locked reference to the
  * VMA manager. This avoids a cycle between memory and task crates.
@@ -344,17 +328,15 @@ pub fn handle_page_fault(
 		return Err("write to read-only mapping");
 	}
 
-	/* CoW path: private mapping on write */
-	if vma.mapping_type == MappingType::Private && write {
-		return cow_fault(&vma, addr);
-	}
+	/* Each demand-loaded page has its own physical frame. */
 
 	/* Shared or private-read: demand-load from backing inode */
 	let backing = vma
 		.backing_inode
 		.as_ref()
 		.ok_or("no backing inode for demand load")?;
-	let page_offset_in_file = (addr.as_u64() - vma.start.as_u64() + vma.file_offset) as usize;
+	let page_offset_in_file =
+		((addr.as_u64() & !0xFFF) - vma.start.as_u64() + vma.file_offset) as usize;
 	let mut page_data = [0u8; crate::PAGE_SIZE];
 	let n = backing.read(page_offset_in_file, &mut page_data);
 	if n == 0 {
@@ -363,57 +345,17 @@ pub fn handle_page_fault(
 	map_file_page(addr, &page_data, vma.perms)
 }
 
-/*
- * cow_fault - Copy-on-write page fault handler
- *
- * On write fault for a MAP_PRIVATE mapping, allocate a new private frame,
- * read original page data from the backing inode, and map the new frame
- * writable.
- */
-fn cow_fault(vma: &Vma, addr: VirtAddr) -> Result<(), &'static str> {
-	/* Allocate a new private frame */
-	let page_alloc = PAGE_ALLOC.get().ok_or("page allocator not initialized")?;
-	let frame = {
-		let mut alloc = page_alloc.lock();
-		alloc
-			.frame_alloc
-			.allocate_frame()
-			.ok_or("no free frames")?
-	};
-
-	/* Read original page data from backing inode */
-	let backing = vma
-		.backing_inode
-		.as_ref()
-		.ok_or("no backing inode for CoW")?;
-	let page_offset_in_file = (addr.as_u64() - vma.start.as_u64() + vma.file_offset) as usize;
-	let mut page_data = [0u8; crate::PAGE_SIZE];
-	let n = backing.read(page_offset_in_file, &mut page_data);
-	if n == 0 {
-		return Err("EOF during CoW fault");
+/* unmap_region - Release private frames in the current task's VMA. */
+pub fn unmap_region(vma: &Vma) {
+	use x86_64::structures::paging::Page;
+	let mut alloc = PAGE_ALLOC.get().unwrap().lock();
+	let mut mapper = unsafe { crate::init_offset_page_table(hhdm_offset()) };
+	let start = Page::<Size4KiB>::containing_address(vma.start);
+	let end = Page::<Size4KiB>::containing_address(vma.end - 1u64);
+	for page in Page::range_inclusive(start, end) {
+		if let Ok((frame, flush)) = mapper.unmap(page) {
+			flush.flush();
+			unsafe { alloc.frame_alloc.free_frame(frame) };
+		}
 	}
-
-	/* Map the new frame writable */
-	let page = x86_64::structures::paging::Page::<Size4KiB>::containing_address(addr);
-	let page_alloc = PAGE_ALLOC.get().ok_or("page allocator not initialized")?;
-	let mut alloc = page_alloc.lock();
-	let mut flags = Flags::PRESENT | Flags::WRITABLE | Flags::USER_ACCESSIBLE;
-
-	let mapper_ptr = &mut alloc.mapper as *mut x86_64::structures::paging::OffsetPageTable<'static>;
-	let frame_alloc_ptr = &mut alloc.frame_alloc as *mut StaticBootFrameAllocator;
-	unsafe {
-		(*mapper_ptr)
-			.map_to(page, frame, flags, &mut *frame_alloc_ptr)
-			.map_err(|_| "failed to map CoW page")?;
-	}
-
-	/* Copy page data into the new frame */
-	let hhdm = hhdm_offset();
-	let frame_virt = hhdm + frame.start_address().as_u64();
-	let frame_ptr = frame_virt.as_mut_ptr::<u8>();
-	unsafe {
-		core::ptr::copy_nonoverlapping(page_data.as_ptr(), frame_ptr, crate::PAGE_SIZE);
-	}
-
-	Ok(())
 }

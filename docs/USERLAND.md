@@ -1,6 +1,6 @@
 # Serix Userland
 
-> **Status** · B4 and B5 verified in QEMU · 2026-12-18 · Live Userspace CLI
+> **Status** · Live Userspace CLI · 2026-12-19 · Portable ISO boot and bounded process lifecycle
 
 This file defines the userland Serix presents on a live boot: the disk layout that carries it, the root layout programs see, the program ABI, who owns boot orchestration, and the exact work remaining before a session is usable.
 
@@ -326,7 +326,7 @@ rsh> exit 7
 rsh>
 ```
 
-The matrix also boots with one CPU, boots with and without optional storage, changes bootstrap files on private copies and injects invalid-opcode faults into the shell and daemon. A guest probe checks write isolation, data readback and rejection of unprivileged mounts and policy reloads. Fifty additional restarts exercise child reaping. Physical frames and kernel stacks still accumulate (B12).
+The matrix also boots with one CPU, boots with and without optional storage, changes bootstrap files on private copies and injects invalid-opcode faults into the shell and daemon. A guest probe checks write isolation, data readback and rejection of unprivileged mounts and policy reloads. The reclamation matrix exercises fifty consecutive launches on one and four CPUs and repeated shell faults (B12). The v0.0.9 ISO also reached `rsh` on a physical laptop.
 
 ### B6 — ext4 hardlinks
 
@@ -403,18 +403,11 @@ The workspace shell uses `../ulib` for entry, arguments, I/O, directory handles,
 
 ### B12 — Lifecycle and reclamation
 
-**State.** Exit closes descriptors and pushes a zombie; `SYS_WAIT` drops the `TaskCB`. Address spaces, page tables, user pages, and kernel stacks are never freed; the frame allocator has no free operation.
+**State.** Exit closes descriptors and records a zombie. `SYS_WAIT` releases the inactive child's lower-half page tables and owned user frames, then returns the exit status. Orphaned tasks are reaped on the local CPU after they switch away. Failed ELF mapping, argument construction, kernel stack mapping and capability setup roll back their resources.
 
-**Why it blocks.** Init restarts the shell forever and the shell starts a process per command, so leaks accumulate without bound.
+The boot frame allocator returns released physical frames to its available list. Kernel stacks are recycled as intact shared mappings of the same size, avoiding cross-CPU invalidations. Their reserved memory is bounded by peak concurrent process count. Kernel tasks use the permanent kernel page table. File-backed mappings use the active user page table and unmap releases owned frames.
 
-**Work.**
-
-- [ ] A minimal `free_frame` path: teardown cannot reclaim anything without one. A full reclaiming allocator (coalescing, accounting) is not required for v0.1.0.
-- [ ] Tear down the PML4 hierarchy, user mappings, and kernel stack at reap or exit; the orphan path must reach it too.
-- [ ] Measure frames across fifty starts; publish the number.
-- [ ] Handle a crashed shell without leaking its address space before restart.
-
-**Done when.** Fifty starts and one shell crash leave free frames within a documented bound, with no zombie entries.
+**Acceptance.** `python3 scripts/userland-smoke.py` runs 50 consecutive `hello` launches with one CPU and four CPUs. Each launch must produce one reap record, and the difference between the highest and lowest free-frame count must be at most four frames. Three consecutive shell faults must also be reaped within the same frame bound. The recovery path checks daemon and init reclamation. The current allocator is still limited to the boot frame pool, and general SMP task migration, shared-frame ownership and returning idle kernel-stack pool pages to the physical allocator are subsequent work.
 
 ---
 
@@ -445,7 +438,7 @@ rustc --edition 2024 --test rsh/src/tokenizer.rs -o /tmp/rsh-tokens
 /tmp/rsh-tokens
 ```
 
-The host matrix checks correct and incorrect object classes and rights, stale generations, revocation and expiry. The restart test checks continued operation. Frame reclamation remains B12.
+The host matrix checks correct and incorrect object classes and rights, stale generations, revocation and expiry. The restart test checks continued operation. The B12 reclamation test additionally checks frame accounting.
 
 ### B13 — Extended CPU state (x87/SSE)
 
@@ -481,7 +474,7 @@ Ordered for independently demonstrable checkpoints. Each step ends in a bootable
 | 9 | B12 address-space teardown | 5 | Bounded frames over fifty starts |
 | 10 | B9 inheritance, B6 hardlinks | 6 | Optional for v0.1.0 |
 
-The live shell exercises the current path-based ABI. Relative handles, descriptor inheritance and bounded address-space teardown remain separate milestones.
+The live shell exercises relative handles, scoped spawn, and bounded address-space teardown. Descriptor inheritance and writable-volume hardlink accounting remain follow-up work.
 
 **Step 2 before step 3** is deliberate: `MS_RDONLY` is what keeps a wrong write from destroying the payload image during discovery testing.
 
