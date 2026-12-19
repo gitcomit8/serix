@@ -32,6 +32,15 @@ pub struct UserArg {
 	pub len: u64,
 }
 
+/* SpawnFdRequest - One explicit child descriptor mapping or close entry. */
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SpawnFdRequest {
+	pub parent_token: u64,
+	pub child_slot: u64,
+	pub rights: u64,
+}
+
 /* Argument-vector limits; each string and the total are capped so a caller
  * cannot make the kernel walk unbounded user memory. */
 const MAX_ARG_COUNT: usize = 64;
@@ -668,15 +677,15 @@ extern "C" fn syscall_dispatcher(
 		}
 		SYS_SPAWN => {
 			let (dir, rights, _) = authorized.unwrap();
-			let mut req = [0u64; 9];
-			if !matches!(arg4, 48 | 72) {
+			let mut req = [0u64; 12];
+			if !matches!(arg4, 48 | 72 | 96) {
 				return ERRNO_EINVAL;
 			}
 			let bytes = unsafe { core::slice::from_raw_parts_mut(req.as_mut_ptr().cast(), arg4 as usize) };
 			if let Err(e) = copy_from_user(arg3, bytes) {
 				return e;
 			}
-			let [ptr, len, av, ac, ev, ec, stdin, stdout, stderr] = req;
+			let [ptr, len, av, ac, ev, ec, stdin, stdout, stderr, map_ptr, map_count, result_ptr] = req;
 			let path = match copy_user_string(ptr, len as usize) {
 				Ok(p) => p,
 				Err(e) => return e,
@@ -708,6 +717,26 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EINVAL;
 			}
 			let mut streams = [None, None, None];
+			if map_count > 16 {
+				return ERRNO_EINVAL;
+			}
+			if map_count > 0 && !is_user_accessible(result_ptr as *const u8, map_count as usize * 8) {
+				return ERRNO_EFAULT;
+			}
+			let mut map_entries = alloc::vec::Vec::new();
+			if map_count > 0 {
+				let map_bytes = map_count as usize * core::mem::size_of::<SpawnFdRequest>();
+				if !is_user_accessible(map_ptr as *const u8, map_bytes) {
+					return ERRNO_EFAULT;
+				}
+				map_entries.resize(map_count as usize, SpawnFdRequest { parent_token: 0, child_slot: 0, rights: 0 });
+				let dst = unsafe {
+					core::slice::from_raw_parts_mut(map_entries.as_mut_ptr() as *mut u8, map_bytes)
+				};
+				if let Err(e) = copy_from_user(map_ptr, dst) {
+					return e;
+				}
+			}
 			let tid = task::scheduler::current_task_id();
 			let task = task::scheduler::current_task_arc().unwrap();
 			let space = task.lock().cspace.clone();
@@ -729,6 +758,46 @@ extern "C" fn syscall_dispatcher(
 				}
 				streams[slot] = Some((file, record));
 			}
+			let mut inherited_fds = alloc::vec::Vec::new();
+			for entry in map_entries {
+				let child_slot = entry.child_slot as usize;
+				if entry.parent_token == 0 {
+					if child_slot >= 1024 {
+						return ERRNO_EINVAL;
+					}
+					inherited_fds.push(crate::fd::InheritedFd {
+						child_slot,
+						source: None,
+						rights: Rights(0),
+						parent_generation: 0,
+					});
+					continue;
+				}
+				if child_slot < 6 || child_slot >= 1024 || entry.rights == 0 || entry.rights > u32::MAX as u64 {
+					return ERRNO_EINVAL;
+				}
+				let token = entry.parent_token;
+				let reference = capability::CapabilityRef::from_syscall(token as u32 as usize, (token >> 32) as u32);
+				let requested = Rights(entry.rights as u32);
+				let record = match {
+					let space_guard = space.lock();
+					let store = capability::global_cap_store().lock();
+					authorize(&store, &space_guard, tid, reference, SyscallAuthorization::Capability { rights: requested }, apic::timer::ticks())
+				} {
+					Ok(record) => record,
+					Err(error) => return deny(error),
+				};
+				let Some(file) = crate::fd::get(tid, token as u32 as u64) else { return deny(ERRNO_EBADF); };
+				if file.cap_id != Some(record.id) || !matches!(record.cap_type, capability::CapabilityType::Inode { ptr } if ptr == Arc::as_ptr(&file.inode) as *const () as u64) {
+					return deny(ERRNO_EBADF);
+				}
+				inherited_fds.push(crate::fd::InheritedFd {
+					child_slot,
+					source: Some((file, record)),
+					rights: requested,
+					parent_generation: (token >> 32) as u32,
+				});
+			}
 			drop(space);
 			drop(task);
 			let argv: alloc::vec::Vec<_> = args.iter().map(String::as_str).collect();
@@ -748,13 +817,32 @@ extern "C" fn syscall_dispatcher(
 				&argv,
 				&envp,
 				&streams,
+				&inherited_fds,
 			) {
-				Ok(child_id) => child_id,
+				Ok(spawned) => {
+					if map_count > 0 {
+						let out = result_ptr as *mut u64;
+						for (index, token) in spawned.fd_tokens.iter().enumerate() {
+							unsafe { *out.add(index) = *token };
+						}
+					}
+					spawned.pid
+				}
 				Err(msg) => {
 					if msg != "spawn: path not found" {
 						hal::serial_println!("[SPAWN] failed: {}", msg);
 					}
-					ERRNO_ENOENT
+					match msg {
+						"invalid descriptor slot"
+						| "invalid descriptor slot or rights"
+						| "descriptor slot unavailable"
+						| "stdio slot unavailable" => ERRNO_EINVAL,
+						"stream rights"
+						| "stream closed"
+						| "stream authority expired"
+						| "stdio authority expired" => ERRNO_EPERM,
+						_ => ERRNO_ENOENT,
+					}
 				}
 			}
 		}

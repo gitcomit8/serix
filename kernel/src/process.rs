@@ -333,6 +333,11 @@ pub fn spawn_user_process(path: &str, parent_id: u64) -> Result<u64, &'static st
  * @argv:      Arguments laid out for the child; argv[0] is the invoked name
  * @envp:      Environment strings, empty for now
  */
+pub struct Spawned {
+	pub pid: u64,
+	pub fd_tokens: Vec<u64>,
+}
+
 pub fn spawn_user_process_args(
 	path: &str,
 	parent_id: u64,
@@ -341,7 +346,8 @@ pub fn spawn_user_process_args(
 ) -> Result<u64, &'static str> {
 	/* 1. Read ELF from VFS */
 	let inode = vfs::lookup_path(path).ok_or("spawn: path not found")?;
-	spawn_inode(inode, path, parent_id, argv, envp, &[None, None, None])
+	spawn_inode(inode, path, parent_id, argv, envp, &[None, None, None], &[])
+		.map(|spawned| spawned.pid)
 }
 
 /* Keep the shell off the run queue until init installs both search directories. */
@@ -413,7 +419,8 @@ pub fn spawn_inode(
 	argv: &[&str],
 	envp: &[&str],
 	streams: &[Option<(Arc<crate::fd::OpenFile>, capability::CapabilityRecord)>; 3],
-) -> Result<u64, &'static str> {
+	fds: &[crate::fd::InheritedFd],
+) -> Result<Spawned, &'static str> {
 	if path == "/usr/bin/rsh" && STARTING.lock().is_some() {
 		return Err("shell launch pending");
 	}
@@ -540,8 +547,10 @@ pub fn spawn_inode(
 	 * STDIN_CAP and STDOUT_CAP resolve correctly. */
 	crate::fd::init_stdio(child_id, &tcb.cspace);
 
+	let mut fd_tokens = Vec::new();
 	let setup = (|| {
 		crate::fd::inherit_stdio(&tcb, streams)?;
+		fd_tokens = crate::fd::inherit_fds(&tcb, fds)?;
 		/* Only kernel-launched init receives mount authority and delegable ports. */
 		use capability::Rights;
 		use fs::ext4::ipc::{EXT4_REPLY_BASE, EXT4_REQ_PORT};
@@ -616,7 +625,10 @@ pub fn spawn_inode(
 		pml4_frame.start_address().as_u64()
 	);
 
-	Ok(child_id)
+	Ok(Spawned {
+		pid: child_id,
+		fd_tokens,
+	})
 }
 
 /* grant_bootstrap_ipc - Derive a service's initial IPC authority from the

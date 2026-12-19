@@ -688,6 +688,86 @@ pub fn spawn_at_with_stdio(dir: CapabilityRef, path: &str, argv: &[&str], envp: 
 }
 
 /*
+ * FdSpec - Explicit non-stdio descriptor mapping for a new child.
+ * parent_token == 0 is an explicit close entry.
+ */
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FdSpec {
+	pub parent_token: u64,
+	pub child_slot: u64,
+	pub rights: u64,
+}
+
+pub fn fd_inherit(parent: CapabilityRef, child_slot: usize, rights: u32) -> FdSpec {
+	FdSpec {
+		parent_token: ((parent.generation as u64) << 32) | parent.slot as u64,
+		child_slot: child_slot as u64,
+		rights: rights as u64,
+	}
+}
+
+pub fn fd_close(child_slot: usize) -> FdSpec {
+	FdSpec {
+		parent_token: 0,
+		child_slot: child_slot as u64,
+		rights: 0,
+	}
+}
+
+/*
+ * spawn_at_with_stdio_fds - Start a child with explicit non-stdio descriptors.
+ * Returns (pid, child_tokens); child_tokens[i] is 0 for a close entry.
+ */
+pub fn spawn_at_with_stdio_fds(
+	dir: CapabilityRef,
+	path: &str,
+	argv: &[&str],
+	envp: &[&str],
+	streams: [Option<CapabilityRef>; 3],
+	fds: &[FdSpec],
+) -> (i64, [u64; 16]) {
+	let mut results = [0u64; 16];
+	if argv.len() > 16 || envp.len() > 16 || fds.len() > 16 {
+		return (-22, results);
+	}
+	fn descriptors(strings: &[&str]) -> [[usize; 2]; 16] {
+		let mut out = [[0; 2]; 16];
+		for (entry, s) in out.iter_mut().zip(strings) {
+			*entry = [s.as_ptr() as usize, s.len()];
+		}
+		out
+	}
+	let args = descriptors(argv);
+	let env = descriptors(envp);
+	let token = |cap: CapabilityRef| ((cap.generation as usize) << 32) | cap.slot;
+	let req = [
+		path.as_ptr() as usize,
+		path.len(),
+		args.as_ptr() as usize,
+		argv.len(),
+		env.as_ptr() as usize,
+		envp.len(),
+		token(streams[0].unwrap_or(STDIN_CAP)),
+		token(streams[1].unwrap_or(STDOUT_CAP)),
+		token(streams[2].unwrap_or(STDERR_CAP)),
+		fds.as_ptr() as usize,
+		fds.len(),
+		results.as_mut_ptr() as usize,
+	];
+	let pid = unsafe {
+		syscall4(
+			SYS_SPAWN,
+			dir.slot,
+			dir.generation as usize,
+			req.as_ptr() as usize,
+			core::mem::size_of_val(&req),
+		) as i64
+	};
+	(pid, results)
+}
+
+/*
  * serix_wait - Wait for a child process to exit.
  * @pid: Child pid (-1 = any child)
  *
