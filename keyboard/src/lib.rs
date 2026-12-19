@@ -86,6 +86,21 @@ impl RingBuffer {
 // Global static instance
 static INPUT_BUF: Mutex<RingBuffer> = Mutex::new(RingBuffer::new());
 
+/* Optional polling source (for example USB HID) called when the queue is empty. */
+static POLL_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/* set_poll_hook - Install a bounded input poll callback. */
+pub fn set_poll_hook(hook: fn()) {
+	POLL_HOOK.store(hook as usize, core::sync::atomic::Ordering::Release);
+}
+
+/* inject_key - Add a character from a non-PS/2 input source. */
+pub fn inject_key(ascii: u8) {
+	x86_64::instructions::interrupts::without_interrupts(|| {
+		INPUT_BUF.lock().push(ascii);
+	});
+}
+
 /*
  * handle_scancode - Process keyboard scancode
  * @scancode: Raw scancode from keyboard controller
@@ -144,7 +159,20 @@ pub fn handle_scancode(scancode: u8) {
  * Return: Some(character) if available, None if buffer empty
  */
 pub fn pop_key() -> Option<u8> {
-	x86_64::instructions::interrupts::without_interrupts(|| INPUT_BUF.lock().pop())
+	let key = x86_64::instructions::interrupts::without_interrupts(|| INPUT_BUF.lock().pop());
+	if key.is_some() {
+		return key;
+	}
+	let hook = POLL_HOOK.load(core::sync::atomic::Ordering::Acquire);
+	if hook != 0 {
+		// Safety: the hook is installed once during kernel driver initialization
+		// and remains valid for the kernel lifetime.
+		let poll: fn() = unsafe { core::mem::transmute(hook) };
+		poll();
+		x86_64::instructions::interrupts::without_interrupts(|| INPUT_BUF.lock().pop())
+	} else {
+		None
+	}
 }
 
 /*

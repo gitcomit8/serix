@@ -22,14 +22,16 @@ impl INode for StdinINode {
 			return 0;
 		}
 		loop {
-			if let Some(b) = keyboard::pop_key() {
+			/* Poll input with interrupts enabled so USB enumeration cannot
+			 * hold off the timer or other interrupt work. */
+			x86_64::instructions::interrupts::enable();
+			let key = keyboard::pop_key();
+			x86_64::instructions::interrupts::disable();
+			if let Some(b) = key {
 				buf[0] = b;
 				return 1;
 			}
-			/* Yield to other tasks while waiting for input */
-			x86_64::instructions::interrupts::enable();
 			core::hint::spin_loop();
-			x86_64::instructions::interrupts::disable();
 		}
 	}
 
