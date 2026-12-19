@@ -4,7 +4,7 @@
  * Implements Local APIC timer for periodic interrupts and timekeeping.
  */
 use crate::{lapic_write, send_eoi};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use task;
 use task::scheduler::TIME_SLICE_TICKS;
 use x86_64::structures::idt::InterruptStackFrame;
@@ -24,6 +24,31 @@ static mut TICKS: u64 = 0;
    Wrapping add is intentional - overflow is harmless here
 */
 static TICK_COUNT: AtomicU64 = AtomicU64::new(0);
+
+/*
+ * DIAGNOSTICS_PAUSE_SCHED - Suppresses task::schedule() in the timer handler.
+ *
+ * Set by boot diagnostics to prevent context switches from interrupting
+ * the heartbeat check. The timer still fires (incrementing TICK_COUNT),
+ * but no task switch occurs until the flag is cleared.
+ */
+static DIAGNOSTICS_PAUSE_SCHED: AtomicBool = AtomicBool::new(false);
+
+/*
+ * pause_scheduling - Suppress context switches in the timer handler.
+ *
+ * Call before boot diagnostics; call resume_scheduling() when done.
+ */
+pub fn pause_scheduling() {
+	DIAGNOSTICS_PAUSE_SCHED.store(true, Ordering::Relaxed);
+}
+
+/*
+ * resume_scheduling - Re-enable context switches in the timer handler.
+ */
+pub fn resume_scheduling() {
+	DIAGNOSTICS_PAUSE_SCHED.store(false, Ordering::Relaxed);
+}
 
 /*
  * timer_interrupt - Timer interrupt handler
@@ -52,7 +77,8 @@ pub extern "x86-interrupt" fn timer_interrupt_handler(
 	_stack_frame: InterruptStackFrame
 ) {
 	let ticks = TICK_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-	let should_schedule = ticks % TIME_SLICE_TICKS == 0;
+	let should_schedule = ticks % TIME_SLICE_TICKS == 0
+		&& !DIAGNOSTICS_PAUSE_SCHED.load(Ordering::Relaxed);
 
 	if should_schedule {
 		/* Update virtual runtime before switching tasks. */
@@ -112,7 +138,9 @@ pub unsafe fn init_hardware() {
  * Used on APs before init to prevent premature timer interrupts.
  */
 pub unsafe fn mask_timer() {
-	lapic_write(0x350, 0x10000); /* Mask bit */
+	/* LVT Timer lives at 0x320 (0x350 is the LVT Performance Counter).
+	 * Setting bit 16 masks the timer interrupt. */
+	lapic_write(0x320, 0x10000);
 }
 
 /*
@@ -121,14 +149,17 @@ pub unsafe fn mask_timer() {
  * Clears bit 16 in the LVT timer register to enable timer interrupts.
  */
 pub unsafe fn unmask_timer() {
-	lapic_write(0x350, TIMER_VECTOR as u32 | 0x20000);
+	/* Restore vector + periodic mode and clear the mask bit on the LVT Timer
+	 * register (0x320). */
+	lapic_write(0x320, TIMER_VECTOR as u32 | 0x20000);
 }
 
 /*
  * ticks - Get current tick count
  *
  * Returns the number of timer ticks since boot.
+ * Reads TICK_COUNT (the atomic incremented by the active handler).
  */
 pub fn ticks() -> u64 {
-	unsafe { TICKS }
+	TICK_COUNT.load(Ordering::Relaxed)
 }

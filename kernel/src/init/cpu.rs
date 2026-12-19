@@ -199,6 +199,9 @@ pub unsafe fn init_ps2_keyboard() {
     let st_result: u8 = unsafe { io_in(0x60) };
     if st_result != 0x55 {
         serial_println!("[PS/2] Self-test failed: {:#04x}", st_result);
+        graphics::kprintln!("[PS/2] Self-test FAILED ({:#04x}) — no keyboard on this hardware", st_result);
+    } else {
+        graphics::kprintln!("[PS/2] Controller self-test OK");
     }
 
     /* Disable keyboard (0xAD) */
@@ -254,9 +257,17 @@ pub unsafe fn init_ps2_keyboard() {
         _mm_pause();
     }
     match ack {
-        Some(0xFA) => {},
-        Some(byte) => serial_println!("[PS/2] Enable scanning failed: {:#04x}", byte),
-        None => serial_println!("[PS/2] Enable scanning timed out (no response)"),
+        Some(0xFA) => {
+            graphics::kprintln!("[PS/2] Keyboard ACK (0xFA) — input should work");
+        }
+        Some(byte) => {
+            serial_println!("[PS/2] Enable scanning failed: {:#04x}", byte);
+            graphics::kprintln!("[PS/2] Enable scanning FAILED ({:#04x})", byte);
+        }
+        None => {
+            serial_println!("[PS/2] Enable scanning timed out (no response)");
+            graphics::kprintln!("[PS/2] No keyboard response — PS/2 absent on this hardware");
+        }
     }
 }
 
