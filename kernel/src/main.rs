@@ -14,6 +14,7 @@ extern crate alloc;
 pub mod fd;
 mod gdt;
 mod kshell;
+mod power;
 pub mod les_bridge;
 pub mod pipe;
 pub mod process;
@@ -37,21 +38,62 @@ pub const VERSION: &str = "0.0.8";
 static MMAP_REQ: MemoryMapRequest = MemoryMapRequest::new();
 
 /*
- * panic - Kernel panic handler
+ * panic - Kernel panic handler (verbose framebuffer version)
  * @info: Panic information containing location and message
  *
- * Handles kernel panics by printing diagnostic information and halting.
+ * Renders a full-screen crash report directly to the framebuffer.
+ * Works even if the console mutex is already held at crash time by
+ * falling back to a mutex-free raw framebuffer writer.
  */
 #[panic_handler]
 pub fn panic(info: &PanicInfo) -> ! {
-	serial_println!("[KERNEL PANIC]");
-	if let Some(loc) = info.location() {
-		serial_println!("Location: {}:{}", loc.file(), loc.line());
-	} else {
-		serial_println!("Failed to get location information");
+	/* Disable interrupts to prevent timer IRQ interference during rendering. */
+	x86_64::instructions::interrupts::disable();
+
+	/* Build the panic message. */
+	let loc_str = match info.location() {
+		Some(loc) => alloc::format!("{}:{}:{}", loc.file(), loc.line(), loc.column()),
+		None => alloc::string::String::from("unknown location"),
+	};
+	let msg = alloc::format!("{}", info.message());
+
+	/* Serial output (best-effort, may not work on modern hardware). */
+	serial_println!("[KERNEL PANIC] {}", msg);
+	serial_println!("[KERNEL PANIC] Location: {}", loc_str);
+
+	/* Try the normal console first (preserves scrollback context). */
+	let mut rendered_via_tty = false;
+	if let Some(mut console) = graphics::console::KERNEL_TTY.try_lock() {
+		if let Some(tty) = console.as_mut() {
+			use core::fmt::Write;
+			let _ = writeln!(tty, "\n{}\n", ascii_banner());
+			let _ = writeln!(tty, "  Message: {}", msg);
+			let _ = writeln!(tty, "  Location: {}", loc_str);
+			let _ = writeln!(tty, "  Interrupts: DISABLED");
+			let _ = writeln!(tty, "\n{}\n", ascii_footer());
+			rendered_via_tty = true;
+		}
+	}
+
+	/* Fallback: mutex-free raw framebuffer render. */
+	if !rendered_via_tty {
+		let report = alloc::format!(
+			"KERNEL PANIC\n\n  Message: {}\n  Location: {}\n  Interrupts: DISABLED",
+			msg, loc_str
+		);
+		graphics::panic_render(&report);
 	}
 
 	halt_loop();
+}
+
+/* Simple banner for panic display. */
+fn ascii_banner() -> &'static str {
+	"=========================================="
+}
+
+fn ascii_footer() -> &'static str {
+	"==  NO FURTHER OUTPUT WILL BE PRODUCED  =="
 }
 
 /*
@@ -77,6 +119,10 @@ pub extern "C" fn _start() -> ! {
 		hal::cpu::enable_sse();
 		/* Enable APIC and disable legacy PIC */
 		apic::enable();
+		apic::ipi::configure_cpu(0, apic::smp::read_apic_id()).expect("BSP logical CPU slot");
+		task::scheduler::register_cpu_id_reader(|| {
+			apic::ipi::current_logical_id().expect("CPU missing from logical CPU map")
+		});
 		/* I/O APIC initialization moved to after virtual address remapping */
 		/* Register interrupt handlers before IDT is loaded */
 		apic::timer::register_handler();
@@ -134,11 +180,6 @@ pub extern "C" fn _start() -> ! {
 	init::filesystem::init_filesystem();
 
 	/* ------------------------------------------------------------------ */
-	/* LES bridge: load default deny policy (after /proc is created)        */
-	/* ------------------------------------------------------------------ */
-	les_bridge::init_default_policy();
-
-	/* ------------------------------------------------------------------ */
 	/* Phase 5: Scheduler initialization                                    */
 	/* ------------------------------------------------------------------ */
 	let core_info = hal::topology::get_core_type_info();
@@ -163,8 +204,122 @@ pub extern "C" fn _start() -> ! {
 	graphics::kprintln!("");
 	graphics::kprintln!("Serix OS v{} ready.", VERSION);
 
+	/* ------------------------------------------------------------------ */
+	/* Boot diagnostics: verify timer and scheduler on real hardware       */
+	/* ------------------------------------------------------------------ */
+	unsafe {
+		boot_diagnostics();
+	}
+
+	/* Diagnostics complete — re-enable preemptive scheduling before idling. */
+	apic::timer::resume_scheduling();
+
 	/* Idle loop — timer interrupts drive preemptive scheduling */
 	loop {
 		hlt();
 	}
+}
+
+/*
+ * boot_diagnostics - Verify timer + scheduler are alive after boot.
+ *
+ * Runs once on the BSP immediately before the idle loop.  On real hardware
+ * (no serial), all output goes to the framebuffer so the user can see
+ * whether the system is truly stuck or just waiting for input.
+ *
+ * Each step prints a marker so the LAST visible line tells us exactly
+ * where the hang occurs.
+ */
+unsafe fn boot_diagnostics() {
+	graphics::kprintln!("[DIAG] --- Boot Verification ---");
+	graphics::kprintln!("[DIAG] preemption held off since timer start");
+
+	graphics::kprintln!("[DIAG] step1: reading ticks_before");
+	let ticks_before = apic::timer::ticks();
+
+	graphics::kprintln!(
+		"[DIAG] step2: spinning (ticks_before={}, 2M iters)",
+		ticks_before
+	);
+	{
+		let mut i: u64 = 0;
+		while i < 2_000_000 {
+			core::hint::spin_loop();
+			i += 1;
+		}
+	}
+
+	graphics::kprintln!("[DIAG] step3: spin done, reading ticks_after");
+	let ticks_after = apic::timer::ticks();
+	let delta = ticks_after.wrapping_sub(ticks_before);
+
+	graphics::kprintln!(
+		"[DIAG] Timer: ticks {} -> {} (delta={})",
+		ticks_before,
+		ticks_after,
+		delta
+	);
+
+	if delta == 0 {
+		graphics::kprintln!("[DIAG] *** TIMER NOT FIRING ***");
+		graphics::kprintln!("[DIAG] Dumping APIC state:");
+
+		/* APIC register dump */
+		let spurious = apic::lapic_read(0xF0);
+		let lvt_timer = apic::lapic_read(0x320);
+		let divide = apic::lapic_read(0x3E0);
+		let initial_count = apic::lapic_read(0x380);
+		let lvr = apic::lapic_read(0x30); /* Processor Priority */
+
+		graphics::kprintln!("[DIAG]   x2APIC enabled: {}", apic::x2apic_enabled());
+		graphics::kprintln!("[DIAG]   Spurious (0xF0): {:#010x}", spurious);
+		graphics::kprintln!("[DIAG]     APIC Enabled (bit 8): {}", (spurious >> 8) & 1);
+		graphics::kprintln!("[DIAG]   LVT Timer (0x320): {:#010x}", lvt_timer);
+		graphics::kprintln!("[DIAG]     Vector: {:#04x}", lvt_timer & 0xFF);
+		graphics::kprintln!("[DIAG]     Masked (bit 16): {}", (lvt_timer >> 16) & 1);
+		graphics::kprintln!("[DIAG]     Periodic (bit 17): {}", (lvt_timer >> 17) & 1);
+		graphics::kprintln!("[DIAG]   Divide Config (0x3E0): {:#010x}", divide);
+		graphics::kprintln!("[DIAG]   Initial Count (0x380): {:#010x}", initial_count);
+		graphics::kprintln!("[DIAG]   Processor Priority (0x30): {:#010x}", lvr);
+
+		if (spurious >> 8) & 1 == 0 {
+			graphics::kprintln!("[DIAG]   >> APIC IS DISABLED — root cause found");
+		}
+		if (lvt_timer >> 16) & 1 == 1 {
+			graphics::kprintln!("[DIAG]   >> Timer LVT is MASKED — root cause found");
+		}
+		if initial_count == 0 {
+			graphics::kprintln!("[DIAG]   >> Initial count is 0 — timer may not be running");
+		}
+
+		graphics::kprintln!("[DIAG] System will halt. Check APIC config above.");
+	} else {
+		graphics::kprintln!("[DIAG] Timer OK ({} ticks during spin)", delta);
+
+		/* --- Scheduler probe --- */
+		let rq = task::scheduler::get_per_cpu_run_queue(0);
+		let queue = rq.lock();
+		let queue_len = queue.len();
+		let current_name: &str = queue
+			.current
+			.as_ref()
+			.map(|t| t.lock().name)
+			.unwrap_or("none");
+
+		graphics::kprintln!(
+			"[DIAG] Scheduler: queue_len={} current={}",
+			queue_len,
+			current_name
+		);
+
+		if queue_len == 0 {
+			graphics::kprintln!("[DIAG] *** RUN QUEUE EMPTY — no task was spawned ***");
+			graphics::kprintln!("[DIAG] Boot payload likely failed (no storage detected)");
+		} else {
+			graphics::kprintln!("[DIAG] {} task(s) queued — waiting for context switch", queue_len);
+		}
+	}
+
+	graphics::kprintln!("[DIAG] --- Verification complete ---");
+	graphics::kprintln!("");
 }

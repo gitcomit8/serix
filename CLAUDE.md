@@ -11,7 +11,7 @@ Serix is a hybrid-kernel x86_64 operating system written in `#![no_std]` Rust. I
 ```bash
 cargo build --release          # Build all workspace crates (kernel + all subsystems)
 cargo build -p <crate> --release  # Build a specific crate
-make init                      # Build userspace init binary (required before iso)
+make init                      # Build userspace init binary (included by make iso)
 make payload                   # Build payload.img: ext2 bootstrap + ext4 userland (docs/USERLAND.md)
 make iso                       # Build bootable ISO (kernel + ext4d + policyd + Limine)
 make run                       # Build everything and run in QEMU
@@ -45,7 +45,7 @@ Internal crate dependencies use `{ path = "../crate_name" }`.
 
 ### Boot Flow (kernel/src/main.rs `_start`)
 
-Serial init → disable PIC/enable APIC → register interrupt handlers → load IDT → enable interrupts → init executor → process Limine responses (framebuffer, memory map, HHDM) → init page tables from CR3 → init heap → init graphics → init VFS → spawn ext4d daemon → spawn kshell → init LAPIC timer → boot APs via Limine MP → idle loop.
+Serial init → disable PIC/enable APIC → register interrupt handlers → load IDT → enable interrupts → init executor → process Limine responses (framebuffer, memory map, HHDM) → init page tables from CR3 → init heap → init graphics → init VFS → enqueue init from the ISO module → init LAPIC timer → boot APs via Limine MP → idle loop.
 
 **Critical ordering**: heap must exist before any allocations; IDT must be loaded before enabling interrupts; timer init must happen after scheduler init.
 
@@ -106,7 +106,7 @@ Linux-style `SYSCALL`/`SYSRET` entry with Serix-native numbers (not Linux-compat
 - `kernel/src/process.rs::spawn_user_process()` parses ELF, allocates PML4, maps `PT_LOAD` segments, constructs user stack, enters Ring 3 via `iretq`
 - Overlapping segments share pages (detected via `PageTableFlags::PRESENT` check)
 - Userspace loaded at `0x200000` (set by `user.ld` linker script)
-- `ext4d` and `policyd` are embedded as ELF bytes in the kernel binary (`include_bytes!`) and inserted into the VFS root at boot
+The ISO contains init and ext4d on its bootstrap partition and policyd, policy, rsh and utilities on its userland partition.
 
 ### Filesystem Stack
 
@@ -165,6 +165,8 @@ Only revert to shell tools if Serena is unavailable or explicitly requested othe
 - **Memory ordering**: APs waiting on `AP_READY_PTR` must use `Acquire` load; BSP must use `Release` store
 - **Frame allocator**: `StaticBootFrameAllocator` has no deallocation; frames cannot be freed
 - **Kernel stack allocation**: Use `memory::kstack::alloc_kernel_stack()` for per-task stacks; the KSTACK region is pre-mapped and visible in all address spaces
+- **Kernel task entry and interrupts**: kernel tasks are resumed by `ret` from `context_switch`, which does not restore RFLAGS, so a Ring 0 task entered from a syscall path starts with interrupts disabled. `kshell` enables them explicitly on entry; any new kernel task must do the same
+- **Serial lock**: `hal::serial` must always take `SERIAL_PORT`/`LOG_BUFFER` with interrupts disabled. A holder that can be preempted deadlocks the CPU against a waiter spinning from the syscall path, where interrupts are off
 
 ## Debugging
 
@@ -205,7 +207,7 @@ RUSTFLAGS="-C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie"
   cargo build -p <crate> --release --target x86_64-unknown-none
 ```
 
-The `ext4d` and `policyd` daemons are embedded into the kernel binary via `include_bytes!()` and loaded at boot.
+The ISO contains init and ext4d on its bootstrap partition and policyd, policy, rsh and utilities on its userland partition.
 
 ## QEMU Configuration
 
@@ -213,9 +215,8 @@ The `make run` command launches QEMU with:
 - **4GB RAM**: `-m 4G`
 - **4 CPUs**: `-smp 4`
 - **Serial**: `-serial stdio`
-- **Two VirtIO block devices**: `-drive file=disk.img,if=none,format=raw,id=x0 -device virtio-blk-pci,drive=x0,disable-legacy=on,disable-modern=off` plus a second GPT disk (`gpt.img`, drive id `x1`) built by the `make gptdisk` target
+- **Boot medium**: `-cdrom serix.iso` supplies both kernel and live userland.
 
-`make run` depends on `iso disk gptdisk`, so every boot exercises the multi-device and partition paths (`/dev/sda` whole disk, `/dev/sdb1`-`/dev/sdb2`).
 
 To modify QEMU settings, edit the `QEMU_COMMON` variable in `Makefile`.
 
@@ -243,8 +244,8 @@ When referencing the Intel SDM for architectural details — register layouts, i
 ## Project Status
 
 **Current Phase:** 4 (Storage & Filesystem Stack)  
-**Version:** 0.0.8
-**Status:** ext4 daemon with JBD2 journal and HTree indexing integrated; FAT32 complete; multi-disk VirtIO block layer with GPT partitions; SMP with 4+ CPUs working
+**Version:** 0.0.9
+**Status:** ext4 daemon with JBD2 journal and HTree indexing integrated; FAT32 complete; multi-disk VirtIO block layer with GPT partitions; SMP with 4+ CPUs working, including per-CPU current-task tracking and per-task x87/SSE state
 
 ### What Works
 - Boot kernel to blue framebuffer with memory map
@@ -258,6 +259,8 @@ When referencing the Intel SDM for architectural details — register layouts, i
 - Capability-checked syscalls plus LES path policy served by `policyd`
 - PS/2 keyboard input, LAPIC timer interrupts (~625 Hz)
 - SMP with Limine MP: boot 1-16 CPUs, per-CPU run queues, per-CPU kernel stacks
+- Per-CPU current-task tracking (`CURRENT_TASKS`), with the APIC id read from CPUID leaf 1; userland tasks run and report on all 4 CPUs of `make run`
+- Per-task x87/SSE state via eager 512-byte `FXSAVE`/`FXRSTOR` on every context switch, stress-tested from Ring 3
 - Priority inheritance protocol for lock contention
 - Preemptive scheduling via LAPIC timer
 

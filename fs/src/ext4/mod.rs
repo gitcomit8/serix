@@ -32,7 +32,7 @@ pub fn init() {
 }
 
 #[cfg(feature = "kernel")]
-struct Ext4Driver;
+pub struct Ext4Driver;
 
 #[cfg(feature = "kernel")]
 impl FsDriver for Ext4Driver {
@@ -50,18 +50,17 @@ impl FsDriver for Ext4Driver {
 		sb.feature_incompat & INCOMPAT_EXTENTS != 0 && sb.feature_incompat & INCOMPAT_64BIT == 0
 	}
 
-	fn mount(&self, _dev: Arc<dyn BlockDev>) -> Option<Arc<dyn INode>> {
-		/*
-		 * The daemon is already running (spawned by kernel/src/main.rs).
-		 * Create the request port if not already present, then return
-		 * the root directory stub (inode 2).
-		 */
-		if ::ipc::IPC_GLOBAL
-			.get_port(kernel_stub::EXT4_REQ_PORT_VAL)
-			.is_none()
-		{
-			::ipc::IPC_GLOBAL.create_port(kernel_stub::EXT4_REQ_PORT_VAL);
-		}
-		Some(Arc::new(kernel_stub::Ext4DirStub { ino: 2 }))
+	fn mount(&self, dev: Arc<dyn BlockDev>) -> Option<Arc<dyn INode>> {
+		let devices = DEVICES.lock();
+		let slot = devices.iter().position(|bound| {
+			bound.as_ref().is_some_and(|b| Arc::ptr_eq(&dev, b))
+		})?;
+		let volume = if slot == 0 { 0 } else { ipc::DATA_VOLUME };
+		Some(Arc::new(kernel_stub::Ext4DirStub { ino: 2, volume }))
 	}
 }
+
+/* Track the exact devices delegated to ext4d. Never alias an unbound disk. */
+#[cfg(feature = "kernel")]
+pub static DEVICES: spin::Mutex<[Option<Arc<dyn BlockDev>>; 2]> =
+	spin::Mutex::new([None, None]);

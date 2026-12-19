@@ -1,12 +1,12 @@
 /*
  * ext4d/src/main.rs - ext4 Filesystem Daemon (Ring 3)
  *
- * Runs as a userspace process. Opens /dev/sda, parses the ext4 filesystem,
+ * Runs as a userspace process. Uses the delegated payload partition, parses the ext4 filesystem,
  * and serves VFS operations forwarded by the kernel stub via IPC.
  *
  * Port topology:
  *   Listens on:  EXT4_REQ_PORT  (0x4E00)
- *   Replies to:  EXT4_REPLY_BASE + sender_id (kernel always uses +0)
+ *   Replies to:  EXT4_REPLY_BASE (shared kernel reply port)
  */
 
 #![no_std]
@@ -63,7 +63,7 @@ use fs::ext4::{
 };
 #[allow(unused_imports)]
 use fs::BlockDev;
-use ulib::{open, read, recv_ipc_blocking, send_ipc, write, IpcMsg, IPC_MAX_DATA, EXT4_REPLY_CAP, EXT4_REQUEST_CAP, EXT4_ROOT_CAP};
+use ulib::{ read, recv_ipc_blocking, send_ipc, write, IpcMsg, IPC_MAX_DATA, EXT4_REPLY_CAP, EXT4_REQUEST_CAP, EXT4_DEVICE_CAP};
 
 use core::panic::PanicInfo;
 
@@ -77,7 +77,6 @@ fn panic(_info: &PanicInfo) -> ! {
 /* ------------------------------------------------------------------ */
 
 struct FdBlockDev {
-	fd: usize,
 	cap: ulib::CapabilityRef,
 }
 
@@ -123,6 +122,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 
 	match req.id {
 		proto::MSG_LOOKUP => {
+			reply.len = 5;
 			let parent_ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
 			let nlen = d[4] as usize;
 			/* name starts at d[5] (mk_req: [0..4]=ino, [4]=nlen, [5..]=name) */
@@ -192,7 +192,10 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			let phys = match extent::get_block(state.dev, &state.sb, &inode.block, blk_idx) {
 				Some(p) => p,
 				None => {
-					reply.data[0..2].copy_from_slice(&0u16.to_le_bytes());
+					/* Sparse extent inside the file. */
+					let n = (bsz - blk_off).min(to_read);
+					reply.data[..2].copy_from_slice(&(n as u16).to_le_bytes());
+					reply.len = (2 + n) as u64;
 					return;
 				}
 			};
@@ -612,73 +615,52 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 /*  Entry point                                                        */
 /* ------------------------------------------------------------------ */
 
-#[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
-	main();
+ulib::entry!(main);
+
+/* volume - Keep journal-free live volumes independent. */
+fn volume(dev: &FdBlockDev) -> Option<State<'_>> {
+	let sb = Superblock::read(dev)?;
+	if !sb.supports_live_mount() {
+		return None;
+	}
+	let bgdt = BgDescTable::read(dev, &sb);
+	let journal = Journal::new(sb.block_size() as u32, 0, 0);
+	Some(State { dev, sb, bgdt, journal })
 }
 
-fn main() -> ! {
-	/* Open /dev/sda relative to root directory capability */
-	let fd = open(EXT4_ROOT_CAP, b"/dev/sda\0", 0);
-	/* Large values indicate error (kernel returns ERRNO_ENOENT etc.) */
-	if fd > isize::MAX as usize {
-		ulib::exit(1);
-	}
-	let dev = FdBlockDev {
-		fd,
-		cap: ulib::CapabilityRef { slot: fd as usize, generation: 1 },
-	};
-
-	/* Parse ext4 superblock */
-	let sb = match Superblock::read(&dev) {
-		Some(s) => s,
-		None => ulib::exit(2),
-	};
-	let bgdt = BgDescTable::read(&dev, &sb);
-
-	/* Initialize journal from on-disk superblock */
-	let journal_start = match sb.journal_block() {
-		Some(jb) => jb,
-		None => {
-			ulib::exit(3);
-		}
-	};
-	let mut journal = Journal::new(sb.block_size() as u32, journal_start, proto::JOURNAL_BLOCKS);
-
-	/* Read journal superblock from disk */
-	let mut jsb_buf = [0u8; 512];
-	let spb = sb.sectors_per_block();
-	let sec = sb.block_to_sector(journal_start as u64);
-	let mut o = 0usize;
-	for s in 0..spb as usize {
-		let mut sec_buf = [0u8; 512];
-		dev.read_block(sec + s as u64, &mut sec_buf);
-		jsb_buf[o..o + 512].copy_from_slice(&sec_buf);
-		o += 512;
-	}
-	if let Some(jsb) = Journal::deserialize_jsb(&jsb_buf) {
-		journal.sb = jsb;
-	}
-
-	let mut state = State {
-		dev: &dev,
-		sb,
-		bgdt,
-		journal,
-	};
-
-	/* Recover from crash if journal needs it */
-	state.journal.recover(state.dev);
+extern "C" fn main(rsp: usize) -> ! {
+	unsafe { ulib::capture_args(rsp) };
+	let dev = FdBlockDev { cap: EXT4_DEVICE_CAP };
+	let mut state = volume(&dev).unwrap_or_else(|| ulib::exit(2));
+	let data_dev = FdBlockDev { cap: ulib::CapabilityRef { slot: 6, generation: 1 } };
+	let mut data = if ulib::argc() > 2 { volume(&data_dev) } else { None };
+	/* Requests borrow state and return inline bytes. Reuse their scratch
+	 * allocations after each reply, retaining the superblock and BGDT. */
+	let scratch = HEAP_POS.load(Ordering::Relaxed);
 
 	/* Main service loop */
 	loop {
 		let mut req = IpcMsg::default();
 		let mut resp = IpcMsg::default();
 		recv_ipc_blocking(EXT4_REQUEST_CAP, &mut req);
-		handle(&mut state, &req, &mut resp);
-		resp.sender_id = ulib::getpid() as u64;
-		let reply_port = proto::EXT4_REPLY_BASE + req.sender_id;
-		let _ = reply_port; /* bootstrap reply capability names this fixed port */
+		if req.id & proto::DATA_VOLUME != 0 {
+			req.id &= !proto::DATA_VOLUME;
+			if let Some(volume) = &mut data {
+				handle(volume, &req, &mut resp);
+			}
+		} else {
+			match req.id {
+				proto::MSG_PING => {
+					resp.id = proto::MSG_PONG;
+					resp.data[0] = u8::from(data.is_some());
+				}
+				proto::MSG_LOOKUP | proto::MSG_READ | proto::MSG_STAT |
+				proto::MSG_SIZE | proto::MSG_READDIR => handle(&mut state, &req, &mut resp),
+				_ => resp.id = u64::MAX,
+			}
+		}
+		resp.len = resp.len.max(1);
 		send_ipc(EXT4_REPLY_CAP, &resp);
+		HEAP_POS.store(scratch, Ordering::Relaxed);
 	}
 }

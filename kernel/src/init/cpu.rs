@@ -33,6 +33,14 @@ pub extern "C" fn ap_init_callback(cpu: &limine::mp::Cpu) -> ! {
 		loop { x86_64::instructions::hlt(); }
 	}
 
+	/*
+	 * Enable x87/SSE on this CPU (CR0.MP, CR4.OSFXSR, CR4.OSXMMEXCPT).
+	 * The BSP does the same in _start(); FXSAVE and FXRSTOR raise #UD
+	 * without CR4.OSFXSR, so a task that migrates here must find the
+	 * same state the context switch assumes.
+	 */
+    hal::cpu::enable_sse();
+
 	/* Mask timer interrupt — prevent premature timer IRQ before init complete */
     unsafe { apic::timer::mask_timer() };
 
@@ -191,6 +199,9 @@ pub unsafe fn init_ps2_keyboard() {
     let st_result: u8 = unsafe { io_in(0x60) };
     if st_result != 0x55 {
         serial_println!("[PS/2] Self-test failed: {:#04x}", st_result);
+        graphics::kprintln!("[PS/2] Self-test FAILED ({:#04x}) — no keyboard on this hardware", st_result);
+    } else {
+        graphics::kprintln!("[PS/2] Controller self-test OK");
     }
 
     /* Disable keyboard (0xAD) */
@@ -246,9 +257,17 @@ pub unsafe fn init_ps2_keyboard() {
         _mm_pause();
     }
     match ack {
-        Some(0xFA) => {},
-        Some(byte) => serial_println!("[PS/2] Enable scanning failed: {:#04x}", byte),
-        None => serial_println!("[PS/2] Enable scanning timed out (no response)"),
+        Some(0xFA) => {
+            graphics::kprintln!("[PS/2] Keyboard ACK (0xFA) — input should work");
+        }
+        Some(byte) => {
+            serial_println!("[PS/2] Enable scanning failed: {:#04x}", byte);
+            graphics::kprintln!("[PS/2] Enable scanning FAILED ({:#04x})", byte);
+        }
+        None => {
+            serial_println!("[PS/2] Enable scanning timed out (no response)");
+            graphics::kprintln!("[PS/2] No keyboard response — PS/2 absent on this hardware");
+        }
     }
 }
 

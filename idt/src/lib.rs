@@ -32,6 +32,7 @@ unsafe impl Sync for IdtWrapper {}
 lazy_static! {
 	static ref IDT: IdtWrapper = {
 		let mut idt = InterruptDescriptorTable::new();
+		idt.invalid_opcode.set_handler_fn(invalid_opcode_handler);
 		idt.divide_error.set_handler_fn(divide_by_zero_handler);
 		idt.page_fault.set_handler_fn(page_fault_handler);
 		idt.double_fault.set_handler_fn(double_fault_handler);
@@ -47,11 +48,28 @@ lazy_static! {
 	};
 }
 
+/* user_fault - Terminate a faulting user task, preserving kernel diagnostics. */
+fn user_fault(stack: &InterruptStackFrame, status: i32) {
+	if stack.code_segment.rpl() == x86_64::PrivilegeLevel::Ring3 {
+		if let Some(exit) = task::USER_FAULT_HOOK.get() {
+			serial_println!("[fault] user task {} at {:?}", task::scheduler::current_task_id(),
+				stack.instruction_pointer);
+			exit(status);
+		}
+	}
+}
+
+extern "x86-interrupt" fn invalid_opcode_handler(stack: InterruptStackFrame) {
+	user_fault(&stack, 132);
+	oops("Invalid opcode");
+}
+
 /*
  * divide_by_zero_handler - Handle division by zero exception
  * @_stack: Interrupt stack frame (unused)
  */
 extern "x86-interrupt" fn divide_by_zero_handler(_stack: InterruptStackFrame) {
+	user_fault(&_stack, 136);
 	oops("Divide by Zero exception");
 }
 
@@ -85,6 +103,7 @@ extern "x86-interrupt" fn page_fault_handler(stack: InterruptStackFrame, err: Pa
 		}
 	}
 
+	user_fault(&stack, 139);
 	serial_println!(
 		"Page fault at instruction pointer: {:#x}",
 		stack.instruction_pointer.as_u64()
@@ -118,6 +137,7 @@ extern "x86-interrupt" fn double_fault_handler(_stack: InterruptStackFrame, _err
  * GPF often occurs during ring 3 entry with bad segment selectors.
  */
 extern "x86-interrupt" fn gpf_handler(stack: InterruptStackFrame, err: u64) {
+	user_fault(&stack, 139);
 	serial_println!(
 		"General Protection Fault at instruction pointer: {:#x}",
 		stack.instruction_pointer.as_u64()

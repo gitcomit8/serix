@@ -92,7 +92,13 @@ impl INode for Ext2FileINode {
 			let blk_off = pos % bsz;
 			let phys = match inode.get_block(dev.as_ref(), &st.sb, blk_idx) {
 				Some(p) => p,
-				None => break,
+				None => {
+					/* Sparse blocks inside i_size read as zeroes. */
+					let n = (bsz - blk_off).min(to_read - done);
+					buf[done..done + n].fill(0);
+					done += n;
+					continue;
+				}
 			};
 			let block = read_block_bytes(dev.as_ref(), &st.sb, phys);
 			let avail = core::cmp::min(bsz - blk_off, to_read - done);

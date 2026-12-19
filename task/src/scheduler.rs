@@ -6,7 +6,7 @@
  * The per-CPU data area is pointed to by the GS_BASE MSR.
  */
 
-use super::{CURRENT_TASK, SchedClass, TaskCB, TaskState};
+use super::{CURRENT_TASKS, MAX_CPUS, SchedClass, TaskCB, TaskState};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -118,7 +118,7 @@ impl RunQueue {
 }
 
 /* Per-CPU run queue array, one entry per CPU (max 16) */
-static PER_CPU_RUN_QUEUES: Once<[Once<Mutex<RunQueue>>; 16]> = Once::new();
+static PER_CPU_RUN_QUEUES: Once<[Once<Mutex<RunQueue>>; MAX_CPUS]> = Once::new();
 
 /* Per-CPU data area (set by kernel during init) */
 static mut PER_CPU_DATA_BASE: usize = 0;
@@ -133,7 +133,7 @@ static mut PER_CPU_DATA_BASE: usize = 0;
  */
 pub fn init(per_cpu_data_base: usize, cpu_id: u8) {
 	PER_CPU_RUN_QUEUES.call_once(|| {
-		let mut arr = [const { Once::new() }; 16];
+		let mut arr = [const { Once::new() }; MAX_CPUS];
 		arr
 	});
 	/* Each CPU initializes its own run queue slot */
@@ -200,26 +200,46 @@ pub fn wake_task(task: Arc<Mutex<TaskCB>>) {
 		.enqueue(task);
 }
 
-/*
- * current_cpu_id - Read the LAPIC ID of the current CPU via MSR 0x1B
- *
- * Return: CPU ID as u8
- */
+static CPU_ID_READER: Once<fn() -> u8> = Once::new();
+
+/* register_cpu_id_reader - Install the kernel's logical CPU lookup before enabling IRQs. */
+pub fn register_cpu_id_reader(reader: fn() -> u8) {
+	CPU_ID_READER.call_once(|| reader);
+}
+
+/* current_cpu_id - Return the logical index assigned during boot. */
 pub fn current_cpu_id() -> u8 {
-	let mut apic_id: u64;
-	unsafe {
-		core::arch::asm!("rdmsr", in("ecx") 0x1Bu32, lateout("eax") apic_id, lateout("edx") _);
-	}
-	(apic_id & 0xFF) as u8
+	CPU_ID_READER.get().expect("CPU ID reader not initialized")()
 }
 
 /*
- * current_task_id - Get the task ID of the currently running task
+ * current_task_slot - Per-CPU storage for this CPU's current task id
+ * @cpu_id: Logical CPU index
+ *
+ * Return: The atomic holding this CPU's current task id
+ */
+fn current_task_slot(cpu_id: u8) -> &'static core::sync::atomic::AtomicU64 {
+	&CURRENT_TASKS[cpu_id as usize]
+}
+
+/*
+ * current_task_id - Get the task ID of the task running on this CPU
  *
  * Return: TaskId value, or 0 if no task is running
  */
 pub fn current_task_id() -> u64 {
-	CURRENT_TASK.load(Ordering::Acquire)
+	current_task_slot(current_cpu_id()).load(Ordering::Acquire)
+}
+
+/*
+ * set_current_task_id - Record which task is running on this CPU
+ * @id: Task ID, or 0 when this CPU has no current task
+ *
+ * Used by the blocking paths that put a task back as current without
+ * going through pick_next_task().
+ */
+pub fn set_current_task_id(id: u64) {
+	current_task_slot(current_cpu_id()).store(id, Ordering::Release);
 }
 
 /*
@@ -247,14 +267,20 @@ pub fn current_task_arc() -> Option<Arc<Mutex<TaskCB>>> {
  *         Caller must ensure the task is eventually re-enqueued or destroyed.
  */
 pub fn take_current() -> Option<Arc<Mutex<TaskCB>>> {
-	get_per_cpu_run_queue(current_cpu_id()).lock().current.take()
+	let cpu_id = current_cpu_id();
+	let taken = get_per_cpu_run_queue(cpu_id).lock().current.take();
+	if taken.is_some() {
+		/* No task is running here until pick_next_task() names one. */
+		current_task_slot(cpu_id).store(0, Ordering::Release);
+	}
+	taken
 }
 
 /*
  * pick_next_task() - Select the next task to run from the per-CPU run queue
  *
  * Dequeues the front task and transitions it to Running state.
- * Updates CURRENT_TASK atomic with the selected task's ID.
+ * Updates this CPU's CURRENT_TASKS slot with the selected task's ID.
  *
  * Return: Some(task) if a runnable task exists, None if queue is empty
  *
@@ -268,7 +294,7 @@ pub fn pick_next_task() -> Option<Arc<Mutex<TaskCB>>> {
 	{
 		let mut task = next.lock();
 		task.set_state(TaskState::Running);
-		CURRENT_TASK.store(task.id.0, Ordering::Release);
+		current_task_slot(cpu_id).store(task.id.0, Ordering::Release);
 	}
 	rq.current = Some(Arc::clone(&next));
 	Some(next)
@@ -531,13 +557,11 @@ pub fn restore_priority(task: &Arc<Mutex<TaskCB>>) {
  */
 pub fn inject_direct_message(receiver: &Arc<Mutex<TaskCB>>, msg: Arc<ipc_types::Message>) {
 	/* Store message pointer in receiver's CPUContext for register transfer */
-	let msg_ptr = Arc::into_raw(Arc::clone(&msg)) as u64;
+	let msg_ptr = Arc::into_raw(msg) as u64;
 	let mut task = receiver.lock();
 	task.context.ipc_msg_ptr = msg_ptr;
 	task.context.ipc_msg_valid = true;
 	drop(task);
-	/* Forget the Arc — context_switch + consumer will reclaim it */
-	core::mem::forget(msg);
 }
 
 /*

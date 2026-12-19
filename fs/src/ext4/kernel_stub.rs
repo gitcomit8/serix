@@ -29,7 +29,12 @@ static STUB_LOCK: Mutex<()> = Mutex::new(());
 const KERNEL_REPLY_PORT: u64 = proto::EXT4_REPLY_BASE; /* +0 for kernel tasks */
 
 fn send_and_recv(req: Message) -> Message {
-	let _g = STUB_LOCK.lock();
+	let _g = loop {
+		if let Some(guard) = STUB_LOCK.try_lock() {
+			break guard;
+		}
+		task::task_yield();
+	};
 	/* Ensure kernel reply port exists */
 	{
 		if IPC_GLOBAL.get_port(KERNEL_REPLY_PORT).is_none() {
@@ -67,9 +72,11 @@ fn mk_req(id: u64, ino: u32, data: &[u8]) -> Message {
 
 pub struct Ext4FileStub {
 	pub ino: u32,
+	pub volume: u64,
 }
 pub struct Ext4DirStub {
 	pub ino: u32,
+	pub volume: u64,
 }
 
 impl INode for Ext4FileStub {
@@ -80,7 +87,7 @@ impl INode for Ext4FileStub {
 			let mut d = [0u8; 8];
 			d[0..4].copy_from_slice(&((offset + done) as u32).to_le_bytes());
 			d[4..6].copy_from_slice(&max.to_le_bytes());
-			let resp = send_and_recv(mk_req(proto::MSG_READ, self.ino, &d));
+			let resp = send_and_recv(mk_req(self.volume | proto::MSG_READ, self.ino, &d));
 			let actual = u16::from_le_bytes([resp.data[0], resp.data[1]]) as usize;
 			if actual == 0 {
 				break;
@@ -99,7 +106,7 @@ impl INode for Ext4FileStub {
 			d[0..4].copy_from_slice(&((offset + done) as u32).to_le_bytes());
 			d[4..6].copy_from_slice(&(chunk as u16).to_le_bytes());
 			d[6..6 + chunk].copy_from_slice(&buf[done..done + chunk]);
-			let resp = send_and_recv(mk_req(proto::MSG_WRITE, self.ino, &d));
+			let resp = send_and_recv(mk_req(self.volume | proto::MSG_WRITE, self.ino, &d));
 			let written =
 				u32::from_le_bytes([resp.data[0], resp.data[1], resp.data[2], resp.data[3]])
 					as usize;
@@ -116,7 +123,7 @@ impl INode for Ext4FileStub {
 	}
 
 	fn size(&self) -> usize {
-		let resp = send_and_recv(mk_req(proto::MSG_SIZE, self.ino, &[]));
+		let resp = send_and_recv(mk_req(self.volume | proto::MSG_SIZE, self.ino, &[]));
 		u32::from_le_bytes([resp.data[0], resp.data[1], resp.data[2], resp.data[3]]) as usize
 	}
 
@@ -146,7 +153,7 @@ impl INode for Ext4DirStub {
 		let mut d = [0u8; 1 + 112];
 		d[0] = nlen as u8;
 		d[1..1 + nlen].copy_from_slice(&nb[..nlen]);
-		let resp = send_and_recv(mk_req(proto::MSG_LOOKUP, self.ino, &d));
+		let resp = send_and_recv(mk_req(self.volume | proto::MSG_LOOKUP, self.ino, &d));
 		let child_ino =
 			u32::from_le_bytes([resp.data[0], resp.data[1], resp.data[2], resp.data[3]]);
 		let ftype = resp.data[4];
@@ -154,9 +161,9 @@ impl INode for Ext4DirStub {
 			return None;
 		}
 		if ftype == 2 {
-			Some(Arc::new(Ext4DirStub { ino: child_ino }))
+			Some(Arc::new(Ext4DirStub { ino: child_ino, volume: self.volume }))
 		} else {
-			Some(Arc::new(Ext4FileStub { ino: child_ino }))
+			Some(Arc::new(Ext4FileStub { ino: child_ino, volume: self.volume }))
 		}
 	}
 
@@ -166,7 +173,7 @@ impl INode for Ext4DirStub {
 		loop {
 			let mut d = [0u8; 2];
 			d[0..2].copy_from_slice(&skip.to_le_bytes());
-			let resp = send_and_recv(mk_req(proto::MSG_READDIR, self.ino, &d));
+			let resp = send_and_recv(mk_req(self.volume | proto::MSG_READDIR, self.ino, &d));
 			let count = resp.data[0] as usize;
 			if count == 0 {
 				break;
@@ -209,7 +216,7 @@ impl INode for Ext4DirStub {
 		let mut d = [0u8; 1 + 112];
 		d[0] = nlen as u8;
 		d[1..1 + nlen].copy_from_slice(&nb[..nlen]);
-		let resp = send_and_recv(mk_req(proto::MSG_MKDIR, self.ino, &d));
+		let resp = send_and_recv(mk_req(self.volume | proto::MSG_MKDIR, self.ino, &d));
 		let child = u32::from_le_bytes([resp.data[0], resp.data[1], resp.data[2], resp.data[3]]);
 		if child == 0 {
 			Err("mkdir failed")
@@ -224,13 +231,13 @@ impl INode for Ext4DirStub {
 		let mut d = [0u8; 1 + 112];
 		d[0] = nlen as u8;
 		d[1..1 + nlen].copy_from_slice(&nb[..nlen]);
-		let resp = send_and_recv(mk_req(proto::MSG_CREATE, self.ino, &d));
+		let resp = send_and_recv(mk_req(self.volume | proto::MSG_CREATE, self.ino, &d));
 		let child_ino =
 			u32::from_le_bytes([resp.data[0], resp.data[1], resp.data[2], resp.data[3]]);
 		if child_ino == 0 {
 			return Err("create failed");
 		}
-		Ok(Arc::new(Ext4FileStub { ino: child_ino }))
+		Ok(Arc::new(Ext4FileStub { ino: child_ino, volume: self.volume }))
 	}
 
 	fn unlink(&self, name: &str) -> Result<(), &'static str> {
@@ -239,7 +246,7 @@ impl INode for Ext4DirStub {
 		let mut d = [0u8; 1 + 112];
 		d[0] = nlen as u8;
 		d[1..1 + nlen].copy_from_slice(&nb[..nlen]);
-		let resp = send_and_recv(mk_req(proto::MSG_UNLINK, self.ino, &d));
+		let resp = send_and_recv(mk_req(self.volume | proto::MSG_UNLINK, self.ino, &d));
 		if resp.data[0] == 0 {
 			Ok(())
 		} else {
@@ -253,7 +260,7 @@ impl INode for Ext4DirStub {
 		let mut d = [0u8; 1 + 112];
 		d[0] = nlen as u8;
 		d[1..1 + nlen].copy_from_slice(&nb[..nlen]);
-		let resp = send_and_recv(mk_req(proto::MSG_RMDIR, self.ino, &d));
+		let resp = send_and_recv(mk_req(self.volume | proto::MSG_RMDIR, self.ino, &d));
 		if resp.data[0] == 0 {
 			Ok(())
 		} else {

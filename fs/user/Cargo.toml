@@ -1,0 +1,21 @@
+# Compile the shared filesystem sources without the kernel feature graph.
+# Cargo unifies features of a single package across workspace binaries.
+[package]
+name = "fs-user"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../src/lib.rs"
+
+[features]
+policy-engine = ["dep:capability"]
+
+[dependencies]
+capability = { path = "../../capability", optional = true }
+vfs = { path = "../../vfs" }
+spin = "0.10.0"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("kernel"))'] }

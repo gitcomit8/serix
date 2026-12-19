@@ -166,18 +166,9 @@ pub unsafe fn init_per_cpu(cpu_id: usize) {
 	KernelGsBase::write(VirtAddr::new(addr));
 }
 
-/// Read LAPIC ID of the current CPU via MSR 0x1B.
-/// Returns the APIC ID which matches BSP/AP numbering.
-pub unsafe fn current_cpu_id() -> u8 {
-	let mut apic_id: u64;
-	core::arch::asm!("rdmsr", in("ecx") 0x1Bu32, lateout("eax") apic_id, lateout("edx") _);
-	(apic_id & 0xFF) as u8
-}
-
-
 pub fn set_syscall_stack(stack_top: VirtAddr) {
 	unsafe {
-		let cpu_id = current_cpu_id() as usize;
+		let cpu_id = task::scheduler::current_cpu_id() as usize;
 		PER_CPU_DATA[cpu_id].kernel_stack = stack_top.as_u64();
 	}
 }

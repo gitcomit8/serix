@@ -88,7 +88,7 @@ impl JournalSuperblock {
 			j_devnr: 0,
 			j_head: 0,
 			j_tail: 0,
-			j_free: size - 1, /* Reserve one block for the superblock itself */
+			j_free: size.saturating_sub(1), /* Reserve one block for the superblock itself */
 			j_start: start,
 			j_size: size,
 			j_sequence: 1,
@@ -267,6 +267,10 @@ impl Journal {
 
 	/* Begin a new transaction */
 	pub fn begin_transaction(&mut self, dev: &dyn BlockDev) -> Option<u32> {
+		/* Zero blocks denotes a journal-free volume. */
+		if self.size == 0 {
+			return None;
+		}
 		/* Read current superblock to get sequence number */
 		let seq = self.sb.j_sequence;
 

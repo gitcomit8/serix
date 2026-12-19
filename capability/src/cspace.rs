@@ -81,8 +81,44 @@ impl CapabilitySpace {
 	pub fn new() -> Self {
 		CapabilitySpace {
 			slots: Vec::with_capacity(INITIAL_CAPACITY),
-			next_generation: Cell::new(1), // 0 = uninitialized
+			next_generation: Cell::new(2), // generation 1 is reserved for bootstrap grants
 		}
+	}
+
+	/*
+	 * insert_with_generation - Place a capability with a fixed generation
+	 *
+	 * The well-known stdio slots carry a published generation: ulib's
+	 * STDIN_CAP/STDOUT_CAP/STDERR_CAP are (0, 1), (1, 1), (2, 1). The
+	 * normal insert() counter would give the three slots generations 1, 2
+	 * and 3, so every stdout/stderr write would fail the generation check.
+	 *
+	 * The caller chooses the generation for slots that are never reused
+	 * within a task's lifetime.
+	 */
+	pub fn insert_with_generation(
+		&mut self,
+		cap_id: CapabilityId,
+		close_on_exec: bool,
+		generation: u32,
+	) -> Option<usize> {
+		let slots = &mut self.slots;
+		for (i, slot) in slots.iter_mut().enumerate() {
+			if slot.cap_id.is_none() {
+				slot.cap_id = Some(cap_id);
+				slot.generation = generation;
+				slot.close_on_exec = close_on_exec;
+				return Some(i);
+			}
+		}
+
+		let slot_idx = slots.len();
+		slots.push(Slot {
+			cap_id: Some(cap_id),
+			generation,
+			close_on_exec,
+		});
+		Some(slot_idx)
 	}
 
 	/*
@@ -92,6 +128,9 @@ impl CapabilitySpace {
 	 * placed (e.g., delegation depth exceeded).
 	 */
 	pub fn insert(&mut self, cap_id: CapabilityId, close_on_exec: bool) -> Option<usize> {
+		if self.next_generation.get() >= 0x7fff_ffff {
+			return None;
+		}
 		// Find first empty slot
 		let slots = &mut self.slots;
 		for (i, slot) in slots.iter_mut().enumerate() {
@@ -149,6 +188,23 @@ impl CapabilitySpace {
 		Ok(cap_id)
 	}
 
+	/* replace - Rotate the generation of a live dup2 destination. */
+	pub fn replace(&mut self, index: usize, id: CapabilityId) -> Option<u32> {
+		let generation = self.next_generation.get();
+		if generation >= 0x7fff_ffff {
+			return None;
+		}
+		let slot = self.slots.get_mut(index)?;
+		slot.cap_id?;
+		self.next_generation.set(generation + 1);
+		*slot = Slot {
+			cap_id: Some(id),
+			generation,
+			close_on_exec: false,
+		};
+		Some(generation)
+	}
+
 	/*
 	 * remove - Remove a capability from a slot
 	 */
@@ -158,7 +214,7 @@ impl CapabilitySpace {
 			/* A closed slot must never validate after it is reused. */
 			s.generation = self.next_generation.get();
 			self.next_generation
-				.set(s.generation.wrapping_add(1).max(1));
+				.set(s.generation.saturating_add(1));
 			s.close_on_exec = false;
 		}
 	}

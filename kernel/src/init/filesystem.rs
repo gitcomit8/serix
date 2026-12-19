@@ -6,19 +6,18 @@
  * - Initializing VFS mount table (/ and /dev/)
  * - Setting up page cache
  * - Registering block devices as /dev/sdX plus GPT partitions /dev/sdXN
- * - Inserting ext4d ELF into VFS
  */
 
-use alloc::sync::Arc;
-use vfs::INode;
+use alloc::{string::String, sync::Arc, vec::Vec};
 use hal::serial_println;
+use vfs::INode;
 
 /*
  * init_filesystem - Initialize the filesystem stack
  *
  * Registers all filesystem drivers, sets up the VFS mount table,
  * initializes the page cache, and exposes the VirtIO block device
- * as /dev/sda. Also inserts the embedded ext4d ELF into the VFS root.
+ * as /dev/sda.
  */
 pub fn init_filesystem() {
 	serial_println!("--- Filesystem Initialization ---");
@@ -38,94 +37,58 @@ pub fn init_filesystem() {
 	vfs::page_cache::init_page_cache(256);
 	serial_println!("VFS: page cache initialized (256 pages)");
 
-	/* Initialize /proc/serix/cap-audit */
-	{
-		let serix_dir: Arc<dyn vfs::INode> = Arc::new(vfs::RamDir::new("serix"));
-		let audit_file: Arc<dyn vfs::INode> = Arc::new(crate::procfs::make_audit_file());
-		if let Some(root) = vfs::lookup_path("/") {
-			root.insert("proc", serix_dir).ok();
+	/* Mount these independently so both root replacements preserve them. */
+	let proc = Arc::new(vfs::RamDir::new("proc"));
+	let serix = Arc::new(vfs::RamDir::new("serix"));
+	serix
+		.insert("cap-audit", Arc::new(crate::procfs::make_audit_file()))
+		.unwrap();
+	proc.insert("serix", serix).unwrap();
+	vfs::mount_with_flags("/proc", proc, true);
+	for name in ["/tmp", "/root"] {
+		vfs::mount(name, Arc::new(vfs::RamDir::new(name)));
+	}
+}
+
+static LIVE_MODULE: limine::request::ModuleRequest = limine::request::ModuleRequest::new();
+pub(super) const LIVE_DISK: &str = "/dev/live";
+
+struct LiveImage(&'static [u8]);
+
+impl fs::BlockDev for LiveImage {
+	fn read_block(&self, sector: u64, buf: &mut [u8; 512]) -> bool {
+		if sector >= self.sector_count() {
+			return false;
 		}
-		if let Some(serix) = vfs::lookup_path("/proc") {
-			serix.insert("cap-audit", audit_file).ok();
-		}
-		serial_println!("VFS: /proc/serix/cap-audit ready");
+		let offset = sector as usize * 512;
+		buf.copy_from_slice(&self.0[offset..offset + 512]);
+		true
 	}
 
-	/* VMA manager is per-task (stored in TaskCB) */
-
-	/* Expose every block device and its GPT partitions */
-	expose_block_devices();
-
-	/* Insert ext4d daemon ELF into VFS root */
-	{
-		let ext4d_file: Arc<dyn INode> =
-			Arc::new(vfs::RamFile::new_with_data(include_bytes!(
-				"../../../target/x86_64-unknown-none/release/ext4d"
-			)));
-		if let Some(root) = vfs::lookup_path("/") {
-			root.insert("ext4d", ext4d_file).ok();
-		}
-		serial_println!("ext4d: ELF inserted into VFS");
+	fn write_block(&self, _: u64, _: &[u8; 512]) -> bool {
+		false
 	}
 
-	/* Insert policyd daemon ELF into VFS root */
-	{
-		let policyd_file: Arc<dyn INode> =
-			Arc::new(vfs::RamFile::new_with_data(include_bytes!(
-				"../../../target/x86_64-unknown-none/release/policyd"
-			)));
-		if let Some(root) = vfs::lookup_path("/") {
-			root.insert("policyd", policyd_file).ok();
-		}
-		serial_println!("policyd: ELF inserted into VFS");
+	fn sector_count(&self) -> u64 {
+		(self.0.len() / 512) as u64
 	}
+}
 
-	/* Create /etc/serix/ directory and insert default policy.toml config */
-	{
-		if let Some(root) = vfs::lookup_path("/") {
-			if root.mkdir("etc").is_ok() {
-				if let Some(serixd) = vfs::lookup_path("/etc/serix") {
-					let default_config = "\
-# Serix Policy Daemon Configuration\n\
-# Path-based access control rules\n\
-\n\
-[[rule]]\
-target = \"/etc/shadow\"\
-match_type = \"exact\"\
-action = \"deny\"\
-required_rights = \"READ\"\
-
-[[rule]]\
-target = \"/proc/serix/cap-audit\"\
-match_type = \"exact\"\
-action = \"deny\"\
-required_rights = \"READ\"\
-
-[[rule]]\
-target = \"/\"\
-match_type = \"prefix\"\
-action = \"allow\"\
-required_rights = \"READ,WRITE,LOOKUP\"\
-";
-					let config_file: Arc<dyn INode> =
-						Arc::new(vfs::RamFile::new_with_data(default_config.as_bytes()));
-					if let Some(serixd) = vfs::lookup_path("/etc/serix") {
-						serixd.insert("policy.toml", config_file).ok();
-					}
-					serial_println!("policy.toml: default config inserted at /etc/serix/policy.toml");
-				}
-			}
-		}
+/* live_image - Borrow the resident module. The allocator uses only USABLE frames. */
+fn live_image() -> Option<LiveImage> {
+	let file = LIVE_MODULE
+		.get_response()?
+		.modules()
+		.iter()
+		.copied()
+		.find(|file| file.path().to_bytes().ends_with(b"/boot/payload.img"))?;
+	let len = usize::try_from(file.size()).ok()?;
+	if len == 0 || len > isize::MAX as usize || len % 512 != 0 || file.addr().is_null() {
+		return None;
 	}
-
-	/* Create /mnt/ directory for auto-mounted ext4 filesystem */
-	{
-		if let Some(root) = vfs::lookup_path("/") {
-			if root.mkdir("mnt").is_ok() {
-				serial_println!("VFS: /mnt/ directory created");
-			}
-		}
-	}
+	Some(LiveImage(unsafe {
+		core::slice::from_raw_parts(file.addr(), len)
+	}))
 }
 
 /*
@@ -136,18 +99,25 @@ required_rights = \"READ,WRITE,LOOKUP\"\
  * of the whole disk. Disks without a GPT keep only the whole-disk node, and a
  * rejected table is reported and never exposed.
  */
-fn expose_block_devices() {
+pub(super) fn expose_block_devices() -> Vec<(String, String)> {
+	let mut paths = Vec::new();
 	let Some(dev_dir) = vfs::lookup_path("/dev/") else {
 		serial_println!("VFS: /dev/ missing, block devices not exposed");
-		return;
+		return paths;
 	};
 
 	let disk_count = drivers::virtio::device_count();
 	serial_println!("VFS: {} block device(s) detected", disk_count);
 
-	for index in 0..disk_count {
-		let disk_name = fs::disk_name(index);
-		let disk: Arc<dyn fs::BlockDev> = Arc::new(fs::VirtioBlockDev::new(index));
+	let physical = (0..disk_count).map(|index| {
+		let dev: Arc<dyn fs::BlockDev> = Arc::new(fs::VirtioBlockDev::new(index));
+		(fs::disk_name(index), dev)
+	});
+	let live = live_image().map(|image| {
+		let dev: Arc<dyn fs::BlockDev> = Arc::new(image);
+		(String::from("live"), dev)
+	});
+	for (disk_name, disk) in live.into_iter().chain(physical) {
 		let sectors = disk.sector_count();
 
 		fs::register_block_device(&alloc::format!("/dev/{}", disk_name), Arc::clone(&disk));
@@ -165,6 +135,10 @@ fn expose_block_devices() {
 				);
 				for part in partitions {
 					let part_name = alloc::format!("{}{}", disk_name, part.number);
+					paths.push((
+						alloc::format!("/dev/{}", disk_name),
+						alloc::format!("/dev/{}", part_name),
+					));
 					let dev: Arc<dyn fs::BlockDev> = Arc::new(fs::PartitionDev::new(
 						Arc::clone(&disk),
 						part.start_lba,
@@ -205,4 +179,5 @@ fn expose_block_devices() {
 			}
 		}
 	}
+	paths
 }

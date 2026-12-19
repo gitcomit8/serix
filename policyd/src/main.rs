@@ -109,8 +109,8 @@ fn panic(_info: &PanicInfo) -> ! {
 	ulib::exit(1);
 }
 
-const POLICY_REQ_PORT: usize = 0x5000;
-const POLICY_REPLY_CAP: usize = 0x5001;
+const POLICY_REQ_PORT: usize = 3;
+const POLICY_REPLY_CAP: usize = 4;
 
 const MSG_LOAD: u64 = 1;
 const MSG_QUERY: u64 = 2;
@@ -419,8 +419,7 @@ impl Handler {
 		/* Convert config rules to policy rules */
 		let rules = config_rules_to_policy(&config_rules);
 
-		let old_snapshot = unsafe { core::ptr::read(get_store().snapshot.get()) };
-		let old_count = old_snapshot.rule_count() as u16;
+		let old_count = unsafe { (&*get_store().snapshot.get()).rule_count() } as u16;
 
 		let new_snapshot = PolicySnapshot::new(rules);
 		let new_count = new_snapshot.rule_count() as u16;
@@ -458,19 +457,16 @@ unsafe fn syscall_file_read(cap_slot: usize, cap_gen: usize, path: &str, buf: &m
 		lateout("rax") ret,
 		options(nostack),
 	);
-	ret
+	if ret <= buf.len() { ret } else { 0 }
 }
 
 /* ------------------------------------------------------------------ */
 /*  Entry point                                                        */
 /* ------------------------------------------------------------------ */
 
-#[unsafe(no_mangle)]
-pub extern "C" fn _start() -> ! {
-	main();
-}
+ulib::entry!(main);
 
-fn main() -> ! {
+extern "C" fn main(_: usize) -> ! {
 	/* Load config from file at startup */
 	let mut buf = [0u8; 4096];
 	let n = unsafe {

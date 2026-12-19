@@ -53,7 +53,17 @@ const LINE_MAX: usize = 256;
  * Must be `unsafe extern "C" fn() -> !` to satisfy TaskCB::new.
  */
 pub unsafe extern "C" fn kshell_task() -> ! {
+	/*
+	 * Kernel tasks are entered by `ret` from context_switch, which does not
+	 * restore RFLAGS, so this task inherits the interrupt flag of whatever
+	 * switched to it — typically the SYS_EXIT path, which runs with
+	 * interrupts disabled. Without this, the LAPIC timer never fires again
+	 * on this CPU and every other queued task starves.
+	 */
+	x86_64::instructions::interrupts::enable();
+
 	graphics::kprintln!();
+	hal::serial_println!("[boot] recovery kshell ready");
 	graphics::kprintln!("=== Serix kshell ===");
 	graphics::kprintln!("Type 'help' for commands.");
 	graphics::kprintln!();
@@ -221,7 +231,7 @@ fn run_output_command(line: &str, out: &mut String) {
 			let _ = writeln!(out, "  policy list          - show active policy rules");
 			let _ = writeln!(out, "  policy reload [path] - reload policy from config");
 			let _ = writeln!(out, "  halt                 - stop the CPU");
-			let _ = writeln!(out, "  reboot               - triple-fault reboot");
+			let _ = writeln!(out, "  shutdown / reboot    - power off or restart");
 		}
 
 		"echo" => {
@@ -323,7 +333,10 @@ fn run_side_effect_command(line: &str) {
 	let arg2 = parts.next().unwrap_or("").trim();
 
 	match cmd {
-		"clear" => graphics::clear_console(),
+		"clear" => {
+			graphics::clear_console();
+			hal::serial_print!("\x1b[2J\x1b[H");
+		}
 		"policy" => handle_policy_command(arg1, arg2),
 		"write" => {
 			/* write <file> <data...> */
@@ -426,17 +439,11 @@ fn run_side_effect_command(line: &str) {
 			}
 		}
 
-		"reboot" => {
-			graphics::kprintln!("Rebooting...");
-			unsafe {
-				core::arch::asm!(
-					"sub rsp, 10",
-					"mov word ptr [rsp], 0",
-					"mov qword ptr [rsp+2], 0",
-					"lidt [rsp]",
-					"int 0",
-					options(nostack, noreturn)
-				);
+		"shutdown" | "reboot" => {
+			use crate::power::{Action, request};
+			let action = if cmd == "shutdown" { Action::Shutdown } else { Action::Reboot };
+			if let Err(reason) = request(action) {
+				graphics::kprintln!("{}: {}", cmd, reason);
 			}
 		}
 

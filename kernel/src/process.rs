@@ -35,9 +35,7 @@ const USER_STACK_SIZE: u64 = 16384;
  * normal execution. KernelGsBase holds PER_CPU_DATA. swapgs only happens
  * inside syscall_entry/syscall_exit to temporarily make PER_CPU_DATA live.
  *
- * Therefore this trampoline must always be reached with GS_BASE=0. Callers
- * in syscall context (SYS_EXIT, SYS_WAIT) must issue swapgs before calling
- * context_switch so that GS is restored before we arrive here.
+ * syscall_entry restores GS before dispatch, including blocking VFS calls.
  */
 #[unsafe(naked)]
 pub unsafe extern "C" fn user_entry_trampoline() -> ! {
@@ -295,6 +293,77 @@ pub fn spawn_user_process_args(
 ) -> Result<u64, &'static str> {
 	/* 1. Read ELF from VFS */
 	let inode = vfs::lookup_path(path).ok_or("spawn: path not found")?;
+	spawn_inode(inode, path, parent_id, argv, envp)
+}
+
+/* Keep the shell off the run queue until init installs both search directories. */
+static STARTING: Mutex<Option<Arc<Mutex<task::TaskCB>>>> = Mutex::new(None);
+
+pub fn cancel_pending(parent: u64) {
+	let mut pending = STARTING.lock();
+	if pending
+		.as_ref()
+		.is_some_and(|t| t.lock().parent_id == parent)
+	{
+		let task = pending.take().unwrap();
+		crate::fd::cleanup(task.lock().id.0);
+	}
+}
+
+/* grant_child - Attenuate a live grant and install it before publishing the child. */
+pub fn grant_child(
+	pid: u64,
+	inode: Arc<dyn vfs::INode>,
+	source: capability::types::CapabilityId,
+	rights: capability::Rights,
+) -> Result<u64, u64> {
+	use crate::syscall::{ERRNO_ENOMEM, ERRNO_EPERM};
+	let parent = task::scheduler::current_task_id();
+	let pending = STARTING.lock().clone().filter(|t| t.lock().id.0 == pid);
+	let target = pending
+		.clone()
+		.or_else(|| task::scheduler::find_task_by_id(pid))
+		.ok_or(ERRNO_EPERM)?;
+	let child = target.lock();
+	if child.parent_id != parent || child.state == task::TaskState::Zombie {
+		return Err(ERRNO_EPERM);
+	}
+	let mut space = child.cspace.lock();
+	let store = capability::global_cap_store().lock();
+	let record = store
+		.delegate_checked(source, rights, 0, apic::timer::ticks())
+		.map_err(|_| ERRNO_EPERM)?;
+	let slot = if pending.is_some() {
+		space.insert_with_generation(record.id, false, 1)
+	} else {
+		space.insert(record.id, false)
+	}
+	.ok_or_else(|| {
+		store.remove(record.id);
+		ERRNO_ENOMEM
+	})?;
+	let generation = space.get(slot).unwrap().1;
+	crate::fd::bind_grant(pid, slot, inode, record.id);
+	drop(store);
+	drop(space);
+	drop(child);
+	if pending.is_some() && slot == 5 {
+		STARTING.lock().take();
+		task::scheduler::enqueue_task(target);
+	}
+	Ok((generation as u64) << 32 | slot as u64)
+}
+
+pub fn spawn_inode(
+	inode: Arc<dyn vfs::INode>,
+	path: &str,
+	parent_id: u64,
+	argv: &[&str],
+	envp: &[&str],
+) -> Result<u64, &'static str> {
+	if path == "/usr/bin/rsh" && STARTING.lock().is_some() {
+		return Err("shell launch pending");
+	}
 	let size = inode.size();
 	if size == 0 {
 		return Err("spawn: ELF is empty");
@@ -304,7 +373,7 @@ pub fn spawn_user_process_args(
 	while off < size {
 		let n = inode.read(off, &mut data[off..]);
 		if n == 0 {
-			break;
+			return Err("spawn: short ELF read");
 		}
 		off += n;
 	}
@@ -400,37 +469,48 @@ pub fn spawn_user_process_args(
 	 * so that stdin/stdout/stderr occupy the well-known slots 0/1/2
 	 * in the task's C-space. This ensures ulib's hard-coded
 	 * STDIN_CAP and STDOUT_CAP resolve correctly. */
-	crate::fd::init_stdio(child_id);
+	crate::fd::init_stdio(child_id, &tcb.cspace);
 
-	/* 10. Bootstrap grants are explicit, least-privilege child capabilities.
-	 * They replace the former assumption that a well-known port number
-	 * conveys authority. For ext4d, IPC slots come after stdio
-	 * (slots 3 = request/RECV, 4 = reply/SEND), and the root directory
-	 * inode lands at slot 5. For policyd, IPC slots are slots 3 (RECV)
-	 * and 4 (SEND). For all other processes the root inode
-	 * is the next capability (slot 3). */
-	if path == "/ext4d" {
-		grant_bootstrap_ipc(&mut tcb, fs::ext4::ipc::EXT4_REQ_PORT, capability::Rights::RECV)?;
-		grant_bootstrap_ipc(&mut tcb, fs::ext4::ipc::EXT4_REPLY_BASE, capability::Rights::SEND)?;
+	/* Only kernel-launched init receives mount authority and delegable ports. */
+	use capability::Rights;
+	use fs::ext4::ipc::{EXT4_REQ_PORT, EXT4_REPLY_BASE};
+	let init = parent_id == 0 && path == "/sbin/init";
+	let mut rights = Rights::LOOKUP;
+	let mut volumes = [None, None];
+	let mut node = vfs::lookup_path("/").ok_or("no root")?;
+	if init {
+		tcb.name = "init";
+		rights = rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL;
+	} else if path == "/usr/bin/rsh" {
+		rights = rights | Rights::WAIT | Rights::POWER;
+	} else if path == "/sbin/ext4d" {
+		grant_bootstrap_ipc(&mut tcb, EXT4_REQ_PORT, Rights::RECV)?;
+		grant_bootstrap_ipc(&mut tcb, EXT4_REPLY_BASE, Rights::SEND)?;
+		/* Pin only the requested partition, read-only, in slot 5. */
+		let dev = fs::lookup_block_device(argv.get(1).ok_or("missing ext4 device")?)
+			.ok_or("unknown ext4 device")?;
+		volumes[0] = Some(dev.clone());
+		volumes[1] = argv.get(2).and_then(|path| fs::lookup_block_device(path));
+		node = Arc::new(fs::BlockDevINode(dev));
+		rights = Rights::READ | Rights::SEEK;
+	} else if path == "/sbin/policyd" {
+		node=vfs::lookup_path("/etc/serix/policy.toml").ok_or("missing policy")?;
+		rights=Rights::READ;
+		grant_bootstrap_ipc(&mut tcb, 0x5000, Rights::RECV)?;
+		grant_bootstrap_ipc(&mut tcb, 0x5001, Rights::SEND)?;
 	}
-
-	if path == "/policyd" {
-		grant_bootstrap_ipc(&mut tcb, 0x5000, capability::Rights::RECV)?;
-		grant_bootstrap_ipc(&mut tcb, 0x5001, capability::Rights::SEND)?;
+	crate::fd::grant_inode(&tcb, node, rights)?;
+	if volumes[0].is_some() {
+		if let Some(dev) = &volumes[1] {
+			crate::fd::grant_inode(&tcb, Arc::new(fs::BlockDevINode(dev.clone())),
+				Rights::READ | Rights::WRITE | Rights::SEEK)?;
+		}
+		*fs::ext4::DEVICES.lock() = volumes;
 	}
-
-	/* Grant a LOOKUP capability on the root directory to all user
-	 * processes. This allows them to open files relative to /
-	 * (e.g., /hello.txt). Always granted after stdio and ext4d IPC caps. */
-	if let Some(root_inode) = vfs::lookup_path("/") {
-		let ptr = Arc::as_ptr(&root_inode) as *const () as usize as u64;
-		let cap_type = capability::CapabilityType::Inode { ptr };
-		let rights = capability::Rights::LOOKUP | capability::Rights::READ;
-		let cap_handle = capability::CapabilityHandle::generate();
-		let record = capability::global_cap_store()
-			.lock()
-			.mint_root(cap_handle, cap_type, rights, 0);
-		tcb.cspace.lock().insert(record.id, false);
+	if init {
+		for port in [EXT4_REQ_PORT, EXT4_REPLY_BASE, 0x5000, 0x5001] {
+			grant_bootstrap_ipc(&mut tcb, port, Rights::SEND | Rights::RECV)?;
+		}
 	}
 
 	/* 11. Register child in parent's children list */
@@ -441,7 +521,12 @@ pub fn spawn_user_process_args(
 	}
 
 	/* 12. Enqueue */
-	task::scheduler::enqueue_task(Arc::new(Mutex::new(tcb)));
+	let child = Arc::new(Mutex::new(tcb));
+	if path == "/usr/bin/rsh" {
+		*STARTING.lock() = Some(child);
+	} else {
+		task::scheduler::enqueue_task(child);
+	}
 
 	hal::serial_println!(
 		"[SPAWN] pid={} entry={:#x} cr3={:#x}",
@@ -476,8 +561,8 @@ fn grant_bootstrap_ipc(
 	}.ok_or("bootstrap: IPC root capability missing")?;
 	let child_record = capability::global_cap_store()
 		.lock()
-		.delegate_checked(source.id, rights, 0, 0)
+		.delegate_checked(source.id, rights, 0, apic::timer::ticks())
 		.map_err(|_| "bootstrap: unable to delegate IPC capability")?;
-	child.cspace.lock().insert(child_record.id, false).ok_or("bootstrap: C-space full")?;
+	child.cspace.lock().insert_with_generation(child_record.id, false, 1).ok_or("bootstrap: C-space full")?;
 	Ok(())
 }

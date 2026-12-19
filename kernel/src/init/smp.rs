@@ -23,8 +23,16 @@ static MP_REQ: MpRequest = MpRequest::new().with_flags(RequestFlags::X2APIC);
  * APs that BSP initialization is complete.
  */
 pub unsafe fn init_smp() {
+	/* Hold preemption off until boot diagnostics finish. The timer still fires
+	 * (incrementing the tick counter) but task::schedule() is suppressed, so the
+	 * BSP cannot be context-switched away mid-boot. main() resumes scheduling
+	 * right before the idle loop. */
+	apic::timer::pause_scheduling();
+
 	/* Initialize timer hardware — starts preemptive scheduling */
+	graphics::kprintln!("Boot: starting BSP LAPIC timer");
 	apic::timer::init_hardware();
+	graphics::kprintln!("Boot: registering secondary CPUs");
 
 	/* Get CPU count from Limine MP response and register AP callback */
 	if let Some(mp_response) = MP_REQ.get_response() {
@@ -38,7 +46,6 @@ pub unsafe fn init_smp() {
 		for cpu in mp_response.cpus().iter() {
 			if cpu.lapic_id == bsp_id {
 				bsp_seen = true;
-				let _ = apic::ipi::configure_cpu(0, cpu.lapic_id);
 				continue;
 			}
 			let logical_id = next_logical_id;

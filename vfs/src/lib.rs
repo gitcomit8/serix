@@ -346,6 +346,8 @@ pub fn lookup_path(path: &str) -> Option<Arc<dyn INode>> {
 	}
 
 	let mut node = Arc::clone(root);
+	/* Filesystem lookup may sleep waiting for a userspace daemon. */
+	drop(table);
 	for component in remainder.split('/').filter(|c| !c.is_empty()) {
 		node = node.lookup(component)?;
 	}

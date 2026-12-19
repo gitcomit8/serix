@@ -800,46 +800,17 @@ init::filesystem::init_filesystem();
 **Steps**:
 
 1. Register FAT32, ext2, ext4 filesystem drivers
-2. Mount RamDir at `/` (contains embedded ELF files for ext4d, policyd)
-3. Mount RamDir at `/dev/`
-4. **Expose block devices**: `expose_block_devices()` publishes every initialized VirtIO disk as `/dev/sda`, `/dev/sdb`, ... and, for a validated GPT, each entry as `/dev/sda1`, `/dev/sda2`, ... (`PartitionDev` offset views). Disks with no GPT keep only the whole-disk node; a rejected table logs `GPT rejected (<reason>)` and exposes no partitions
-5. Initialize page cache (256 pages = 1 MiB)
-6. Create `/proc/serix/cap-audit` pseudo-file
-7. Create `/mnt/` directory (auto-mount target)
-8. Insert ext4d and policyd ELF binaries into VFS root
-9. Create `/etc/serix/policy.toml` default config
+2. Install a temporary RAM root and independent mounts for `/dev`, read-only `/proc`, `/tmp` and `/root`.
+3. Initialize the page cache and expose `/proc/serix/cap-audit`.
 
-**Result**: VFS table ready; `/dev/sda`, `/dev/sdb`, ... expose whole disks and `/dev/sdXN` exposes GPT partitions
+## Phase 10.5 — Scheduler and bootstrap discovery
 
-## Phase 10.5: Scheduler & Auto-Mount (40-50 ms)
+1. `init::scheduler::init_scheduler()` initializes syscall dispatch, the run queue and the boot task. It creates request and reply ports for ext4d and policyd.
+2. Expose the Limine system-image module as the read-only disk `/dev/live` and expose any available VirtIO disks. Only partitions on the module are bootstrap candidates. Require `/SERIX.MRK` and ELF magic in both `/sbin/init` and `/sbin/ext4d`.
+3. Mount the chosen bootstrap read-only at `/` and enqueue `/sbin/init` with parent 0. Pass the parent disk and compatible data partition paths. If loading fails, restore the previous root and keep scanning. Three unsuccessful scans log their reasons and start kshell.
+4. Once scheduled, init launches ext4d, waits for a reply and calls `SYS_MOUNT` for read-only partition 2 at `/`. Init launches policyd and requires a successful reload of `/etc/serix/policy.toml`. It mounts optional data at `/mnt`, launches `/usr/bin/rsh` and reaps children.
 
-**Purpose**: Initialize scheduler, spawn daemons, auto-mount filesystem
-
-**Operations**
-
-```rust
-init::scheduler::init_scheduler();
-```
-
-**Steps**:
-
-1. Initialize syscall dispatch table
-2. Initialize global scheduler and per-CPU run queues
-3. Create boot task with IPC ports
-4. **Spawn ext4d daemon** (Ring-3 ext4 filesystem)
-5. **Auto-mount ext4**: `fs::probe_and_mount()` detects ext4 on disk 0 (`/dev/sda`), mounts at `/mnt` (ext4d must be running for IPC stubs). Partitions are not probed automatically
-6. Spawn kshell (kernel shell)
-7. Spawn policyd daemon (LES policy engine)
-
-**Mount table after init**:
-```
-/       → RamDir (embedded ELF files)
-/dev/   → RamDir (/dev/sda, /dev/sdb, ..., /dev/sdXN)
-/mnt    → Ext4DirStub (ext4 daemon proxy, if filesystem detected)
-```
-
-**Fallback**: If no ext4 detected, `/mnt` remains empty RamDir; user can manually `mount /dev/sda /mnt`
-
+The [payload layout](../payload/README.md) includes the build commands. The kernel embeds no userspace ELFs. The boot task retains PID 1 and init is normally PID 2.
 
 ## Phase 11: SMP & Idle Loop (50-60 ms)
 
@@ -883,7 +854,7 @@ Phase Subsystem  Duration Dependencies     Purpose
 8     Heap       15-25 ms Page Tables      Dynamic allocation
 9     Graphics   25-35 ms Framebuffer,Heap Visual output
 10    VFS        35-40 ms Heap             Filesystem drivers, mount table
-10.5  Scheduler  40-50 ms VFS, Drivers     Scheduler, ext4d spawn, auto-mount /mnt
+10.5  Scheduler  40-50 ms VFS, Drivers     Scheduler, GPT discovery, disk init
 11    SMP        50-60 ms Scheduler      LAPIC timer, AP bootstrap, idle loop
 ===== ========== ======== =============================== ================================================
 
@@ -1391,8 +1362,8 @@ Common QEMU options for Serix
 -no-reboot                # Stop on triple fault instead of reboot
 -s                        # GDB server on port 1234
 -S                        # Start paused (wait for GDB)
--drive file=disk.img,...  # Attach disk image
--device virtio-blk-pci    # VirtIO block device
+-cdrom serix.iso          # Limine reads the kernel and system image here
+
 
 ```
 

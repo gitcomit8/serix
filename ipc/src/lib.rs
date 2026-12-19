@@ -96,9 +96,11 @@ impl Port {
 			let task = task_arc.lock();
 			Arc::clone(&task.cspace)
 		};
-		let cap_store = capability::global_cap_store().lock();
-		let cspace_guard = task_cspace.lock();
-		check_send_capability(&cspace_guard, self.id, &cap_store)?;
+		{
+			let cspace_guard = task_cspace.lock();
+			let cap_store = capability::global_cap_store().lock();
+			check_send_capability(&cspace_guard, self.id, &cap_store)?;
+		}
 
 		/* 2. Direct delivery is legal only while the queued stream is empty.
 		 * This preserves FIFO ordering if a stale waiter and queued messages
@@ -398,7 +400,7 @@ impl IpcSpace {
 	 */
 	pub fn create_port(&self, id: u64) -> (Arc<Port>, capability::CapabilityHandle) {
 		let mut ports = self.ports.write();
-		let owner_id = task::CURRENT_TASK.load(core::sync::atomic::Ordering::Relaxed);
+		let owner_id = task::scheduler::current_task_id();
 		let port = Arc::new(Port::new(id, owner_id));
 		ports.insert(id, port.clone());
 		drop(ports);
@@ -447,7 +449,7 @@ impl IpcSpace {
 	 */
 	pub fn create_notification_port(&self, id: u64, bitmask: u64) -> (Arc<Port>, capability::CapabilityHandle) {
 		let mut ports = self.ports.write();
-		let owner_id = task::CURRENT_TASK.load(core::sync::atomic::Ordering::Relaxed);
+		let owner_id = task::scheduler::current_task_id();
 		let port = Arc::new(Port::new_with_kind(id, owner_id, true));
 		/* Set initial notification bitmask */
 		port.notification_bitmask.store(bitmask, Ordering::Relaxed);

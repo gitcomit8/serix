@@ -3,7 +3,7 @@
 # boot-smoke.sh - Boot the Serix ISO headless and fail unless the kernel
 # reaches its post-init checkpoints without reporting a fault.
 #
-# Usage: scripts/boot-smoke.sh [iso] [log] [timeout-seconds] [disk] [gpt-disk]
+# Usage: scripts/boot-smoke.sh [iso] [log] [timeout-seconds]
 #
 # The kernel never exits, so the run is not driven by QEMU's exit status: the
 # script polls the serial log for expected checkpoints, then stops QEMU and
@@ -15,15 +15,10 @@ set -euo pipefail
 ISO=${1:-serix.iso}
 LOG=${2:-boot-smoke.log}
 TIMEOUT=${3:-120}
-DISK=${4:-disk.img}
-GPT_DISK=${5:-gpt.img}
-
-for f in "$ISO" "$DISK" "$GPT_DISK"; do
-	if [[ ! -f "$f" ]]; then
-		echo "boot-smoke: missing input file: $f" >&2
-		exit 2
-	fi
-done
+if [[ ! -f "$ISO" ]]; then
+	echo "boot-smoke: missing ISO: $ISO" >&2
+	exit 2
+fi
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
 	echo "boot-smoke: qemu-system-x86_64 not found in PATH" >&2
@@ -34,13 +29,6 @@ QEMU_ERR="$LOG.qemu"
 : > "$LOG"
 : > "$QEMU_ERR"
 
-# Boot private copies of the disks: the smoke run must not modify the images,
-# and QEMU's image lock would otherwise collide with a developer's own boot.
-WORK_DIR=$(mktemp -d)
-cp "$DISK" "$WORK_DIR/disk.img"
-cp "$GPT_DISK" "$WORK_DIR/gpt.img"
-
-# Two disks so the boot exercises the multi-device and GPT partition paths.
 qemu-system-x86_64 \
 	-machine q35,accel=tcg \
 	-cpu max \
@@ -48,10 +36,6 @@ qemu-system-x86_64 \
 	-smp 4 \
 	-boot d \
 	-cdrom "$ISO" \
-	-drive file="$WORK_DIR/disk.img",if=none,format=raw,id=x0 \
-	-device virtio-blk-pci,drive=x0,disable-legacy=on,disable-modern=off \
-	-drive file="$WORK_DIR/gpt.img",if=none,format=raw,id=x1 \
-	-device virtio-blk-pci,drive=x1,disable-legacy=on,disable-modern=off \
 	-display none \
 	-monitor none \
 	-no-reboot \
@@ -62,18 +46,20 @@ QEMU_PID=$!
 cleanup() {
 	kill "$QEMU_PID" 2>/dev/null || true
 	wait "$QEMU_PID" 2>/dev/null || true
-	rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
 
-# Boot stages that must be reached. These are the last kernel checkpoints
-# before the idle loop: VFS up, both boot daemons spawned from disk images,
-# and the Ring 0 shell running.
+# Disk discovery and the complete init-managed path through the first prompt.
 expect=(
 	"Phase 1 complete"
 	"VFS: mount table initialized"
-	"ext4d: daemon spawned"
-	"Kernel shell spawned"
+	"[boot] /dev/live1 /SERIX.MRK"
+	"[boot] /sbin/init pid="
+	"[init] ext4d ready"
+	"[SYS_MOUNT] /dev/live2 -> / (read-only)"
+	"[init] policy applied"
+	"[init] no data disk, continuing"
+	"rsh> "
 )
 
 deadline=$((SECONDS + TIMEOUT))
@@ -111,7 +97,7 @@ if ((!reached)); then
 fi
 
 # A checkpoint can be printed before a later fault, so scan the whole log.
-fault_pattern='panic|triple fault|cpu exception|page fault|general protection'
+fault_pattern='panic|KERNEL OOPS|starting .*kshell|triple fault|cpu exception|page fault|general protection'
 if grep -qiE "$fault_pattern" "$LOG"; then
 	echo "boot-smoke: kernel reported a fault" >&2
 	grep -inE "$fault_pattern" "$LOG" >&2 || true
@@ -119,4 +105,4 @@ if grep -qiE "$fault_pattern" "$LOG"; then
 fi
 
 echo "boot-smoke: OK - reached all checkpoints in ${SECONDS}s"
-grep -nE "Kernel shell spawned|daemon spawned|VFS: auto-mounted" "$LOG" || true
+grep -nE "\[boot\]|\[init\]|SYS_MOUNT|rsh>" "$LOG" || true

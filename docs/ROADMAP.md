@@ -1,10 +1,10 @@
 # Serix Development Roadmap
 
-> **Last Updated:** 2026-11-18 · **Target Architecture:** x86_64 (AMD64) · **Current Release:** v0.0.9 · **Next Milestone:** v0.1.0 "Live Userspace CLI"
+> **Last Updated:** 2026-12-18 · **Target Architecture:** x86_64 (AMD64) · **Current Release:** v0.0.9 · **Next Milestone:** v0.1.0 "Live Userspace CLI"
 
 This document defines the phased development plan for the Serix hybrid kernel. Each phase specifies concrete deliverables, acceptance criteria, and subsystem dependencies. Phases are ordered by the project's critical path; no calendar estimates are provided.
 
-**Direction (updated 2026-11-14).** The project is shifting from breadth-first subsystem work to proving one end-to-end boot path. The near-term target is the **v0.1.0 "Live Userspace CLI"** milestone specified in [USERLAND.md](USERLAND.md): boot the live ISO, attach a payload disk, and land in a Ring 3 `rsh` that starts unprivileged programs from a read-only ext4 userland, with a Ring 3 init process owning the boot sequence instead of the kernel. [VISION.md](../VISION.md) and [LINUX_REPLACEMENT_ROADMAP.md](LINUX_REPLACEMENT_ROADMAP.md) define the longer-horizon target of a credible general-purpose OS; they do not change the near-term order of work.
+**Direction (updated 2026-12-18).** The project is shifting from breadth-first subsystem work to proving one end-to-end boot path. The near-term target is the **v0.1.0 "Live Userspace CLI"** milestone specified in [USERLAND.md](USERLAND.md): boot from the self-contained ISO and land in a Ring 3 `rsh` that starts unprivileged programs from a read-only ext4 userland, with a Ring 3 init process owning the boot sequence instead of the kernel. [VISION.md](../VISION.md) and [LINUX_REPLACEMENT_ROADMAP.md](LINUX_REPLACEMENT_ROADMAP.md) define the longer-horizon target of a credible general-purpose OS; they do not change the near-term order of work.
 
 For architectural context on the subsystems referenced below, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -15,13 +15,13 @@ The kernel has completed Phases 1–2 and the four core features of Phase 3. Cur
 - **Boot:** Limine v10.x (BIOS + UEFI), higher-half kernel with HHDM at `0xFFFF_8000_0000_0000`
 - **Interrupts:** LAPIC + I/O APIC fully operational; legacy PIC disabled; LAPIC timer at ~625 Hz (vector 49); PS/2 keyboard (vector 33); VirtIO block (vectors 34-41, one per enumerated device); x2APIC when CPUID exposes it, with fixed-IPI send and acknowledged per-CPU mailboxes for TLB shootdown, scheduler kick, and panic stop
 - **Memory:** 4-level paging (PML4), `StaticBootFrameAllocator`, 1 MiB kernel heap (`linked_list_allocator`), SLUB allocator for large objects, and per-task kernel stacks from the pre-mapped `KSTACK_VA_START` region (`0xFFFF_B000_0000_0000`; 1 MiB for spawned processes, 64 KiB for kshell, 4 KiB for APs)
-- **Scheduling:** Preemptive per-CPU Weighted Fair Queueing (WFQ) with virtual-runtime tracking and priority inheritance; LAPIC timer invokes `schedule()` at ~625 Hz; `TaskCB` with pre-mapped kernel stacks; callee-saved GPR + CR3 context switch; `block_current_and_switch()` for blocking primitives
+- **Scheduling:** Preemptive per-CPU Weighted Fair Queueing (WFQ) with virtual-runtime tracking and priority inheritance; per-CPU current-task slots (`CURRENT_TASKS`), with the CPU id read from CPUID leaf 1; LAPIC timer invokes `schedule()` at ~625 Hz; `TaskCB` with pre-mapped kernel stacks; callee-saved GPR + CR3 context switch with eager 512-byte `FXSAVE`/`FXRSTOR` per task; `block_current_and_switch()` for blocking primitives
 - **Syscalls (29 total):** `SYSCALL`/`SYSRET` via MSR; Serix-native numbers (not Linux-compatible): Process group — `SYS_EXIT(0)`, `SYS_YIELD(1)`, `SYS_GETPID(2)`, `SYS_GETPPID(3)`, `SYS_SPAWN(4)`, `SYS_WAIT(5)`; File I/O — `SYS_OPEN(10)`, `SYS_CLOSE(11)`, `SYS_READ(12)`, `SYS_WRITE(13)`, `SYS_SEEK(14)`, `SYS_DUP(15)`, `SYS_DUP2(16)`, `SYS_PIPE(17)`, `SYS_GETDENTS(18)`; Filesystem — `SYS_MKDIR(20)`, `SYS_UNLINK(21)`, `SYS_RMDIR(22)`, `SYS_FORMAT(23)`; IPC — `SYS_SEND(30)`, `SYS_RECV(31)`, `SYS_RECV_BLOCK(32)`, `SYS_CREATE_PORT(33)`, `SYS_CREATE_NOTIFICATION_PORT(34)`, `SYS_NOTIFY(35)`; Memory — `SYS_MMAP(90)`, `SYS_MUNMAP(91)`; File read — `SYS_FILE_READ(92)`; Policy — `SYS_POLICY_RELOAD(93)`. The central `authorization_for()` table classifies 24 calls as capability-gated and 5 as unprotected; file, memory, and IPC send/receive paths validate through `authorize_current_inode()`/`authorize_current_ipc()`, while process-control arms still rely on task/parent identity (see Phase 6 below).
 - **IPC:** Port-based message passing; blocking `receive_blocking()` with wait queues; `send()` wakes blocked receivers; producer/consumer validated
 - **Storage:** VirtIO 1.0 block device (PCI modern, two-phase init) with a table of up to 8 devices, one IRQ vector (`VIRTIO_BLK_VECTOR + index`) and ISR status address per device; virtqueue with DMA-safe HHDM frame allocation; IOAPIC-routed completion interrupt registered when the device exposes one, with polled used-ring completion; `BlockDevice` VFS INode for byte-oriented access; 64 MiB ext2 image used by `make disk`, write→read verified
-- **Partitions:** validated primary-GPT parsing (`fs/src/gpt.rs`) with header and entry-array CRC32, revision/header-size/entry-bounds checks, and whole-table rejection on any failure; `PartitionDev` exposes each partition as an offset `BlockDev` that refuses I/O past its end; boot publishes `/dev/sda`, `/dev/sdb`, ... plus `/dev/sdXN` nodes; `make gptdisk` provides a two-partition GPT image attached as the second QEMU disk
+- **Partitions:** validated primary-GPT parsing (`fs/src/gpt.rs`) with header and entry-array CRC32, revision/header-size/entry-bounds checks, and whole-table rejection on any failure; `PartitionDev` exposes each partition as an offset `BlockDev` that refuses I/O past its end; boot publishes `/dev/sda`, `/dev/sdb`, ... plus `/dev/sdXN` nodes; `make gptdisk` provides a two-partition GPT image for manual partition tests
 - **Filesystem:** FAT32 driver (`fs/` crate) with BPB parsing, cluster chain traversal/allocation, directory entry creation (8.3 + LFN), file read/write, `mkdir`, `unlink` (with LFN cleanup), duplicate filename rejection, LAPIC-tick timestamps; FAT32 images tested with `mkfs.vfat -F 32`; files created by Serix were visible when mounting the image on Linux. The current `make disk` target builds a 64 MiB ext2 image by default
-- **Ext4 (Ring 3):** ext4 daemon (`ext4d`) + kernel VFS IPC stubs are wired into boot, with superblock/BGDT/inode/extent support, IPC-backed `lookup`, `readdir`, `read`, `write`, `mkdir`, `create`, `unlink`, JBD2 journal writeback/recovery on the mutating handlers, and HTree directory indexing (creation + lookup); boot probes `/dev/sda` and auto-mounts the detected filesystem at `/mnt` with RamDir fallback
+- **Live boot.** Limine passes the ISO’s read-only system image to the kernel, which launches init. Init starts ext4d, switches to the read-only payload, launches policyd, applies the policy, mounts optional writable data and supervises rsh. See [QEMU evidence](USERLAND.md#b5--init-orchestration-switch-root-respawn).
 - **File Descriptors:** Global FD table (`kernel/src/fd.rs`) keyed by `(task_id, fd)`; `open()`/`close()`/`seek()` operations; FDs 0-2 backed by stdio INodes (fd 0 → PS/2 keyboard, fd 1 → framebuffer console, fd 2 → serial); user files start at fd 3
 - **Subsystems:** VFS (ramdisk + RamDir/RamFile/BlockDevice INodes, longest-prefix mount matching), ELF loader (PT_LOAD, PT_GNU_STACK), IPC, async executor, capability store with per-task cspace and authorization-gated syscalls, LES (Least-Elevated Security) bridge with declarative policy engine + audit ring, PCI enumeration, serial + framebuffer console, fs (FAT32), /proc/serix/cap-audit pseudo-file, VMA manager with SYS_MMAP/MUNMAP, ACPI MADT/FADT/DMAR discovery, and the Ring 3 `policyd` policy daemon
 
@@ -29,24 +29,23 @@ The kernel has completed Phases 1–2 and the four core features of Phase 3. Cur
 
 These are the gaps that currently prevent the kernel from delivering a usable userland session, in order of impact:
 
-- **No mount syscall:** only the in-kernel `vfs::mount()` exists; userspace cannot mount anything, and the kernel auto-mounts disk 0 (`/dev/sda`) at `/mnt` during boot. Partition nodes exist but nothing mounts them.
 - **Primary GPT only:** `fs/src/gpt.rs` reads the primary header, ignores the backup table, and does not detect overlapping entries; MBR-only disks are treated as whole-disk devices.
 - **Shared completion flag:** `VIRTIO_BLK_COMPLETE` is a single global flag, so two devices completing concurrently can consume each other's completion. I/O is effectively serialized by the callers today.
-- **Kernel owns boot:** `init_scheduler()` spawns `/ext4d`, `/policyd`, and `kshell` itself and synthesizes `/etc/serix/policy.toml` in RAM. There is no `init` binary and no service supervision.
-- **Spawn cannot pass arguments:** `SYS_SPAWN(4)` takes only a path; `spawn_user_process(path, parent_id)` builds a stack with no `argc`/`argv`/`envp`.
 - **Handles have no usable generation:** `SYS_OPEN` returns a bare fd while `ulib` hardcodes capability generation 1; there is no `opendir` and no relative open.
-- **Enforcement is per-arm, not table-driven:** `authorization_for(nr)` is defined in `kernel/src/syscall.rs` but never called; `SYS_SPAWN` has no authorization check at all.
+- **Enforcement is per-arm, not table-driven:** `authorization_for(nr)` is defined in `kernel/src/syscall.rs` but never called; `SYS_SPAWN` uses path restrictions.
 - **Nothing is reclaimed:** exit closes descriptors and pushes a zombie, but address spaces, page tables, user pages, and kernel stacks are never freed and the frame allocator has no free path.
+- **Kernel tasks inherit RFLAGS:** `context_switch` resumes a task with `ret` and does not restore the interrupt flag, so a Ring 0 task entered from a syscall path starts with interrupts disabled. `kshell` compensates with an explicit `sti`; any new kernel task must do the same until the switch restores RFLAGS generically.
+- **Lock discipline is manual:** a spin lock taken with interrupts enabled can be preempted, and a waiter that spins from the syscall path (interrupts off) then deadlocks the CPU permanently. The serial port was fixed this way; every other lock is still up to its caller.
 
 ---
 
 ## Next Milestone: v0.1.0 — Live Userspace CLI
 
-**Status:** In progress (design and interface decisions locked; step 0 and steps 1-4 in flight). Full specification: [USERLAND.md](USERLAND.md).
+**Status:** In progress (design and interface decisions locked; step 0 done, step 3b / B13 done, steps 1-4 in flight). Full specification: [USERLAND.md](USERLAND.md).
 
-This milestone replaces the old assumption that Phase 8 would arrive after all hardware work. It is now the critical path: a single recorded QEMU session must boot the live ISO, discover a payload disk, start `/sbin/init`, mount the read-only ext4 userland, and reach an `rsh` prompt where external programs start with arguments, exit statuses, inherited descriptors, and real capability enforcement.
+This milestone replaces the old assumption that Phase 8 would arrive after all hardware work. It is now the critical path: a single recorded QEMU session must boot the live ISO, read its bundled module, start `/sbin/init`, mount the read-only ext4 userland, and reach an `rsh` prompt where external programs start with arguments, exit statuses, inherited descriptors, and real capability enforcement.
 
-**Ownership after the milestone:** the kernel discovers disks, exposes GPT partitions, finds the payload by marker, mounts the ext2 bootstrap volume at `/`, and spawns exactly one process (`/sbin/init`) with the payload disk path as `argv[1]`. Init mounts the ext4 payload and data disks, starts and respawns `ext4d`, `policyd`, and `rsh`, and loads policy. `kshell` becomes a Ring 0 fallback only.
+**Ownership after the milestone:** the kernel discovers disks, exposes GPT partitions, validates the marker on the Limine module, mounts the ext2 bootstrap volume at `/`, and spawns exactly one process (`/sbin/init`) with the boot device path as `argv[1]` and candidate data partitions as later arguments. Init mounts the ext4 userland and optional data partitions, starts and respawns `ext4d`, `policyd`, and `rsh`, and loads policy. `kshell` becomes a Ring 0 fallback only.
 
 ### Blockers
 
@@ -54,17 +53,17 @@ This milestone replaces the old assumption that Phase 8 would arrive after all h
 |---|---|---|---|
 | **B1** | Multi-device block layer | ✅ Done — device table of up to 8 slots, per-device vector and ISR address; `/dev/sda` and `/dev/sdb` report distinct capacities | `/dev/sda` and `/dev/sdb` report distinct capacities and data |
 | **B2** | GPT and partition devices | ✅ Done — validated GPT parser plus `PartitionDev`; `/dev/sdXN` nodes exposed, corrupt tables refused | `/dev/sda1`/`/dev/sda2` read correct offsets; corrupt GPT refused |
-| **B3** | `SYS_MOUNT` + read-only ext4 | No mount syscall; `ext4d` always writable | Init mounts payload read-only at `/` and data at `/mnt`; writes to `/` return `EROFS` |
-| **B4** | Payload discovery and bootstrap mount | Kernel takes the first disk and mounts nothing at `/` | Marker found, ext2 bootstrap mounted at `/`, init path validated; bounded retry then `kshell` with a reason |
-| **B5** | Init: orchestration, switch root, respawn | No init binary; kernel spawns daemons | Kernel spawns exactly one process; init owns mounts, policy, daemons, and shell respawn |
-| **B6** | ext4 hardlinks | No `link()`, link count, or shared-inode handling. **Not a v0.1.0 blocker** — the payload ships copies of `core`, which dispatch identically by `argv[0]` | `core` and `ls` share an inode, both execute, deleting one name keeps the other |
+| **B3** | Mount syscall | Live mounts verified. Admin authority is on the bootstrap root. | Mount handles remain open. |
+| **B4** | Payload discovery | Done. GPT marker, read-only ext2, ELF validation and bounded retry. | Verified normal and recovery paths in QEMU. |
+| **B5** | Init and switch root | Done. One kernel spawn, two daemon replies, mounts and shell supervision. | Verified status reporting and respawn after exit and fault. |
+| **B6** | ext4 hardlinks | Host-built links verified by guest inode numbers. | Runtime link creation and unlink accounting remain open. |
 | **B7** | Opaque open handles and `opendir` | Bare fds; stale generations unknowable | Relative `opendir`/`open` works and stale generations are rejected |
 | **B8** | Arguments for spawn | `argv` works and reaches the child stack; `envp` is always empty and `argv[0]` is the resolved path, not the invoked name | `argv[0]` dispatch works; a test program prints correct args |
 | **B9** | Descriptor inheritance | Fresh stdio minted per spawn. **Not a v0.1.0 blocker** — required only for redirection and pipes | Redirection and pipes work across spawn with shared `OpenFile` offsets |
 | **B10** | Full authorization enforcement | `authorization_for` never called; `SYS_SPAWN` ungated | Table enforced before dispatch; `rsh` can start `/bin/ls` but not `/sbin/policyd` |
-| **B11** | `ulib` and the `rsh` contract | No formatting, args, allocator, or published ABI | A program built against the published ABI runs; `rsh` builds against the same crate |
+| **B11** | `ulib` and the `rsh` contract | In-tree shell, argument helpers, formatting and bump allocator available. External ABI integration pending. | A program built against the published ABI runs; `rsh` builds against the same crate |
 | **B12** | Lifecycle and address-space teardown | Address spaces, pages, and kernel stacks never freed. Split: teardown, with a minimal `free_frame` path, is a v0.1.0 item; a full reclaiming allocator is not | Fifty starts and one shell crash leave free frames within a documented bound |
-| **B13** | Extended CPU state (x87/SSE) | No `fxsave`/`xsave` in the tree; context switch saves callee-saved GPRs and CR3 only | Two Ring 3 programs keep distinct XMM/x87 state across preemptions on 1 and multiple CPUs |
+| **B13** | Extended CPU state (x87/SSE) | ✅ Done — 512-byte eager `FXSAVE`/`FXRSTOR` area in every `CPUContext`, `CR4.OSFXSR`/`OSXMMEXCPT` enabled on the BSP and all APs, two-process XMM stress test passes | Two Ring 3 programs keep distinct XMM/x87 state across preemptions on 1 and multiple CPUs |
 
 ### Order of work
 
@@ -76,8 +75,8 @@ The blockers are ordered for **independently demonstrable checkpoints** rather t
 | 1 | `make payload` fixture: ext2 bootstrap with `/SERIX.MRK`, `/sbin/init`, `/sbin/ext4d`, plus an ext4 userland partition | — | Linux mounts both partitions; `make payload` is idempotent |
 | 2 | B3 `SYS_MOUNT` + `MS_RDONLY` + read-only `ext4d` | 1 | Read-only mount works; writes return `EROFS` |
 | 3 | B8 `argv`/`envp` for spawn | — | A test program prints `argc` and `argv[1]` |
-| 3b | B13 x87/SSE state saved per task | — | Two-process XMM stress test passes |
-| 4 | B4 payload discovery and bootstrap mount at `/` | 1, 2, 3 | **Checkpoint A:** kernel boots a disk-delivered `/sbin/init` |
+| 3b | B13 x87/SSE state saved per task | — | ✅ **Done:** two-process XMM stress test passes (`ulib/examples/fputest.rs`; 5/5 boots at `-smp 4`) |
+| 4 | B4 payload discovery and bootstrap mount at `/` | 1, 2, 3 | **Checkpoint A:** kernel boots an ISO-delivered `/sbin/init` |
 | 5 | B5 init owns daemons, mounts, policy, respawn | 4 | **Checkpoint B:** kernel spawns exactly one process, init does the rest |
 | 6 | B7 `opendir` and opaque handles | 0 | Relative open/list works; stale handles rejected |
 | 7 | B11 ABI + `ulib` runtime, then `rsh` integration | 3, 6 | **Checkpoint C:** Ring 3 shell prompt runs payload programs |
@@ -85,7 +84,7 @@ The blockers are ordered for **independently demonstrable checkpoints** rather t
 | 9 | B12 address-space teardown with a minimal `free_frame` | 5 | Fifty starts within a documented frame bound |
 | 10 | B9 descriptor inheritance, B6 hardlinks | 6 | Optional for v0.1.0 |
 
-**Immediate next step: steps 1 through 4.** B1 and B2 are complete; the payload fixture, the mount syscall, `argv`, and discovery are the remaining path to Checkpoint A.
+**Next acceptance check.** Boot the same release ISO from USB on target hardware. Verify the framebuffer prompt, keyboard input, external command execution and shell respawn with no companion drive. Keep installer design, target-disk partitioning and persistent system installation behind this live-session milestone.
 
 Deliberately deferred: backup-GPT fallback, MBR fallback, overlap detection, non-512-byte sectors, a full reclaiming frame allocator, and the `/boot` reservation. None appear in the acceptance session.
 
@@ -94,12 +93,12 @@ Deliberately deferred: backup-GPT fallback, MBR fallback, overlap detection, non
 1. **Handle return encoding** — a single opaque `u64` token, not `(slot, generation)`. The kernel validates a per-task generation table internally, so `ulib` never hardcodes a generation and stale or reused handles fail in one place.
 2. **Spawn call shape** — `SYS_SPAWN(path_ptr, path_len, argv_ptr, argc)`, where `argv_ptr` points at an array of `UserArg { ptr, len }` and a zero `argv_ptr` means "argv is just the path". `envp` and a parent directory handle are not accepted yet; when they are, the seven fields will travel in a `SpawnRequest` read through `request_ptr`, as `SYS_MOUNT` does with `MountRequest`, because they exceed the five argument registers the dispatcher receives. An absolute-path form is retained for the bootstrap spawn of `/sbin/init` only.
 3. **Delegation mechanism** — a `SYS_GRANT` syscall. A path-keyed spawn table cannot express scoped shell rights without becoming a second policy engine.
-4. **`ext4d` readiness handshake** — a blocking first request from init, so no new port or notification API is needed.
+4. **Daemon readiness.** Init waits for bounded replies from ext4d and policyd.
 5. **`ulib` ownership** — a crate in this repository, consumed by `rsh` as a path dependency, so the ABI ships with the kernel that defines it.
 
 ### Explicitly out of scope for v0.1.0
 
-Disk installation, bootloader installation, UEFI disk boot, networking, dynamic linking, `fork`/`execve`, multi-user permission bits, signals, and package management. The live ISO and Limine remain the delivery mechanism.
+Disk installation, bootloader installation, installed-system UEFI boot, networking, dynamic linking, `fork`/`execve`, multi-user permission bits, signals, and package management. The live ISO and Limine remain the delivery mechanism.
 
 ---
 
@@ -166,7 +165,7 @@ Disk installation, bootloader installation, UEFI disk boot, networking, dynamic 
 
 ## Phase 3: Preemptive Scheduling & IPC Hardening 🔄
 
-**Status:** Core scheduling complete; SMP with Limine MP AP bootstrap operational; WFQ and priority inheritance implemented
+**Status:** Core scheduling complete; SMP with Limine MP AP bootstrap operational; WFQ and priority inheritance implemented; per-CPU current-task tracking and per-task x87/SSE state added
 
 ### Preemptive SMP Scheduler
 
@@ -174,6 +173,8 @@ Disk installation, bootloader installation, UEFI disk boot, networking, dynamic 
 - [x] LAPIC timer-driven preemption at ~625 Hz invoking `schedule()` (vector 49)
 - [x] Pre-mapped kernel stack region (`KSTACK_VA_START`) with per-task stacks: 1 MiB for spawned processes, 64 KiB for kshell, 4 KiB for APs
 - [x] Callee-saved GPR + CR3 context switch; `block_current_and_switch()` for blocking
+- [x] Per-CPU current-task tracking: `CURRENT_TASKS` slots indexed by the APIC id from CPUID leaf 1, replacing the single global `CURRENT_TASK`
+- [x] Per-task x87/SSE state: eager `fxsave64`/`fxrstor64` of a 512-byte `FxSaveArea` on every context switch, stress-tested from Ring 3
 - [x] Per-CPU run queues (`PER_CPU_RUN_QUEUES` array, 16 slots); GS_BASE MSR points to per-CPU data area
 - [x] Weighted Fair Queueing (WFQ) for `Fair` class with virtual-runtime tracking
 - [x] Priority inheritance: `acquire_lock_with_pi()` boosts holder priority; `release_lock_with_pi()` restores original priority; global `LOCK_REGISTRY` tracks lock holders
@@ -282,7 +283,7 @@ Disk installation, bootloader installation, UEFI disk boot, networking, dynamic 
 
 ### Completed
 
-- [x] Policy daemon (`policyd`) — Ring-3 daemon spawned at boot (alongside ext4d and kshell) with TOML config parsing and hot-reload (`SYS_POLICY_RELOAD(93)`)
+- [x] Init launches policyd from ext4 and waits for confirmation of the payload policy.
 
 ### Remaining
 
@@ -397,7 +398,7 @@ This phase targets a **Minimum Viable Product (MVP)** demonstrating the full ker
 
 ### Userspace Shell (`rsh`)
 
-> **Note:** Serix currently has `kshell`, a kernel-resident Ring-0 shell with commands: `help`, `echo`, `logs`, `ls`, `cat`, `clear`, `policy`, `write`, `mkdir`, `rm`, `mount`, `umount`, `halt`, `reboot`, plus output redirection (`>` and `>>`). `rsh` is a planned Ring-3 userspace shell.
+> **Note:** Serix currently has `kshell`, a kernel-resident Ring-0 shell with commands: `help`, `echo`, `logs`, `ls`, `cat`, `clear`, `policy`, `write`, `mkdir`, `rm`, `mount`, `umount`, `halt`, `reboot`, plus output redirection (`>` and `>>`). The normal live session runs the Ring 3 `rsh`.
 
 Existing Rust shell to be ported from `std` to `#![no_std]` + `ulib` for Serix userspace.
 
@@ -521,7 +522,7 @@ Existing Rust shell to be ported from `std` to `#![no_std]` + `ulib` for Serix u
 | **5** | LES (Least-Elevated Security) Policy Bridge | ✅ Policy engine + audit ring + `policyd` integration; hot-reload implemented; audit pagination pending |
 | **6** | Security Bridge & Capability Enforcement | 🔄 Core enforcement operational (24 of 29 syscalls classified capability-gated); process-control gating and adversarial validation pending |
 | **7** | Hardware Enablement (SMP, IOMMU, ACPI, NVMe, XHCI) | 🔄 SMP operational; ACPI MADT/FADT/DMAR decoding, x2APIC, IPI mailboxes, MSI-X inventory; IOMMU/power/NVMe/XHCI pending |
-| **0.1.0** | **Live Userspace CLI** (multi-disk + GPT, `SYS_MOUNT`, init, `rsh`, argv, enforcement) | 🔄 **In progress.** Design locked in [USERLAND.md](USERLAND.md); B1–B2 done, B3–B12 pending |
+| **0.1.0** | **Live Userspace CLI** (single ISO, `SYS_MOUNT`, init, `rsh`, argv, enforcement) | 🔄 **In progress.** B1–B8, B13 and the B4/B5 boot slice verified; B7, B9–B12 remain. See [next implementation plan](USERLAND.md#next-two-implementation-steps) and [QEMU evidence](USERLAND.md#b5--init-orchestration-switch-root-respawn) |
 | **8** | Userspace & MVP Deliverables (rsh shell, /proc, demo) | 📋 Re-scoped: follows the v0.1.0 milestone (kshell Ring-0 shell exists with 14 commands) |
 | **9** | Networking (VirtIO-net, zero-copy, TCP/IP) | 📋 Planned |
 | **10** | Optimization & Tooling (perf, debug, CI/CD) | 📋 Planned |
@@ -530,8 +531,8 @@ Existing Rust shell to be ported from `std` to `#![no_std]` + `ulib` for Serix u
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for development guidelines. High-priority items for contributors:
 
-1. **`SYS_MOUNT` and read-only ext4 (B3)** — a userspace mount path with `MS_RDONLY`, so init rather than the kernel owns the root
-2. **Payload discovery and bootstrap mount (B4)** — find the marker volume, mount it at `/`, and start init instead of kshell
+1. **Mount handles (B3)** — return a usable capability for the newly mounted root.
+2. **Address-space teardown (B12)** — bound frame use across repeated launches.
 3. **Spawn arguments and handle generations (B7, B8)** — `argc`/`argv`/`envp` on the user stack and opaque handle tokens with relative `opendir`/`open`
 4. **Table-driven capability enforcement (B10)** — actually call `authorization_for(nr)` before dispatch and gate `SYS_SPAWN`, then add adversarial QEMU tests
 5. **Ext4 acceptance validation** — image interoperability, journal replay after interrupted writes, and malformed-metadata rejection (Phase 4)
