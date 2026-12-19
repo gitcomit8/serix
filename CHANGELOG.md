@@ -10,7 +10,7 @@ The Live Userspace CLI milestone completes the process lifecycle for the self-co
 
 - Physical frame reuse and accounting, user address-space and page-table reclamation on child reap, and a reusable kernel stack pool bounded by peak concurrent tasks.
 - Automatic reclamation of exited orphan tasks and cancelled or partially constructed processes.
-- QEMU lifecycle checks for 50 consecutive program launches on both one and four CPUs, along with shell-fault recovery and daemon startup failures.
+- QEMU lifecycle checks for 50 consecutive program launches on both one and four CPUs, along with shell-fault recovery and daemon startup failures. The local validation recorded zero free-frame drift across both 50-launch runs.
 
 ### Fixed
 
