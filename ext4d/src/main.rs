@@ -573,18 +573,26 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			}
 
 			let bsz = state.sb.block_size();
-			let n_blks = (child.size() + bsz - 1) / bsz;
-			for b in 0..n_blks as u32 {
-				if let Some(phys) = extent::get_block(state.dev, &state.sb, &child.block, b) {
-					bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, phys);
+			let last_link = child.links_count == 1;
+			if last_link {
+				let n_blks = (child.size() + bsz - 1) / bsz;
+				for b in 0..n_blks as u32 {
+					if let Some(phys) = extent::get_block(state.dev, &state.sb, &child.block, b) {
+						bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, phys);
+					}
 				}
+				child.links_count = 0;
+				child.size = 0;
+				child.blocks = 0;
+				child.block = [0u32; 15];
+			} else {
+				/* Keep the inode and data while another link remains. */
+				child.links_count -= 1;
 			}
-
-			/* Decrement child's link count and write back */
-			child.links_count = child.links_count.saturating_sub(1);
 			child.write(state.dev, &state.sb, &state.bgdt);
-
-			bitmap_alloc::free_inode(state.dev, &mut state.sb, &mut state.bgdt, child_ino);
+			if last_link {
+				bitmap_alloc::free_inode(state.dev, &mut state.sb, &mut state.bgdt, child_ino);
+			}
 			let mut parent2 =
 				Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino).unwrap();
 			dir::remove_entry(state.dev, &state.sb, &state.bgdt, &parent2, name);
