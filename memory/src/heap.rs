@@ -87,6 +87,18 @@ impl StaticBootFrameAllocator {
 			limit: frame_count,
 		}
 	}
+
+	/* free_frame - Return an exclusively owned, unmapped boot frame. */
+	pub unsafe fn free_frame(&mut self, frame: PhysFrame) {
+		assert!(self.next > 0, "frame allocator underflow");
+		self.next -= 1;
+		assert!(unsafe { BOOT_FRAMES[self.next].is_none() });
+		unsafe { BOOT_FRAMES[self.next] = Some(frame) };
+	}
+
+	pub fn free_count(&self) -> usize {
+		self.limit - self.next
+	}
 }
 
 unsafe impl FrameAllocator<Size4KiB> for StaticBootFrameAllocator {

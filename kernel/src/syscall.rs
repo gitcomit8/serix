@@ -372,6 +372,7 @@ extern "C" fn syscall_dispatcher(
 	arg5: u64,
 ) -> u64 {
 	use capability::Rights;
+	crate::process::reap_orphans();
 	let descriptor = authorization_for(nr);
 	let deny = |errno| {
 		hal::serial_println!(
@@ -519,6 +520,7 @@ extern "C" fn syscall_dispatcher(
 					let mut t = old_arc.lock();
 					t.exit_status = Some(status);
 					t.set_state(task::TaskState::Zombie);
+					crate::process::orphan_children(&t.children);
 				}
 
 				let task_id = old_arc.lock().id.0;
@@ -550,35 +552,11 @@ extern "C" fn syscall_dispatcher(
 						let g = new_arc.lock();
 						&g.context as *const task::CPUContext
 					};
-					/* Use a dummy old context (never resumed) */
-					static mut DUMMY_CTX: task::CPUContext = task::CPUContext {
-						rsp: 0,
-						rbp: 0,
-						rbx: 0,
-						r12: 0,
-						r13: 0,
-						r14: 0,
-						r15: 0,
-						rip: 0,
-						rflags: 0,
-						cs: 0,
-						ss: 0,
-						fs: 0,
-						gs: 0,
-						ds: 0,
-						es: 0,
-						fs_base: 0,
-						gs_base: 0,
-						cr3: 0,
-						ipc_msg_ptr: 0,
-						ipc_msg_valid: false,
-						fx: task::FxSaveArea::new(),
-					};
+					/* The dead context is saved on its own stack and never resumed. */
+					let mut dummy_ctx = task::CPUContext::default();
+					drop(new_arc); /* Run queue owns the new context. */
 					unsafe {
-						task::context_switch::context_switch(
-							core::ptr::addr_of_mut!(DUMMY_CTX),
-							new_ctx,
-						);
+						task::context_switch::context_switch(&mut dummy_ctx, new_ctx);
 					}
 				}
 			});
@@ -640,8 +618,10 @@ extern "C" fn syscall_dispatcher(
 			loop {
 				if let Some(zombie) = task::scheduler::find_zombie_child(task_id, pid) {
 					let (child_pid, exit_status) = {
-						let t = zombie.lock();
-						(t.id.0, t.exit_status.unwrap_or(0))
+						let mut t = zombie.lock();
+						let result = (t.id.0, t.exit_status.unwrap_or(0));
+						crate::process::reclaim_process(&mut t);
+						result
 					};
 
 					/* Remove from parent's children list */
@@ -1255,7 +1235,7 @@ extern "C" fn syscall_dispatcher(
 			let length = arg5 as usize;
 			let cap_ptr = Arc::as_ptr(&inode) as *const () as usize;
 
-			if length == 0 {
+			if length == 0 || offset.checked_add(length as u64).is_none() {
 				return ERRNO_EINVAL;
 			}
 
@@ -1266,15 +1246,14 @@ extern "C" fn syscall_dispatcher(
 				memory::vma::MappingType::Shared /* MAP_SHARED */
 			};
 
-			/* Per-task VMA manager — hold lock for entire operation */
+			/* Clone the per-task VMA manager before I/O that can block. */
 			let task = match task::scheduler::current_task_arc() {
 				Some(t) => t,
 				None => return ERRNO_EPERM,
 			};
-			let task_ref = task.lock();
-			let vma_mgr = &task_ref.vma_manager;
+			let vma_mgr = task.lock().vma_manager.clone();
 
-			let start = match memory::vma::allocate_vma_region(vma_mgr, length) {
+			let start = match memory::vma::allocate_vma_region(&vma_mgr, length) {
 				Some(addr) => addr,
 				None => return ERRNO_ENOMEM,
 			};
@@ -1298,7 +1277,6 @@ extern "C" fn syscall_dispatcher(
 			} else {
 				/* MAP_SHARED: map pages upfront, read from file */
 				let n_pages = (length + memory::PAGE_SIZE - 1) / memory::PAGE_SIZE;
-				let mut success = true;
 				for i in 0..n_pages {
 					let page_addr = start.as_u64() + (i as u64 * memory::PAGE_SIZE as u64);
 					let page_vaddr = x86_64::VirtAddr::new(page_addr);
@@ -1309,13 +1287,17 @@ extern "C" fn syscall_dispatcher(
 					let n = inode.read(file_off as usize, &mut page_data);
 					if n == 0 {
 						/* EOF or read error: unwind */
-						vma_mgr.remove_vma(start.as_u64());
+						if let Some(vma) = vma_mgr.remove_vma(start.as_u64()) {
+							memory::vma::unmap_region(&vma);
+						}
 						return ERRNO_EINVAL;
 					}
 
 					if let Err(_) = memory::vma::map_file_page(page_vaddr, &page_data, perms) {
 						/* Partial mapping: remove VMA on failure */
-						vma_mgr.remove_vma(start.as_u64());
+						if let Some(vma) = vma_mgr.remove_vma(start.as_u64()) {
+							memory::vma::unmap_region(&vma);
+						}
 						return ERRNO_ENOMEM;
 					}
 				}
@@ -1338,10 +1320,14 @@ extern "C" fn syscall_dispatcher(
 				Some(t) => t,
 				None => return ERRNO_EINVAL,
 			};
-			let vma_mgr = &task.lock().vma_manager;
+			let vma_mgr = task.lock().vma_manager.clone();
 
-			if let Some(vma) = vma_mgr.find_vma(x86_64::VirtAddr::new(arg3)) {
+			let Ok(addr) = x86_64::VirtAddr::try_new(arg3) else {
+				return ERRNO_EINVAL;
+			};
+			if let Some(vma) = vma_mgr.find_vma(addr) {
 				if vma.cap_ptr == cap_ptr {
+					memory::vma::unmap_region(&vma);
 					vma_mgr.remove_vma(vma.start.as_u64());
 					0
 				} else {

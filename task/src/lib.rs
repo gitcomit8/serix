@@ -437,12 +437,7 @@ impl TaskCB {
 		context.fs = 0;
 		context.gs = 0;
 
-		// Get current CR3 value (page table)
-		unsafe {
-			use x86_64::registers::control::Cr3;
-			let (frame, _flags) = Cr3::read();
-			context.cr3 = frame.start_address().as_u64();
-		}
+		context.cr3 = memory::kernel_root().start_address().as_u64();
 
 		Self {
 			id: TaskId::new(),
