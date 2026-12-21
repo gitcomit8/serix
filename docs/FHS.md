@@ -92,6 +92,25 @@ An executable's presence in `/ubin` does not itself grant privileged authority.
 The shell and service manager will need explicit executable-directory grants
 and launch policy appropriate to the new hierarchy.
 
+## Hybrid capability launch policy
+
+Ayaan selected a hybrid native capability model. Desktop applications receive
+narrowly scoped capabilities by default, including their own configuration,
+cache and data directories. Opening a user-selected file or directory grants
+the application the appropriate access to that object. Users can manage
+persistent application grants and grant trusted applications broader access.
+
+Programs launched from a shell inherit the appropriate capabilities delegated
+by that shell, preserving practical CLI workflows. Inheritance is explicit:
+the launch path identifies the capabilities and attenuated rights being
+transferred. Elevated users retain administrative control over system policy
+and permission grants.
+
+This policy builds on native capabilities and LES. A user account identifies
+the principal and determines which authority can be delegated. Detailed
+desktop file-picker mediation, persistent grants, revocation, shell defaults
+and compatibility behavior require implementation design.
+
 ## Package distribution
 
 Ayaan selected decentralized, signed, content-addressed packages, with an
@@ -165,8 +184,7 @@ directory names.
 
 ## Decisions still open
 
-- Default application isolation and the user-facing process for granting access
-  to personal files and other resources.
+- Implement the hybrid launch policy, including desktop file selection, persistent grants, revocation and shell inheritance defaults.
 - Package publisher trust and source configuration, manifest format and catalog protocol.
 - RAM filesystem quota accounting and low-memory behavior.
 - Library compatibility and dependency identity, transaction recovery protocol,
