@@ -5,6 +5,16 @@ use ulib::*;
 /* execute - Keep the previous cwd alive until the new directory opens. */
 pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 	match command {
+		"start" => start(args, state),
+		"jobs" if args.is_empty() => {
+			state.jobs.list();
+			0
+		}
+		"wait" => state.jobs.wait(args),
+		"jobs" => {
+			println!("usage: jobs");
+			2
+		}
 		"shutdown" | "reboot" => {
 			if !args.is_empty() {
 				println!("usage: {}", command);
@@ -106,25 +116,70 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 	}
 }
 
-/* run - Search only init's two delegated directories. */
-fn run(name: &str, args: &[String], state: &ShellState) -> i32 {
+/* Search only the executable directories delegated by init. */
+fn launch(
+	name: &str,
+	args: &[String],
+	state: &ShellState,
+	streams: [Option<CapabilityRef>; 3],
+) -> Result<i64, i32> {
 	let mut argv = alloc::vec![name];
 	argv.extend(args.iter().map(String::as_str));
 	let environment = state.environment();
 	let envp: Vec<&str> = environment.iter().map(String::as_str).collect();
 	for dir in SEARCH_DIRS {
-		let pid = spawn_at(dir, name, &argv, &envp);
+		let pid = spawn_at_with_stdio(dir, name, &argv, &envp, streams);
 		if pid > 0 {
-			let (child, status) = serix_wait(pid);
-			return if child == pid { status >> 8 } else { 1 };
+			return Ok(pid);
 		}
 		if pid != -3 {
 			println!("permission denied or invalid arguments");
-			return 126;
+			return Err(126);
 		}
 	}
 	println!("not found");
-	127
+	Err(127)
+}
+
+fn run(name: &str, args: &[String], state: &ShellState) -> i32 {
+	let pid = match launch(name, args, state, [None; 3]) {
+		Ok(pid) => pid,
+		Err(status) => return status,
+	};
+	let (child, status) = serix_wait(pid);
+	if child == pid { status >> 8 } else { 1 }
+}
+
+/* Start a noninteractive child with EOF on stdin so it cannot steal console input. */
+fn start(args: &[String], state: &mut ShellState) -> i32 {
+	let Some(name) = args.first() else {
+		println!("usage: start PROGRAM [ARGS]");
+		return 2;
+	};
+	state.jobs.poll();
+	if state.jobs.is_full() {
+		println!("job table full; wait for completed jobs");
+		return 1;
+	}
+	let mut fds = [0; 2];
+	let mut caps = [0; 2];
+	if serix_pipe(ROOT_CAP, &mut fds, &mut caps) != 0 {
+		println!("cannot create background stdin");
+		return 1;
+	}
+	let reader = Handle::result(fds[0] as isize).unwrap();
+	let writer = Handle::result(fds[1] as isize).unwrap();
+	writer.close();
+	let result = launch(name, &args[1..], state, [Some(reader.cap()), None, None]);
+	reader.close();
+	match result {
+		Ok(pid) => {
+			state.jobs.add(pid, name.clone());
+			println!("started {} (pid {})", name, pid);
+			0
+		}
+		Err(status) => status,
+	}
 }
 
 fn list(dir: DirHandle, show_ino: bool) -> i32 {

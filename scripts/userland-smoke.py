@@ -171,7 +171,40 @@ def test_reclamation(work, cpus):
                   f"{min(free_counts)}..{max(free_counts)}", flush=True)
 
 
+def test_background_jobs(work):
+    with guest(work, [], 1) as (expect, monitor):
+        boot = expect("rsh> ")
+        if "rsh - Serix shell" not in boot:
+            return
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.connect(str(monitor))
+            monitor_reply(mon)
+            keyboard(mon, "start cat")
+            text = expect("rsh> ", 2)
+            pid = int(re.search(r"started cat \(pid (\d+)\)", text).group(1))
+            # A background reader receives EOF and is reaped while rsh is idle.
+            expect(f"[reap] pid={pid}")
+            keyboard(mon, "jobs")
+            assert f"{pid} done 0 cat" in expect("rsh> ", 3)
+            keyboard(mon, f"wait {pid}")
+            assert f"{pid} exited 0" in expect("rsh> ", 4)
+            keyboard(mon, f"wait {pid}")
+            assert "unknown job" in expect("rsh> ", 5)
+            keyboard(mon, "start false")
+            expect("rsh> ", 6)
+            keyboard(mon, "wait")
+            assert "exited 1" in expect("rsh> ", 7)
+            keyboard(mon, "echo $?")
+            assert "\n1\n" in expect("rsh> ", 8).split("rsh> ")[-2]
+            keyboard(mon, "start missing")
+            assert "not found" in expect("rsh> ", 9)
+            keyboard(mon, "jobs")
+            assert "no jobs" in expect("rsh> ", 10).split("rsh> ")[-2]
+    print("PASS background jobs, idle reaping, EOF and wait status", flush=True)
+
+
 def test(work):
+    test_background_jobs(work)
     test_console_power(work)
     for cpus in (1, 4):
         test_reclamation(work, cpus)

@@ -19,6 +19,7 @@ pub struct ShellState {
 	pub variables: BTreeMap<String, String>,
 	pub exported: BTreeSet<String>,
 	pub history: Vec<String>,
+	pub jobs: crate::jobs::Jobs,
 }
 
 impl ShellState {
@@ -30,6 +31,7 @@ impl ShellState {
 			variables: BTreeMap::from([("?".into(), "0".into()), ("PWD".into(), "/".into())]),
 			exported: BTreeSet::new(),
 			history: Vec::new(),
+			jobs: crate::jobs::Jobs::new(),
 		}
 	}
 

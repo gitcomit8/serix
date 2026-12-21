@@ -26,6 +26,7 @@ use core::panic::PanicInfo;
 
 mod builtins;
 mod commands;
+mod jobs;
 use ulib::paths;
 
 #[global_allocator]
@@ -115,7 +116,7 @@ extern "C" fn main(_: usize) -> ! {
 	loop {
 		ulib::print!("rsh> ");
 
-		let line = match ulib::io::read_line() {
+		let line = match ulib::io::read_line_with_idle(|| state.jobs.poll()) {
 			Some(l) => l,
 			None => {
 				/* stdin closed — should not normally happen on Serix */
@@ -124,6 +125,7 @@ extern "C" fn main(_: usize) -> ! {
 			}
 		};
 
+		state.jobs.poll();
 		let input = line.trim();
 		if input.is_empty() {
 			continue;

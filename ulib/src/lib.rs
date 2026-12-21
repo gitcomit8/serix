@@ -776,13 +776,22 @@ pub fn spawn_at_with_files(
  * Return: (child_pid, exit_status) on success
  */
 pub fn serix_wait(pid: i64) -> (i64, i32) {
+	wait_with_options(pid, 0)
+}
+
+/* Poll a child: zero means it exists but has not exited, negative means error. */
+pub fn serix_wait_nohang(pid: i64) -> (i64, i32) {
+	wait_with_options(pid, 1)
+}
+
+fn wait_with_options(pid: i64, options: usize) -> (i64, i32) {
 	let mut status: i32 = 0;
 	let ret = unsafe {
 		syscall5(
 			SYS_WAIT, ROOT_CAP.slot, ROOT_CAP.generation as usize,
 			pid as usize,
 			&mut status as *mut i32 as usize,
-			0,
+			options,
 		) as i64
 	};
 	(ret, status)

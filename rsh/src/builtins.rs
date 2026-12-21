@@ -76,7 +76,8 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> bool {
 fn cmd_help() {
 	ulib::println!("rsh - Available commands:");
 	ulib::println!("  pwd, cd DIR, ls [-i] [DIR], cat FILE");
-	ulib::println!("  run PROGRAM [ARGS]    Execute from /bin or /usr/bin");
+	ulib::println!("  run PROGRAM [ARGS]    Execute from delegated directories");
+	ulib::println!("  start PROGRAM [ARGS], jobs, wait [PID] - Background children");
 	ulib::println!("  help              - Display this help message");
 	ulib::println!("  echo [args...]    - Echo arguments to the screen");
 	ulib::println!("  shutdown / reboot - Power off or restart Serix");

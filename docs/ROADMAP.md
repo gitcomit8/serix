@@ -38,7 +38,7 @@ The maintainer selected native userspace expansion as the next development prior
 ### Active development: userspace runtime
 
 - Implemented environment access in ulib, explicit shell exports, working-directory hints and additional stream utilities. QEMU verified exported variables in children and pipeline stages, relative file lookup, stream counts and exit status. Fifty launches on one and four CPUs held free-frame counts at 63,534 and 63,530 respectively.
-- Extend native process management with nonblocking waits, background child management and a capability-aware exec replacement contract; establish independent process memory ownership before fork/clone and TLS.
+- Native nonblocking waits and shell background jobs are implemented, including EOF on background stdin, idle process reaping, and retained exit status. The targeted QEMU background job test passed. Next, define a capability-aware exec replacement contract and establish independent process memory ownership before fork/clone and TLS.
 - Expand clocks, timers, events and signals, then the native runtime and application build workflow.
 - The maintainer selected a writable Serix-native installed hierarchy with `/proc`, `/dev`, `/home`, `/etc` and `/ubin`, and shared system binaries and libraries. The [filesystem hierarchy design](FHS.md) records the decisions and open package and mount questions. Filesystem reliability and persistent storage follow the userspace increment.
 

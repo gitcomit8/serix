@@ -17,11 +17,17 @@ use alloc::string::String;
  * Returns on CR or LF. Returns None if stdin yields zero bytes (EOF).
  */
 pub fn read_line() -> Option<String> {
+	read_line_with_idle(|| {})
+}
+
+/* Run bounded work when the terminal has no input, before yielding. */
+pub fn read_line_with_idle(mut idle: impl FnMut()) -> Option<String> {
 	let mut line = String::new();
 	let mut buf = [0u8; 1];
 	loop {
 		let n = read(STDIN_CAP, &mut buf);
 		if n > buf.len() {
+			idle();
 			crate::serix_yield();
 			continue;
 		}
