@@ -8,7 +8,7 @@
 - Explicit additional descriptor mappings in spawn, with attenuated rights, shared cursors, and independent child startup slots. Legacy spawn request sizes remain supported.
 - Strict GPT partition bounds and overlap rejection, retaining original GPT entry numbers, with validated backup metadata recovery.
 
-- Initial xHCI controller initialization, ownership handoff, DMA command/event rings and root-port power.
+- Native xHCI controller initialization, ownership handoff, DMA rings, root-port power and directly attached USB boot keyboard input with hotplug.
 
 ### Documentation
 

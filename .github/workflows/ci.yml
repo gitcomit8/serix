@@ -65,6 +65,9 @@ jobs:
       - name: Check userland, recovery and respawn
         run: python3 scripts/userland-smoke.py
 
+      - name: Check USB-only keyboard input and hotplug
+        run: python3 scripts/userland-smoke.py --usb-keyboard-only
+
       - name: Check explicit spawn descriptor inheritance
         run: |
           SERIX_TEST_GRANTS=1 make iso

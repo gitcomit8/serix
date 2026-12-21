@@ -201,6 +201,7 @@ pub extern "C" fn _start() -> ! {
 	}
 
 	drivers::xhci::start();
+	keyboard::register_poller(drivers::xhci::poll);
 
 	graphics::kprintln!("Timer: LAPIC ~625 Hz started");
 	graphics::kprintln!("");

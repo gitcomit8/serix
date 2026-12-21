@@ -16,7 +16,7 @@ DATA = Path("data.img")
 
 
 @contextmanager
-def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False):
+def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboard=False):
     log = work / "serial"
     log.write_text("")
     monitor = work / "monitor"
@@ -26,6 +26,9 @@ def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False):
            "-serial", f"file:{log}", "-monitor", f"unix:{monitor},server,nowait"]
     if power_cycle:
         cmd.remove("-no-reboot")
+    if usb_keyboard:
+        cmd[2] += ",i8042=off"
+        cmd += ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0,id=kbd"]
     for i, disk in enumerate(disks):
         cmd += ["-drive", f"file={disk},if=none,format=raw,id=d{i},snapshot=on",
                 "-device", f"virtio-blk-pci,drive=d{i},disable-legacy=on"]
@@ -265,6 +268,31 @@ def test(work):
     print("PASS daemon failure before readiness", flush=True)
 
 
+def test_usb_keyboard(work):
+    for cpus in (1, 4):
+        with guest(work, [], cpus, usb_keyboard=True) as (expect, monitor):
+            boot = expect("rsh> ")
+            assert "[xHCI] USB keyboard ready" in boot, boot[-2000:]
+            with socket.socket(socket.AF_UNIX) as mon:
+                mon.connect(str(monitor))
+                monitor_reply(mon)
+                keyboard(mon, "echo Ayaan")
+                assert "\nAyaan\n" in expect("rsh> ", 2).split("rsh> ")[-2]
+                # Press/release events exercise transfer and event ring wraparound.
+                payload = "abcdefghijklmnopqrstuvwxyz" * 5
+                keyboard(mon, "echo " + payload)
+                assert f"\n{payload}\n" in expect("rsh> ", 3).split("rsh> ")[-2]
+                mon.sendall(b"device_del kbd\n")
+                monitor_reply(mon)
+                expect("keyboard disconnected")
+                mon.sendall(b"device_add usb-kbd,bus=xhci.0,id=kbd2\n")
+                monitor_reply(mon)
+                expect("[xHCI] USB keyboard ready", 2)
+                keyboard(mon, "echo USB | cat")
+                assert "\nUSB\n" in expect("rsh> ", 4).split("rsh> ")[-2]
+        print(f"PASS {cpus} CPU USB keyboard input, ring wrap and hotplug (PS/2 disabled)", flush=True)
+
+
 def test_inheritance(work):
     # This mode requires an ISO built with SERIX_TEST_GRANTS=1.
     with guest(work, []) as (expect, monitor):
@@ -284,7 +312,9 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         if sys.argv[1:] == ["--inheritance-only"]:
             test_inheritance(Path(tmp))
+        elif sys.argv[1:] == ["--usb-keyboard-only"]:
+            test_usb_keyboard(Path(tmp))
         elif not sys.argv[1:]:
             test(Path(tmp))
         else:
-            raise SystemExit("usage: userland-smoke.py [--inheritance-only]")
+            raise SystemExit("usage: userland-smoke.py [--inheritance-only|--usb-keyboard-only]")

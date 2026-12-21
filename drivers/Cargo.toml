@@ -7,6 +7,7 @@ edition = "2024"
 hal = { path = "../hal" }
 vfs = { path = "../vfs" }
 graphics = { path = "../graphics" }
+keyboard = { path = "../keyboard" }
 memory = { path = "../memory", default-features = false }
 idt = { path = "../idt" }
 apic = { path = "../apic" }

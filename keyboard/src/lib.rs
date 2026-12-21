@@ -7,7 +7,16 @@
 
 #![no_std]
 
-use spin::Mutex;
+use spin::{Mutex, Once};
+
+pub mod usb;
+
+static POLLER: Once<fn()> = Once::new();
+
+/* Register the native host-controller poller once during boot. */
+pub fn register_poller(poll: fn()) {
+	POLLER.call_once(|| poll);
+}
 
 /*
  * US QWERTY scancode Set 1 to ASCII mapping table
@@ -131,11 +140,13 @@ pub fn handle_scancode(scancode: u8) {
 		};
 		if ascii != 0 {
 			// Push to ring buffer (interrupt safe)
-			x86_64::instructions::interrupts::without_interrupts(|| {
-				INPUT_BUF.lock().push(ascii);
-			});
+			push_key(ascii);
 		}
 	}
+}
+
+fn push_key(key: u8) {
+	x86_64::instructions::interrupts::without_interrupts(|| INPUT_BUF.lock().push(key));
 }
 
 /*
@@ -144,6 +155,9 @@ pub fn handle_scancode(scancode: u8) {
  * Return: Some(character) if available, None if buffer empty
  */
 pub fn pop_key() -> Option<u8> {
+	if let Some(poll) = POLLER.get() {
+		poll();
+	}
 	x86_64::instructions::interrupts::without_interrupts(|| INPUT_BUF.lock().pop())
 }
 

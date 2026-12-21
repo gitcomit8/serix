@@ -12,6 +12,8 @@ use x86_64::structures::paging::{FrameAllocator, PhysFrame, Size4KiB};
 
 use crate::pci::{DeviceClass, PciDevice};
 
+mod usb;
+
 const PAGE_SIZE: usize = 4096;
 const TRBS: usize = PAGE_SIZE / 16;
 const MAX_CONTROLLERS: usize = 8;
@@ -205,7 +207,8 @@ pub unsafe fn discover(dev: PciDevice, map: &mut impl FnMut(u64, u64) -> *mut u8
 		cap >> 16,
 		regs.ports,
 		regs.slots,
-		regs.scratchpads, regs.context_size
+		regs.scratchpads,
+		regs.context_size
 	);
 	PENDING.lock().push(regs);
 }
@@ -350,6 +353,10 @@ struct Controller {
 	events: Ring,
 	erst: DmaPage,
 	_scratch: Vec<DmaPage>,
+	devices: Vec<usb::Device>,
+	attempted: [bool; 256],
+	last_scan: u64,
+	failed: bool,
 }
 
 impl Controller {
@@ -379,6 +386,10 @@ impl Controller {
 			events,
 			erst,
 			_scratch: scratch,
+			devices: Vec::new(),
+			attempted: [false; 256],
+			last_scan: 0,
+			failed: false,
 		};
 		fence(Ordering::Release);
 		regs.write(regs.op + 0x38, regs.slots as u32);
@@ -430,10 +441,12 @@ impl Controller {
 					result = Some(event);
 					return true;
 				}
+				self.handle_event(event);
 			}
 			self.regs.read(self.regs.op + 4) & STS_ERROR != 0
 		});
-		if !completed {
+		if !completed || result.is_none() {
+			self.failed = true;
 			return Err("command timeout");
 		}
 		result
@@ -446,12 +459,20 @@ impl Controller {
 pub fn start() {
 	for regs in core::mem::take(&mut *PENDING.lock()) {
 		match Controller::new(regs) {
-			Ok(controller) => {
+			Ok(mut controller) => {
+				let before = apic::timer::ticks();
+				wait_for(|| apic::timer::ticks().wrapping_sub(before) >= 128);
+				let powered = (1..=regs.ports)
+					.filter(|&port| regs.read(regs.port(port)) & PORT_POWER != 0)
+					.count();
 				hal::serial_println!(
-					"[xHCI] running, command ring verified, {} root ports powered",
+					"[xHCI] running, command ring verified, {}/{} root ports powered",
+					powered,
 					regs.ports
 				);
-				graphics::kprintln!("[xHCI] {} root ports powered", regs.ports);
+				graphics::kprintln!("[xHCI] {}/{} root ports powered", powered, regs.ports);
+				controller.scan_ports();
+				controller.last_scan = apic::timer::ticks();
 				CONTROLLERS.lock().push(controller);
 			}
 			Err(error) => {
@@ -460,4 +481,29 @@ pub fn start() {
 			}
 		}
 	}
+}
+
+/* Drain transfer events from the console input path, without local preemption. */
+pub fn poll() {
+	x86_64::instructions::interrupts::without_interrupts(|| {
+		let Some(mut controllers) = CONTROLLERS.try_lock() else {
+			return;
+		};
+		let now = apic::timer::ticks();
+		for controller in controllers
+			.iter_mut()
+			.filter(|controller| !controller.failed)
+		{
+			for _ in 0..TRBS {
+				let Some(event) = controller.event() else {
+					break;
+				};
+				controller.handle_event(event);
+			}
+			if now.wrapping_sub(controller.last_scan) >= 64 {
+				controller.last_scan = now;
+				controller.scan_ports();
+			}
+		}
+	});
 }

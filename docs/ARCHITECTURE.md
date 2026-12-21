@@ -43,7 +43,7 @@ The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define 
 
 | Subsystem | Source | Current contract |
 |---|---|---|
-| Hardware discovery | `acpi`, `drivers/src/pci.rs` | Decode ACPI MADT/FADT/DMAR, enumerate PCI and inspect BAR/MSI-X metadata. NVMe inventory exists. The initial xHCI driver starts controllers, verifies command completion and powers root ports. |
+| Hardware discovery | `acpi`, `drivers/src/pci.rs` | Decode ACPI MADT/FADT/DMAR, enumerate PCI and inspect BAR/MSI-X metadata. NVMe inventory exists. The xHCI driver initializes controllers and directly attached USB 2.x HID boot keyboards with polled transfer events. |
 | Interrupts | `idt`, `apic`, `hal` | IDT exceptions, xAPIC/x2APIC access, I/O APIC routing, LAPIC timer and acknowledged IPI mailboxes. |
 | Memory | `memory`, `loader`, `kernel/src/process.rs` | Boot frame reuse, fixed kernel heap, shared high-half mappings, user PML4 per static ELF, stack recycling and teardown. |
 | Scheduler | `task` | Local run queues, logical CPU IDs, WFQ, blocking and preemption, eager x87/SSE state. General task migration remains unvalidated. |
@@ -51,7 +51,7 @@ The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define 
 | Security | `capability`, `kernel/src/les_bridge.rs`, `fs/src/policy.rs`, `policyd` | Per-task C-spaces, generation validation, rights checks, delegation, revocation and audit records. LES is Least-Elevated Security, a path-policy bridge. |
 | IPC | `ipc`, `ipc_types` | Bounded port queues, notification bitmasks, blocking receive and kernel-only send path. |
 | Storage | `drivers`, `fs`, `vfs`, `ext4d` | Multi-device VirtIO, GPT partitions, ext2 bootstrap, read-only ext4 payload and optional writable ext4 data. FAT32 implementation also exists. |
-| Console | `graphics`, `keyboard`, `kernel/src/stdio.rs` | 32-bpp framebuffer TTY, PS/2 input, serial mirroring and panic fallback. |
+| Console | `graphics`, `keyboard`, `kernel/src/stdio.rs` | 32-bpp framebuffer TTY, PS/2 and native USB boot keyboard input, serial mirroring and panic fallback. |
 
 ## Address spaces and process lifecycle
 
