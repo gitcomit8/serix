@@ -10,6 +10,7 @@ Current release [v0.1.0](https://github.com/gitcomit8/serix/releases/tag/v0.1.0)
 - [Memory layout](MEMORY_LAYOUT.md) — virtual regions, allocation and task cleanup.
 - [Native kernel and user API](KERNEL_API.md) — capability arguments, 35 syscall numbers and return values.
 - [Userland](USERLAND.md) — live disk layout, services, scope of the ABI and acceptance results.
+- [Filesystem hierarchy design](FHS.md) — proposed installed system and shared application package layout.
 - [Interrupt handling](INTERRUPT_HANDLING.md), [HAL API](HAL_API.md), [graphics API](GRAPHICS_API.md).
 - [Roadmap](ROADMAP.md), [long-term roadmap](LINUX_REPLACEMENT_ROADMAP.md), [vision](../VISION.md), [v1.0 checklist](CHECKLIST_v1.md).
 - [Contributing](../CONTRIBUTING.md), [agent guidance](../CLAUDE.md), [release changelog](../CHANGELOG.md).

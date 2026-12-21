@@ -15,6 +15,8 @@
 
 ### Documentation
 
+- Record the proposed writable Serix-native filesystem hierarchy and shared application dependencies.
+
 - Reconcile the v0.1.0 architecture, native ABI, boot flow, memory ownership, hardware and subsystem references with the released implementation and test evidence.
 - Document the `dev`-only workflow, B9 descriptor inheritance, and bare-metal keyboard input as the next priority before native storage. Record maintainer-reported working laptop input and partial desktop USB port coverage.
 

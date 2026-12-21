@@ -119,7 +119,7 @@ Both disk images are host artifacts: GPT written with a partitioning tool, files
 
 ## 5. Root layout
 
-After init finishes, a program sees this tree. Sources differ per path, and only the marked paths are writable.
+The current live ISO uses the layout below. The proposed installed hierarchy is recorded in [FHS.md](FHS.md). After init finishes, a program sees this tree. Sources differ per path, and only the marked paths are writable.
 
 ```
 /
@@ -166,7 +166,7 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 
 ### Layout rules
 
-1. **Search order is fixed:** `/bin` then `/usr/bin`. No `PATH`; the environment is empty.
+1. **Search order is fixed:** `/bin` then `/usr/bin`. The shell passes PWD and exported variables to children; executable lookup uses the delegated directory capabilities.
 2. **No extensions.** `ls`, not `ls.elf`.
 3. **Static, non-PIE ELF at `0x200000`**, built with `user.ld`. No interpreter, no dynamic linker, no TLS.
 4. **No shebang or script execution.**
