@@ -9,6 +9,9 @@ and `/etc` directories, plus `/ubin` for executables intended to be run by users
 The installed system must permit administrator modification of persistent
 system files. Installed applications share system binaries and libraries to
 avoid copying common runtime dependencies into each application directory.
+Native access control is capability-based, with elevated users managing the
+system and LES policy governing grants. A POSIX compatibility environment may
+provide Unix path and permission conventions for compatible applications.
 
 The current live ISO layout is documented in [USERLAND.md](USERLAND.md).
 This design describes the proposed installed hierarchy.
@@ -23,11 +26,13 @@ This design describes the proposed installed hierarchy.
 │   ├── lib/           Shared libraries and runtime components
 │   ├── drivers/       Loadable driver components when supported
 │   └── services/      System services and service definitions
-├── ubin/              User-facing command and application entry points
+├── ubin/              Actual user-facing executable files
 ├── apps/              Application manifests, resources and private components
 ├── etc/               Administrator-managed system configuration and policy
 ├── home/
 │   ├── <user>/        Personal user directory
+│   ├── bin/
+│   │   └── <user>/    Personal executable files
 │   ├── config/
 │   │   └── <user>/    Per-user application configuration
 │   ├── cache/
@@ -42,7 +47,8 @@ This design describes the proposed installed hierarchy.
 │   └── data/          Persistent service and package-manager state
 ├── run/               Volatile runtime state
 ├── volumes/           Mounted additional filesystems
-└── tmp/               Temporary files
+├── tmp/               Disk-backed temporary files
+└── ramfs/             RAM-backed, grows with allocated data up to a RAM-based limit
 ```
 
 The root names retained above and the role of `/ubin` reflect the agreed
@@ -71,7 +77,12 @@ into `/apps/<application>`. For example:
 Another application can depend on the same compatible shared libraries.
 Package management must track which packages own installed files and which
 versions of dependencies they require, so shared components can be upgraded
-and removed safely. Applications may ship genuinely private components when
+and removed safely. Multiple incompatible shared-library versions may coexist.
+Package updates are mandatory transactions, with staged changes, durable
+recovery information and commit or rollback of an interrupted transaction.
+Persistent filesystem snapshots are outside the design. Uninstallation
+preserves per-user application configuration and data by default; an explicit
+purge may remove them. Applications may ship genuinely private components when
 necessary. Dynamic linking, library ABI versioning, dependency resolution and
 package transactions are prerequisites for supporting this layout fully.
 
@@ -89,6 +100,8 @@ cache files and persistent application data:
 ```text
 /home/
 ├── ayaan/                 Personal files
+├── bin/
+│   └── ayaan/             Personal executables
 ├── config/
 │   ├── ayaan/
 │   │   ├── editor/
@@ -109,22 +122,42 @@ cache files and persistent application data:
         └── editor/
 ```
 
-The path conventions are `/home/config/$USER/<application>/` for persistent
+Personal executables use `/home/bin/$USER/`. The path conventions are `/home/config/$USER/<application>/` for persistent
 per-user configuration, `/home/cache/$USER/<application>/` for rebuildable
 per-user caches, and `/home/data/$USER/<application>/` for durable application
 data such as databases and browser profiles. `$USER` denotes the account name. Access to each user's
 directories must be governed by the account identity and granted capabilities.
-The account naming rules must account for the reserved `config`, `cache` and `data`
+The account naming rules must account for the reserved `bin`, `config`, `cache` and `data`
 directory names.
+
+## Installed storage and system policy
+
+- Start with ext4 and develop a native Serix filesystem later.
+- The standard installation uses an EFI partition and a system partition
+  containing the installed hierarchy, including home and persistent state.
+- Additional supported volumes are automatically mounted under
+  `/volumes/<label>/`. Volume identity, collision handling, write policy and
+  handling of unsupported or damaged filesystems need further design.
+- Encryption is deferred.
+- `/tmp` is disk-backed on an installed system. `/ramfs` is RAM-backed and
+  allocates memory as files grow, subject to a limit derived from installed
+  usable RAM. Its exact formula and accounting rules remain open.
+- Native permissions are entirely capability-based, with elevated users
+  exercising administrative control. The POSIX environment is the place for
+  legacy Unix paths and compatibility permissions.
+- Service executables and definitions reside together in `/system/services/`.
+- System-wide executable files reside directly in `/ubin/`; personal
+  executables reside in `/home/bin/$USER/`.
 
 ## Decisions still open
 
-- Whether `/ubin` stores package-owned executable files directly or contains
-  links to executable files in package directories.
-- Administrator identity, user-managed installation locations and write authority.
-- Library compatibility, shared-library versioning and update transactions.
-- The primary installed filesystem format, volume partitioning, mount behavior
-  and migration from the live ISO layout.
+- Default application isolation and the user-facing process for granting access
+  to personal files and other resources.
+- Package distribution and discovery, including trust and source configuration.
+- The RAM filesystem capacity formula, quota accounting and low-memory behavior.
+- Library compatibility and dependency identity, transaction recovery protocol,
+  persistent capability metadata, volume policy, and migration from the live ISO
+  layout.
 
 The next implementation work remains native userspace process management.
 Filesystem and package layout migration will follow the design discussion.
