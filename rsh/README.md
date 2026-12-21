@@ -2,7 +2,7 @@
 
 > Current implementation: Serix v0.1.0 · 2026-12-19 · `dev`
 
-The workspace shell is built against `../ulib`; `make rsh` builds it and `make iso` includes it under `/usr/bin/rsh`. The live init process stages the shell until both executable directory grants (`/bin`, `/usr/bin`) are ready, then waits and restarts it after exit or fault.
+The workspace shell is built against `../ulib`; `make rsh` builds it and `make iso` includes it under `/usr/bin/rsh`. The live init process stages the shell until both executable directory grants (`/ubin` or legacy `/bin`, plus `/usr/bin`) are ready, then waits and restarts it after exit or fault.
 
 | Command | Behavior |
 |---|---|

@@ -923,7 +923,7 @@ extern "C" fn syscall_dispatcher(
 			let rights = match child.metadata() {
 				vfs::FileType::Device => return ERRNO_EPERM,
 				vfs::FileType::Directory
-					if admin && matches!(path.as_str(), "/bin" | "/usr/bin") =>
+					if admin && matches!(path.as_str(), "/ubin" | "/bin" | "/usr/bin") =>
 				{
 					Rights::LOOKUP | Rights::SPAWN | Rights::DELEGATE
 				}

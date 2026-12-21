@@ -31,6 +31,10 @@ extern "C" fn main(_: usize) -> ! {
 	assert_eq!(serix_power(ROOT_CAP, PowerAction::Shutdown), -2);
 	assert_eq!(serix_power(ROOT_CAP, PowerAction::Reboot), -2);
 	assert!(serix_spawn("/sbin/policyd") < 0);
+	let native = opendir(ROOT_CAP, "/ubin").unwrap();
+	assert_eq!(spawn_at(native.0.cap(), "hello", &["hello"], &[]), -2);
+	assert_eq!(native.0.close(), 0);
+	println!("[probe] native executable lookup cannot grant spawn");
 	assert!(serix_wait(1).0 < 0);
 	assert!(try_recv(ROOT_CAP, &mut [0; IPC_MAX_DATA]) < 0);
 	println!("[probe] syscall gate verified");

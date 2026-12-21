@@ -8,6 +8,7 @@
 - Explicit additional descriptor mappings in spawn, with attenuated rights, shared cursors, and independent child startup slots. Legacy spawn request sizes remain supported.
 - Strict GPT partition bounds and overlap rejection, retaining original GPT entry numbers, with validated backup metadata recovery.
 
+- Begin the native filesystem hierarchy migration with `/system/bin/core`, the shared executable inode, and capability-scoped user commands in `/ubin`.
 - Shell background child management through `start`, `jobs` and `wait`, with nonblocking idle reaping and closed terminal input.
 - Native userspace environment access, explicit shell exports and current directory propagation, shared path resolution, and `env`, `wc`, `true` and `false` utilities.
 - Native xHCI controller initialization, ownership handoff, DMA rings, root-port power and directly attached USB boot keyboard input with hotplug.

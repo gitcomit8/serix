@@ -108,7 +108,10 @@ extern "C" fn main(rsp: usize) -> ! {
 		);
 		println!("[init] IPC grants verified");
 	}
-	let bin = opendir(ROOT_CAP, "/bin").unwrap();
+	/* Prefer the native executable directory while supporting older live payloads. */
+	let bin = opendir(ROOT_CAP, "/ubin")
+		.or_else(|error| if error == -3 { opendir(ROOT_CAP, "/bin") } else { Err(error) })
+		.unwrap();
 	let usr = opendir(ROOT_CAP, "/usr/bin").unwrap();
 	loop {
 		let probe = if option_env!("SERIX_TEST_GRANTS").is_some() {

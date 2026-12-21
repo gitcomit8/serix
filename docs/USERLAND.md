@@ -38,7 +38,7 @@ These came from the design interview and are not open for reinterpretation here.
 | Area | Decision |
 |---|---|
 | Directory primitive | `opendir` handles; **no** kernel cwd. `rsh` tracks its own cwd. |
-| Executable roots | `/bin` and `/usr/bin`, searched in that order. |
+| Executable roots | `/ubin` and `/usr/bin`, searched in that order in development; older live payloads use `/bin` for the first root. |
 | Utility packaging | Multiplexed core binary plus standalone ELFs allowed. |
 | Multiplexing | Real hardlinks, argv[0] dispatch. |
 | Payload delivery | Limine module in the ISO; GPT; ext2 bootstrap + ext4 userland. |
@@ -47,7 +47,7 @@ These came from the design interview and are not open for reinterpretation here.
 | Init | `/sbin/init` from the payload; owns shell, daemons, policy, mounts. |
 | Shell | `/usr/bin/rsh` comes from the workspace crate `rsh/`. Set `RSH_BIN` to select a built ELF. |
 | Shell respawn | Always restart after exit or crash. |
-| Spawn rights | Shell may start programs only from `/bin` and `/usr/bin`. |
+| Spawn rights | Shell may start programs only from its two delegated executable directories. |
 | Descriptor inheritance | v0.1.0 uses fresh stdio; development spawn requests map selected standard streams and explicit additional descriptors with independent capabilities and shared offsets. |
 | Exit status | POSIX wait-status encoding, code in bits 8–15. |
 | Capability enforcement | Full `authorization_for` table enforced before dispatch. |
@@ -97,7 +97,7 @@ The kernel has no ext4 reader; the ext4 mount path is an IPC stub whose daemon l
 | Partition | Type | Filesystem | Size | Contents | Access |
 |---|---|---|---|---|---|
 | 1 | Linux filesystem | ext2, 1 KiB blocks | 16 MiB | `/SERIX.MRK`, `/sbin/init`, `/sbin/ext4d` | read-only |
-| 2 | Linux filesystem | ext4 | remaining | `/bin`, `/usr/bin`, `/sbin`, `/etc`, `/boot` | read-only |
+| 2 | Linux filesystem | ext4 | remaining | `/system/bin`, `/ubin`, `/bin`, `/usr/bin`, `/sbin`, `/etc`, `/boot` | read-only |
 
 `/SERIX.MRK` is a small text file carrying a layout version, e.g. `serix-payload 1`. It is the only marker the kernel needs, and it lives on the one filesystem the kernel can parse.
 
@@ -123,8 +123,14 @@ The current live ISO uses the layout below. The proposed installed hierarchy is 
 
 ```
 /
-├── bin/                  ext4 payload, read-only
-│   ├── core              multiplexed implementations
+├── system/bin/
+│   └── core              multiplexed implementation (shared inode)
+├── ubin/                 primary executable directory, hardlinks to core
+│   ├── ls, cat, echo
+│   ├── env, wc, true, false
+│   └── hello, core
+├── bin/                  transitional live compatibility directory
+│   ├── core              hardlink to /system/bin/core
 │   ├── ls ─┐
 │   ├── cat ├─ hardlinks to core
 │   ├── echo┤
@@ -153,7 +159,7 @@ The current live ISO uses the layout below. The proposed installed hierarchy is 
 
 | Path | Backing | Writable | State |
 |---|---|---|---|
-| `/bin`, `/usr/bin`, `/sbin`, `/etc`, `/boot` | payload ext4, mounted read-only | no | live |
+| `/system/bin`, `/ubin`, `/bin`, `/usr/bin`, `/sbin`, `/etc`, `/boot` | payload ext4, mounted read-only | no | live |
 | `/` (mount point itself) | payload ext4 root | no | live |
 | `/dev` | `RamDir` mounted by kernel | yes | exists |
 | `/proc/serix/cap-audit` | audit ring pseudo-file | no | exists |
@@ -166,11 +172,11 @@ The current live ISO uses the layout below. The proposed installed hierarchy is 
 
 ### Layout rules
 
-1. **Search order is fixed:** `/bin` then `/usr/bin`. The shell passes PWD and exported variables to children; executable lookup uses the delegated directory capabilities.
+1. **Search order is fixed:** `/ubin` then `/usr/bin` on the development payload. Init uses `/bin` as the first directory when booting an older payload that lacks `/ubin`. The shell passes PWD and exported variables to children; executable lookup uses the delegated directory capabilities.
 2. **No extensions.** `ls`, not `ls.elf`.
 3. **Static, non-PIE ELF at `0x200000`**, built with `user.ld`. No interpreter, no dynamic linker, no TLS.
 4. **No shebang or script execution.**
-5. **Hardlinks are real ext4 links.** `/bin/ls` and `/bin/core` share an inode; argv[0] decides behavior.
+5. **Hardlinks are real ext4 links.** `/ubin/ls`, `/system/bin/core` and transitional `/bin/ls` share an inode; argv[0] decides behavior.
 6. **Read-only userland.** Programs that need to write use `/tmp`, `/root`, or `/mnt`; writes to `/bin` fail with `EROFS`.
 7. **No permission bits.** Read-only is a mount property, not a mode; there are no users yet.
 8. **Case-sensitive.**
@@ -382,10 +388,10 @@ The descriptor mapping probe is built with `SERIX_TEST_GRANTS=1 make iso` and ru
 | init | Root lookup, spawn, wait, control and platform administration in slot 3. Service ports in slots 4–7. |
 | ext4d | Request and reply ports in slots 3–4. Read-only payload partition in 5 and optional writable partition in 6. |
 | policyd | Request and reply ports in slots 3–4. Read access to the pinned policy file in 5. |
-| rsh | Root lookup, wait and power control in 3. Lookup and spawn for `/bin` and `/usr/bin` in 4 and 5. |
+| rsh | Root lookup, wait and power control in 3. Lookup and spawn for `/ubin` (or legacy `/bin`) and `/usr/bin` in 4 and 5. |
 | Ordinary child | Root lookup in 3. No spawn, wait, delegation or administration. |
 
-Init's admin spawn accepts the three bootstrap service paths. Init opens `/bin` and `/usr/bin` with delegable launch authority. `SYS_GRANT` (36) takes the source token, direct child PID and rights mask. It derives a live subset and returns the child's token. The kernel stages one shell until both grants are installed, so a newly scheduled shell cannot race init. Other launches resolve a single leaf through the authorized directory inode. `SYS_WAIT` (5) takes the wait token, PID, status pointer and options. It checks the caller's child set.
+Init's admin spawn accepts the three bootstrap service paths. Init opens `/ubin` (falling back to legacy `/bin` if absent) and `/usr/bin` with delegable launch authority. Ordinary lookup of `/ubin` does not yield SPAWN rights. `SYS_GRANT` (36) takes the source token, direct child PID and rights mask. It derives a live subset and returns the child's token. The kernel stages one shell until both grants are installed, so a newly scheduled shell cannot race init. Other launches resolve a single leaf through the authorized directory inode. `SYS_WAIT` (5) takes the wait token, PID, status pointer and options. It checks the caller's child set.
 
 The interactive shell uses `SYS_POWER` (96) with its slot 3 token and an action of 0 for shutdown or 1 for reboot. The POWER right is independent of PLATFORM_ADMIN. Ordinary children receive neither right. Recovery kshell uses the same kernel power functions. Reboot uses the ACPI reset register when it supports byte writes in I/O space. Shutdown currently assumes the QEMU Q35 S5 sleep type at PM1a port 0x604. It does not implement general AML sleep-state discovery or a filesystem shutdown protocol.
 

@@ -11,7 +11,7 @@ packaged as `/boot/payload.img` inside the ISO. Limine loads the 96 MiB into RAM
 | Partition | Sectors | Size | Filesystem | Contents |
 |---|---|---|---|---|
 | 1 | start 2048, 32768 | 16 MiB | ext2, 1 KiB blocks | `/SERIX.MRK`, `/sbin/init`, `/sbin/ext4d` |
-| 2 | start 34816, 159744 | 78 MiB | ext4, 1 KiB blocks, no journal | `/bin`, `/usr/bin`, `/tmp`, `/etc/serix/policy.toml` |
+| 2 | start 34816, 159744 | 78 MiB | ext4, 1 KiB blocks, no journal | `/system/bin/core`, `/ubin`, `/bin`, `/usr/bin`, `/tmp`, `/etc/serix/policy.toml` |
 
 Partition 1 is the bootstrap volume: it carries only what the kernel needs
 before an ext4 daemon exists. Partition 2 is the userland that `init` mounts

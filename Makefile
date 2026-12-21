@@ -166,17 +166,23 @@ payload: ext4d policyd init rsh
 	rm -rf $(PAYLOAD_STAGE)
 	mkdir -p $(PAYLOAD_STAGE)/boot/sbin \
 	         $(PAYLOAD_STAGE)/root/sbin $(PAYLOAD_STAGE)/root/mnt $(PAYLOAD_STAGE)/root/bin \
-	         $(PAYLOAD_STAGE)/root/usr/bin \
-	         $(PAYLOAD_STAGE)/root/etc/serix \
+	         $(PAYLOAD_STAGE)/root/usr/bin $(PAYLOAD_STAGE)/root/ubin \
+	         $(PAYLOAD_STAGE)/root/system/bin $(PAYLOAD_STAGE)/root/etc/serix \
 	         $(PAYLOAD_STAGE)/root/tmp
 	cp payload/bootstrap/SERIX.MRK $(PAYLOAD_STAGE)/boot/
 	cp $(EXT4D_BIN) $(PAYLOAD_STAGE)/boot/sbin/ext4d
 	cp $(INIT_BIN) $(PAYLOAD_STAGE)/boot/sbin/init
 	cp target/x86_64-unknown-none/release/policyd $(PAYLOAD_STAGE)/root/sbin/policyd
 	cp $(RSH_BIN) $(PAYLOAD_STAGE)/root/usr/bin/rsh
-	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/bin/core
-	for name in ls cat echo env wc true false; do ln $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/bin/$$name; done
-	cp $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/usr/bin/hello
+	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/system/bin/core
+	set -e; for name in ls cat echo env wc true false; do \
+		ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/ubin/$$name; \
+		ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/bin/$$name; \
+	done
+	ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/bin/core
+	ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/ubin/core
+	ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/ubin/hello
+	ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/usr/bin/hello
 	mkdir -p $(PAYLOAD_STAGE)/root/boot $(PAYLOAD_STAGE)/root/dev $(PAYLOAD_STAGE)/root/proc $(PAYLOAD_STAGE)/root/root
 	cp payload/userland/etc/serix/policy.toml $(PAYLOAD_STAGE)/root/etc/serix/
 	dd if=/dev/zero of=$(PAYLOAD_IMG) bs=512 count=$(PAYLOAD_SECTORS) 2>/dev/null

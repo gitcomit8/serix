@@ -214,7 +214,8 @@ def test(work):
         assert "/dev/live2 -> / (read-only)" in boot and "no data disk" in boot
         assert boot.index("ext4d ready") < boot.index("policy applied")
         commands = [
-            ("ls -i /bin", " core"), ("ls /usr/bin", "\nrsh\n"),
+            ("ls -i /bin", " core"), ("ls -i /ubin", " hello"),
+            ("ls -i /system/bin", " core"), ("ls /usr/bin", "\nrsh\n"),
             ("ls /", "\nsbin\n"), ("ls /tmp", "ls /tmp"), ("echo $?", "\n0\n"),
             ("ls /root", "ls /root"), ("echo $?", "\n0\n"),
             ("ls /mnt", "ls /mnt"), ("run hello Ayaan", "Hello, Ayaan! argc=2"),
@@ -260,6 +261,7 @@ def test(work):
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))
             monitor_reply(mon)
+            core_inode = None
             for n, (command, result) in enumerate(commands, 2):
                 keyboard(mon, command)
                 output = expect("rsh> ", n).split("rsh> ")[-2]
@@ -267,6 +269,12 @@ def test(work):
                 if command == "ls -i /bin":
                     inos = re.findall(r"^(\d+) (?:ls|cat|echo|core)$", output, re.M)
                     assert len(inos) == 4 and len(set(inos)) == 1, output
+                    core_inode = inos[0]
+                if command == "ls -i /ubin":
+                    inos = re.findall(r"^(\d+) (?:core|ls|cat|echo|env|wc|true|false|hello)$", output, re.M)
+                    assert len(inos) == 9 and set(inos) == {core_inode}, output
+                if command == "ls -i /system/bin":
+                    assert re.findall(r"^(\d+) core$", output, re.M) == [core_inode], output
     print("PASS normal boot, shell commands and respawn", flush=True)
     for disks, check in [([], "no data disk"), ([DATA], "/dev/sda1 -> /mnt")]:
         with guest(work, disks, 1) as (expect, _):
@@ -304,6 +312,7 @@ def test(work):
                 assert marker in expect("rsh> ", n).split("rsh> ")[-2]
             keyboard(mon, "run probe")
             result = expect("rsh> ", 9)
+            assert "native executable lookup cannot grant spawn" in result
             assert "syscall gate verified" in result and "directory and duplicate handles verified" in result
             assert "restricted admin verified" in result and "pipeline bytes verified" in result, result[-800:]
     print("PASS mount isolation and data write", flush=True)
