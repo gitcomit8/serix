@@ -28,7 +28,7 @@ The v0.1.0 Live Userspace CLI boots a self-contained ISO into Ring 3 `rsh`, supe
 | Driver Manager | **Planned / Stubbed** | No userspace driver manager or Ring 3 driver-server framework. VirtIO-blk initialization is orchestrated in kernel code. |
 | BlockDaemon | **Planned / Stubbed** | No BlockDaemon. The VirtIO-blk driver runs in Ring 0 and exposes a VFS block-device inode. |
 | NetDaemon | **Planned / Stubbed** | No network driver, network daemon, or TCP/IP stack. |
-| InputDaemon | **Planned / Stubbed** | No InputDaemon. PS/2 keyboard input is handled in Ring 0. |
+| InputDaemon | **Planned / Stubbed** | No InputDaemon. PS/2 and directly attached USB boot keyboard input are handled in Ring 0 on dev. |
 | ext4 | **Partial** | The live daemon serves two journal-free ext4 volumes through kernel VFS proxies. Journal replay, general image interoperability and malformed metadata handling need further testing. |
 
 These statuses describe the implementation in this repository, not a compatibility or stability promise. See the [roadmap](docs/ROADMAP.md) for phase goals and completion criteria.
@@ -69,9 +69,9 @@ make run
 
 Build with `make iso`. The release artifact is **`serix.iso`**. Write it as a raw image to your boot USB or boot it directly in QEMU with `make run`. Limine loads the kernel and the bundled system image from that same medium. It fetches no programs at boot. The normal session uses a read-only root with RAM-backed `/tmp` and `/root`, which reset on reboot. Use `clear` to erase both displays, `reboot` to restart the guest, or `shutdown` to power off QEMU.
 
-At the framebuffer prompt, try `ls -i /bin`, `run hello Ayaan`, and `exit 7`. Init reports the exit status and starts a new shell. Input currently uses the PS/2 driver. A laptop whose keyboard requires USB HID or I²C input may display the prompt without accepting keystrokes.
+At the framebuffer prompt, try `ls -i /bin`, `run hello Ayaan`, and `exit 7`. Init reports the exit status and starts a new shell. The development ISO supports i8042-compatible keyboards and directly attached USB HID boot keyboards over xHCI. Laptop I²C HID and USB hub support remain open. Physical input qualification is in progress.
 
-Run `make iso data`, `scripts/boot-smoke.sh`, and `python3 scripts/userland-smoke.py` for ISO-only, one/four CPU launch reclamation, keyboard, power, recovery, authorization and optional writable-volume checks. The default QEMU boot attaches only the ISO. See the [userland layout](payload/README.md).
+Run `make iso data`, `scripts/boot-smoke.sh`, and `python3 scripts/userland-smoke.py` for ISO-only, one/four CPU launch reclamation, keyboard, power, recovery, authorization and optional writable-volume checks. Run `python3 scripts/userland-smoke.py --usb-keyboard-only` to exercise native USB input with PS/2 disabled. The default QEMU boot attaches only the ISO. See the [userland layout](payload/README.md).
 
 For UEFI testing, the ISO includes Limine's UEFI boot image. Install OVMF from your host distribution and boot with its code image and a private writable copy of the firmware variables. Firmware paths vary by distribution. v0.1.0 has passed local OVMF and BIOS boot and both CI runs. The exact v0.1.0 release ISO has yet to be physically qualified.
 

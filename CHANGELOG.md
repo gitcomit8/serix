@@ -9,6 +9,7 @@
 - Strict GPT partition bounds and overlap rejection, retaining original GPT entry numbers, with validated backup metadata recovery.
 
 - Native xHCI controller initialization, ownership handoff, DMA rings, root-port power and directly attached USB boot keyboard input with hotplug.
+- ACPI-aware i8042 initialization after USB firmware handoff, MADT IRQ1 routing to the actual BSP and polling fallback for legacy keyboards.
 
 ### Documentation
 

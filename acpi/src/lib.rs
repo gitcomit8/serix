@@ -327,6 +327,7 @@ pub fn parse_fadt(table: Sdt<'_>) -> Result<Fadt, Error> {
 	Ok(Fadt {
 		pm1a_control_block: le32(b, 28)?,
 		pm1a_control_length: b[53],
+		i8042: if table.revision >= 3 { Some(le16(b, 73)? & 2 != 0) } else { None },
 		reset_register: reset,
 		reset_value,
 	})
@@ -336,6 +337,8 @@ pub fn parse_fadt(table: Sdt<'_>) -> Result<Fadt, Error> {
 pub struct Fadt {
 	pub pm1a_control_block: u32,
 	pub pm1a_control_length: u8,
+	/// ACPI 2.0+ IA-PC Boot Architecture 8042 flag (absent on ACPI 1.0).
+	pub i8042: Option<bool>,
 	pub reset_register: Option<GenericAddress>,
 	pub reset_value: Option<u8>,
 }
@@ -478,6 +481,13 @@ mod tests {
 		assert_eq!(fadt.pm1a_control_block, 0x404);
 		assert_eq!(fadt.reset_register.unwrap().address, 0x1234);
 		assert_eq!(fadt.reset_value, Some(0xFE));
+		assert_eq!(fadt.i8042, None);
+		let mut modern = table;
+		modern.revision = 3;
+		assert_eq!(parse_fadt(modern).unwrap().i8042, Some(false));
+		body[73] = 2;
+		modern.body = &body;
+		assert_eq!(parse_fadt(modern).unwrap().i8042, Some(true));
 
 		let root_bytes = sdt(b"XSDT", &0u64.to_le_bytes());
 		let bad_root = Sdt::parse(&root_bytes, None).unwrap();

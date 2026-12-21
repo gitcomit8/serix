@@ -10,7 +10,7 @@ Run the parser tests on the host target so Rust's test harness is available:
 cargo test -p acpi --target x86_64-unknown-linux-gnu
 ```
 
-The tests cover legacy and extended RSDP checksums, SDT signature/checksum validation, malformed MADT entries, duplicate enabled APIC IDs, sparse/high APIC IDs, ISA IRQ override lookup, short DMAR structures, FADT reset GAS parsing, and null XSDT pointers. Expected result: all tests pass.
+The tests cover legacy and extended RSDP checksums, SDT signature/checksum validation, malformed MADT entries, duplicate enabled APIC IDs, sparse/high APIC IDs, ISA IRQ override lookup, short DMAR structures, FADT reset GAS and i8042 flag parsing, and null XSDT pointers. Expected result: all tests pass.
 
 Check that the no-std parser also compiles for the kernel target:
 
@@ -74,6 +74,6 @@ The APIC mode line verifies which register path was selected. AP callback startu
 
 ## 4. Current implementation boundary
 
-ACPI table discovery currently validates RSDP, root SDT, child SDT checksums and bounds, and parses MADT topology, DMAR remapping-unit descriptors, and selected FADT fields. DMAR is diagnostic only. FADT supplies the limited Q35 shutdown and compatible reset controls. MADT data is not yet the source of I/O APIC routing or AP startup. The kernel still uses its existing APIC setup and Limine MP callback path.
+ACPI table discovery currently validates RSDP, root SDT, child SDT checksums and bounds, and parses MADT topology, DMAR remapping-unit descriptors, and selected FADT fields. DMAR is diagnostic only. FADT supplies the limited Q35 shutdown and compatible reset controls. MADT ISA IRQ1 overrides and I/O APIC entries now supply the keyboard route; general interrupt routing and AP startup still use their existing paths. The kernel still uses its existing APIC setup and Limine MP callback path.
 
 Remaining implementation work includes IOMMU isolation, Ring 3 NVMe/XHCI drivers, broad ACPI power transitions, kernel AP startup via INIT/SIPI, or end-to-end TLB shootdown; the full Phase 7 deliverables remain unfinished. x2APIC selection and AP callback startup are QEMU-tested; mailbox acknowledgement behavior is not yet exercised end to end. The roadmap records their current boundaries. For the live CLI, run `make iso data`, `scripts/boot-smoke.sh` and `python3 scripts/userland-smoke.py` (including shell `shutdown`/`reboot` on Q35).

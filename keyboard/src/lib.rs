@@ -9,6 +9,7 @@
 
 use spin::{Mutex, Once};
 
+pub mod ps2;
 pub mod usb;
 
 static POLLER: Once<fn()> = Once::new();
@@ -105,6 +106,31 @@ static INPUT_BUF: Mutex<RingBuffer> = Mutex::new(RingBuffer::new());
 pub fn handle_scancode(scancode: u8) {
 	use core::sync::atomic::{AtomicU8, Ordering};
 	static SHIFT: AtomicU8 = AtomicU8::new(0);
+	static CAPS: AtomicU8 = AtomicU8::new(0);
+	static CAPS_DOWN: AtomicU8 = AtomicU8::new(0);
+	static EXTENDED: AtomicU8 = AtomicU8::new(0);
+	let remaining = EXTENDED.load(Ordering::Relaxed);
+	if remaining != 0 {
+		EXTENDED.store(remaining - 1, Ordering::Relaxed);
+		if remaining == 1 && scancode == 0x1c {
+			push_key(b'\n');
+		}
+		return;
+	}
+	if scancode == 0xe0 || scancode == 0xe1 {
+		EXTENDED.store(if scancode == 0xe0 { 1 } else { 5 }, Ordering::Relaxed);
+		return;
+	}
+	if scancode == 0x3a {
+		if CAPS_DOWN.swap(1, Ordering::Relaxed) == 0 {
+			CAPS.fetch_xor(1, Ordering::Relaxed);
+		}
+		return;
+	}
+	if scancode == 0xba {
+		CAPS_DOWN.store(0, Ordering::Relaxed);
+		return;
+	}
 	let key = scancode & 0x7f;
 	if key == 0x2a || key == 0x36 {
 		let bit = if key == 0x2a { 1 } else { 2 };
@@ -121,7 +147,14 @@ pub fn handle_scancode(scancode: u8) {
 
 	// Translate and buffer printable characters
 	if let Some(&ascii) = SCANDCODE_TO_ASCII.get(scancode as usize) {
-		let ascii = if SHIFT.load(Ordering::Relaxed) == 0 {
+		let shift = SHIFT.load(Ordering::Relaxed) != 0;
+		let ascii = if ascii.is_ascii_lowercase() {
+			if shift ^ (CAPS.load(Ordering::Relaxed) != 0) {
+				ascii.to_ascii_uppercase()
+			} else {
+				ascii
+			}
+		} else if !shift {
 			ascii
 		} else {
 			match scancode {

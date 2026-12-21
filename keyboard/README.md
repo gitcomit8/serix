@@ -1,7 +1,7 @@
-# PS/2 keyboard crate
+# Keyboard input
 
-> Current implementation: Serix v0.1.0 · 2026-12-19 · `dev`
+Ring 0 translates PS/2 Set-1 scancodes and USB HID boot keyboard reports into a fixed-size shared input queue. Ring 3 standard input and recovery kshell both consume `pop_key()`.
 
-The kernel's keyboard IRQ handler reads the controller data byte and calls `keyboard::handle_scancode`. The crate maintains a fixed-size input ring and translates supported set-1 scancodes including shift-modified letters and punctuation. `pop_key() -> Option<u8>` returns queued bytes and `enable_keyboard_interrupt()` handles controller interrupt configuration. PS/2 controller self-test and scanning initialization are implemented in `kernel/src/init/cpu.rs` with serial/framebuffer diagnostics. IRQ vector 33 is acknowledged by the kernel handler.
+The i8042 driver checks ACPI presence, disables scanning while selecting Set 2 with controller translation, consumes command ACKs, and enables IRQ1 when the firmware-described route can target the BSP. The IRQ handler and polling fallback share a controller lock. An absent or unresponsive controller is diagnosed without blocking boot.
 
-`kernel/src/stdio.rs` and recovery kshell consume input. QEMU exercises the shell using monitor `sendkey`. USB HID, extended-key coverage, layouts, hotplug and a general input service are planned. See [interrupt reference](../docs/INTERRUPT_HANDLING.md) and [userland checks](../docs/USERLAND.md).
+The xHCI driver in `drivers/src/xhci/` enumerates directly attached USB boot keyboards, issues interrupt-IN transfers, and polls events from the input path. USB report translation handles US QWERTY, modifiers, Caps Lock, Enter and Backspace. USB hubs, arbitrary HID report layouts, LED output and I2C HID are remaining work.

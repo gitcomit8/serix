@@ -2,7 +2,7 @@
 
 > Current implementation: Serix v0.1.0 · 2026-12-19 · `dev`
 
-PCI enumeration discovers hardware; VirtIO-blk is the operational storage driver for QEMU. Native NVMe and xHCI are device-class inventory only. The driver stack still runs in Ring 0.
+PCI enumeration discovers hardware; VirtIO-blk is the operational storage driver for QEMU. NVMe is device-class inventory only. Native xHCI supports firmware ownership handoff, controller/port initialization and polled HID boot keyboard input for directly attached USB 2.x devices. The driver stack still runs in Ring 0.
 
 | Module | APIs and purpose |
 |---|---|

@@ -134,9 +134,6 @@ pub extern "C" fn _start() -> ! {
 	/* Setup CPU exception handlers and load IDT */
 	idt::init_idt();
 
-	/* Initialize PS/2 keyboard controller (must happen before interrupts) */
-	serial_println!("Initializing PS/2 keyboard...");
-	unsafe { init::cpu::init_ps2_keyboard(); }
 	/* Enable interrupts globally */
 	x86_64::instructions::interrupts::enable();
 
@@ -146,9 +143,13 @@ pub extern "C" fn _start() -> ! {
 	/* Phase 1: Memory initialization                                       */
 	/* ------------------------------------------------------------------ */
 	serial_println!("Phase 1: init_memory...");
-	let mem = unsafe { init::memory::init_memory(&MMAP_REQ) };
-	let _platform_topology = unsafe {
+	let mut mem = unsafe { init::memory::init_memory(&MMAP_REQ) };
+	let platform_topology = unsafe {
 		init::acpi::discover(&MMAP_REQ, mem.phys_mem_offset.as_u64())
+	};
+	let ps2_present = init::acpi::legacy_keyboard_present();
+	let ps2_irq = ps2_present != Some(false) && unsafe {
+		init::memory::route_ps2_keyboard(&mut mem, platform_topology.as_ref())
 	};
 	serial_println!("Phase 1 complete");
 
@@ -201,7 +202,25 @@ pub extern "C" fn _start() -> ! {
 	}
 
 	drivers::xhci::start();
-	keyboard::register_poller(drivers::xhci::poll);
+	if ps2_present == Some(false) {
+		hal::serial_println!("[PS/2] ACPI reports no legacy keyboard controller");
+		graphics::kprintln!("[PS/2] ACPI reports no legacy keyboard controller");
+	} else {
+		match keyboard::ps2::initialize(ps2_irq) {
+			Ok(()) => {
+				hal::serial_println!("[PS/2] Keyboard ready (IRQ1={}, polling enabled)", ps2_irq);
+				graphics::kprintln!("[PS/2] Keyboard ready (IRQ1={}, polling enabled)", ps2_irq);
+			}
+			Err(error) => {
+				hal::serial_println!("[PS/2] {}", error);
+				graphics::kprintln!("[PS/2] {}", error);
+			}
+		}
+	}
+	keyboard::register_poller(|| {
+		keyboard::ps2::poll();
+		drivers::xhci::poll();
+	});
 
 	graphics::kprintln!("Timer: LAPIC ~625 Hz started");
 	graphics::kprintln!("");

@@ -3,6 +3,11 @@ use hal::serial_println;
 use limine::request::{MemoryMapRequest, RsdpRequest};
 
 static RSDP_REQUEST: RsdpRequest = RsdpRequest::new();
+static LEGACY_KEYBOARD: spin::Once<bool> = spin::Once::new();
+
+pub fn legacy_keyboard_present() -> Option<bool> {
+	LEGACY_KEYBOARD.get().copied()
+}
 
 /// Discover firmware tables after the HHDM is active. Invalid firmware disables
 /// ACPI-dependent setup, while the existing BSP path remains available.
@@ -63,6 +68,9 @@ pub unsafe fn discover(mmap: &MemoryMapRequest, hhdm_offset: u64) -> Option<Plat
 				fadt_found = true;
 				match acpi::parse_fadt(table) {
 					Ok(fadt) => {
+						if let Some(present) = fadt.i8042 {
+							LEGACY_KEYBOARD.call_once(|| present);
+						}
 						crate::power::init(fadt);
 						serial_println!("[ACPI] validated FADT: PM1a control {:#x}, reset register {}",
 							fadt.pm1a_control_block, fadt.reset_register.is_some());
