@@ -42,7 +42,7 @@ The current input driver receives legacy PS/2 scancodes. PCI enumeration identif
 - Implemented ACPI legacy keyboard presence detection, MADT IRQ1 routing to the BSP, bounded i8042 scanning setup and a polling fallback. Visible keyboard readiness and failure diagnostics are available on the framebuffer. QEMU PS/2 input passed with IRQ1 deliberately masked, proving the polled fallback; the full standard userland matrix and six host ACPI tests passed. Laptop I2C HID remains a separate hardware-dependent path.
 - Implement xHCI firmware ownership handoff, controller reset, MMIO and DMA setup, power and reset of root ports, command/event rings, transfer rings, enumeration and device lifetime. Use bounded timeouts and preserve other boot paths when a controller fails.
 - Enumerate USB HID boot keyboards, read interrupt-IN reports, translate keys and modifiers, and feed the same input buffer used by Ring 3 rsh and recovery kshell. Add hub support and hotplug as needed for the physical machines. Investigate laptop I2C HID if neither USB nor i8042 exposes its internal keyboard.
-- Acceptance: QEMU Q35 with xHCI and a USB keyboard, with PS/2 input disabled, must accept a typed command at rsh. Preserve existing PS/2 input. Verify real desktop and laptop boots with actual keystrokes and command execution, followed by disconnect/reconnect testing.
+- Acceptance: QEMU Q35 USB-only input and hotplug passed, with the legacy input regression matrix also passing. [Physical qualification](KEYBOARD_TESTING.md) requires actual keystrokes and command execution on the desktop and laptop, followed by USB disconnect/reconnect.
 
 ### 2. Native persistent storage
 

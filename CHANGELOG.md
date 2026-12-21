@@ -10,6 +10,7 @@
 
 - Native xHCI controller initialization, ownership handoff, DMA rings, root-port power and directly attached USB boot keyboard input with hotplug.
 - ACPI-aware i8042 initialization after USB firmware handoff, MADT IRQ1 routing to the actual BSP and polling fallback for legacy keyboards.
+- ACPI PM timer hardware deadlines for USB port power, reset recovery and command completion, with a visible boot keyboard status summary.
 
 ### Documentation
 

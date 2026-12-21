@@ -524,3 +524,13 @@ pub fn poll() {
 		}
 	});
 }
+
+/* Report active controllers and keyboards after boot diagnostics. */
+pub fn keyboard_status() -> (usize, usize) {
+	let controllers = CONTROLLERS.lock();
+	let active = controllers.iter().filter(|controller| !controller.failed);
+	(
+		active.clone().count(),
+		active.map(|controller| controller.devices.len()).sum(),
+	)
+}

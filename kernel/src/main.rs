@@ -232,6 +232,22 @@ pub extern "C" fn _start() -> ! {
 	unsafe {
 		boot_diagnostics();
 	}
+	let (usb_controllers, usb_keyboards) = drivers::xhci::keyboard_status();
+	let ps2 = if keyboard::ps2::is_ready() {
+		"ready"
+	} else if ps2_present == Some(false) {
+		"absent"
+	} else {
+		"unavailable"
+	};
+	serial_println!(
+		"[input] xHCI controllers={}, USB keyboards={}, PS/2={}",
+		usb_controllers, usb_keyboards, ps2
+	);
+	graphics::kprintln!(
+		"[input] USB controllers={} keyboards={} PS/2={}",
+		usb_controllers, usb_keyboards, ps2
+	);
 
 	/* Diagnostics complete — re-enable preemptive scheduling before idling. */
 	apic::timer::resume_scheduling();

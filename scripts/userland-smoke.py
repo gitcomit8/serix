@@ -16,7 +16,7 @@ DATA = Path("data.img")
 
 
 @contextmanager
-def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboard=False):
+def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboard=False, uefi=False):
     log = work / "serial"
     log.write_text("")
     monitor = work / "monitor"
@@ -29,6 +29,13 @@ def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboa
     if usb_keyboard:
         cmd[2] += ",i8042=off"
         cmd += ["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0,id=kbd"]
+    if uefi:
+        code = Path(os.getenv("SERIX_OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
+        variables = Path(os.getenv("SERIX_OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
+        private_vars = work / "ovmf-vars.fd"
+        shutil.copyfile(variables, private_vars)
+        cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={code}",
+                "-drive", f"if=pflash,format=raw,file={private_vars}"]
     for i, disk in enumerate(disks):
         cmd += ["-drive", f"file={disk},if=none,format=raw,id=d{i},snapshot=on",
                 "-device", f"virtio-blk-pci,drive=d{i},disable-legacy=on"]
@@ -273,6 +280,7 @@ def test_usb_keyboard(work):
         with guest(work, [], cpus, usb_keyboard=True) as (expect, monitor):
             boot = expect("rsh> ")
             assert "[xHCI] USB keyboard ready" in boot, boot[-2000:]
+            assert "[input] xHCI controllers=1, USB keyboards=1, PS/2=absent" in boot, boot[-2000:]
             with socket.socket(socket.AF_UNIX) as mon:
                 mon.connect(str(monitor))
                 monitor_reply(mon)
@@ -291,6 +299,25 @@ def test_usb_keyboard(work):
                 keyboard(mon, "echo USB | cat")
                 assert "\nUSB\n" in expect("rsh> ", 4).split("rsh> ")[-2]
         print(f"PASS {cpus} CPU USB keyboard input, ring wrap and hotplug (PS/2 disabled)", flush=True)
+    with guest(work, [], iso=image_with_module(work, None), usb_keyboard=True, power_cycle=True) as (expect, monitor):
+        expect("recovery kshell ready")
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.connect(str(monitor))
+            monitor_reply(mon)
+            keyboard(mon, "shutdown")
+    print("PASS USB keyboard controls recovery kshell (PS/2 disabled)", flush=True)
+
+
+def test_usb_uefi(work):
+    with guest(work, [], usb_keyboard=True, uefi=True) as (expect, monitor):
+        boot = expect("rsh> ")
+        assert "[input] xHCI controllers=1, USB keyboards=1, PS/2=absent" in boot, boot[-2000:]
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.connect(str(monitor))
+            monitor_reply(mon)
+            keyboard(mon, "echo UEFI")
+            assert "\nUEFI\n" in expect("rsh> ", 2).split("rsh> ")[-2]
+    print("PASS OVMF UEFI USB keyboard (PS/2 disabled)", flush=True)
 
 
 def test_inheritance(work):
@@ -314,7 +341,9 @@ if __name__ == "__main__":
             test_inheritance(Path(tmp))
         elif sys.argv[1:] == ["--usb-keyboard-only"]:
             test_usb_keyboard(Path(tmp))
+        elif sys.argv[1:] == ["--usb-uefi-only"]:
+            test_usb_uefi(Path(tmp))
         elif not sys.argv[1:]:
             test(Path(tmp))
         else:
-            raise SystemExit("usage: userland-smoke.py [--inheritance-only|--usb-keyboard-only]")
+            raise SystemExit("usage: userland-smoke.py [--inheritance-only|--usb-keyboard-only|--usb-uefi-only]")

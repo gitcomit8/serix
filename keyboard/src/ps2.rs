@@ -128,6 +128,10 @@ pub fn initialize(irq: bool) -> Result<(), &'static str> {
 	})
 }
 
+pub fn is_ready() -> bool {
+	READY.load(Ordering::Acquire)
+}
+
 /* Both IRQ1 and console polling drain the same controller without racing. */
 pub fn poll() {
 	if !READY.load(Ordering::Acquire) {
