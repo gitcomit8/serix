@@ -111,7 +111,47 @@ extern "C" fn main(rsp: usize) -> ! {
 	let bin = opendir(ROOT_CAP, "/bin").unwrap();
 	let usr = opendir(ROOT_CAP, "/usr/bin").unwrap();
 	loop {
-		let shell = serix_spawn("/usr/bin/rsh");
+		let probe = if option_env!("SERIX_TEST_GRANTS").is_some() {
+			let handle = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+			assert_eq!(serix_seek(handle.cap(), 1), 0);
+			let map = InheritFile::new(handle.cap(), 8, 1);
+			let spawn = |files: &[InheritFile]| {
+				spawn_at_with_files(ROOT_CAP, "/usr/bin/rsh", &["rsh"], &[], [None; 3], files)
+			};
+			assert_eq!(spawn(&[map, map]), -22);
+			assert_eq!(spawn(&[InheritFile::new(handle.cap(), 3, 1)]), -22);
+			assert_eq!(spawn(&[InheritFile::new(handle.cap(), 8, 1 << 16)]), -22);
+			assert_eq!(spawn(&[InheritFile::new(handle.cap(), 8, 1 << 6)]), -2);
+			let closed = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+			assert_eq!(closed.close(), 0);
+			assert_eq!(spawn(&[InheritFile::new(closed.cap(), 8, 1)]), -9);
+			Some(handle)
+		} else {
+			None
+		};
+		let shell = if let Some(handle) = probe {
+			let transient = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+			let mut fds = [0; 2];
+			let mut caps = [0; 2];
+			assert_eq!(serix_pipe(ROOT_CAP, &mut fds, &mut caps), 0);
+			let reader = Handle::result(fds[0] as isize).unwrap();
+			let writer = Handle::result(fds[1] as isize).unwrap();
+			assert_eq!(write(writer.cap(), b"abc"), 3);
+			assert_eq!(writer.close(), 0);
+			let files = [
+				InheritFile::new(handle.cap(), 8, 1),
+				InheritFile::new(handle.cap(), 9, 1),
+				InheritFile::new(transient.cap(), 10, 1),
+				InheritFile::new(reader.cap(), 11, 1),
+			];
+			let pid =
+				spawn_at_with_files(ROOT_CAP, "/usr/bin/rsh", &["rsh"], &[], [None; 3], &files);
+			assert_eq!(transient.close(), 0);
+			assert_eq!(reader.close(), 0);
+			pid
+		} else {
+			serix_spawn("/usr/bin/rsh")
+		};
 		if option_env!("SERIX_TEST_GRANTS").is_some() {
 			assert_eq!(grant(bin, shell, EXEC_RIGHTS | (1 << 16)), -2);
 			assert_eq!(grant(bin, 1, EXEC_RIGHTS), -2);
@@ -125,6 +165,13 @@ extern "C" fn main(rsp: usize) -> ! {
 			let (pid, status) = serix_wait(-1);
 			let code = status >> 8;
 			if pid == shell {
+				if let Some(handle) = probe {
+					let mut class = [0];
+					assert_eq!(read(handle.cap(), &mut class), 1);
+					assert_eq!(class, [1]);
+					handle.close();
+					println!("[init] inherited descriptor cursor verified");
+				}
 				println!("[init] rsh exited {}, restarting", code);
 				break;
 			}

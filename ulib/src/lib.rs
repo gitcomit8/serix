@@ -653,8 +653,42 @@ pub fn spawn_at(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str]) ->
 	spawn_at_with_stdio(dir, path, argv, envp, [None; 3])
 }
 
-pub fn spawn_at_with_stdio(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str], streams: [Option<CapabilityRef>; 3]) -> i64 {
-	if argv.len() > 16 || envp.len() > 16 {
+pub fn spawn_at_with_stdio(
+	dir: CapabilityRef,
+	path: &str,
+	argv: &[&str],
+	envp: &[&str],
+	streams: [Option<CapabilityRef>; 3],
+) -> i64 {
+	spawn_at_with_files(dir, path, argv, envp, streams, &[])
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InheritFile {
+	pub source: u64,
+	pub slot: u64,
+	pub rights: u64,
+}
+impl InheritFile {
+	pub fn new(cap: CapabilityRef, slot: u64, rights: u32) -> Self {
+		Self {
+			source: ((cap.generation as u64) << 32) | cap.slot as u64,
+			slot,
+			rights: rights as u64,
+		}
+	}
+}
+
+pub fn spawn_at_with_files(
+	dir: CapabilityRef,
+	path: &str,
+	argv: &[&str],
+	envp: &[&str],
+	streams: [Option<CapabilityRef>; 3],
+	files: &[InheritFile],
+) -> i64 {
+	if argv.len() > 16 || envp.len() > 16 || files.len() > 16 {
 		return -22;
 	}
 	fn descriptors(strings: &[&str]) -> [[usize; 2]; 16] {
@@ -674,7 +708,11 @@ pub fn spawn_at_with_stdio(dir: CapabilityRef, path: &str, argv: &[&str], envp: 
 		argv.len(),
 		env.as_ptr() as usize,
 		envp.len(),
-		token(streams[0].unwrap_or(STDIN_CAP)), token(streams[1].unwrap_or(STDOUT_CAP)), token(streams[2].unwrap_or(STDERR_CAP)),
+		token(streams[0].unwrap_or(STDIN_CAP)),
+		token(streams[1].unwrap_or(STDOUT_CAP)),
+		token(streams[2].unwrap_or(STDERR_CAP)),
+		files.as_ptr() as usize,
+		files.len(),
 	];
 	unsafe {
 		syscall4(
@@ -682,7 +720,11 @@ pub fn spawn_at_with_stdio(dir: CapabilityRef, path: &str, argv: &[&str], envp: 
 			dir.slot,
 			dir.generation as usize,
 			req.as_ptr() as usize,
-			core::mem::size_of_val(&req),
+			if files.is_empty() {
+				72
+			} else {
+				core::mem::size_of_val(&req)
+			},
 		) as i64
 	}
 }

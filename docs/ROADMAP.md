@@ -1,6 +1,6 @@
 # Serix Development Roadmap
 
-> Last updated 2026-12-19 · x86_64 · Current release **v0.1.0 Live Userspace CLI** · Working branch `dev`
+> Last updated 2026-12-21 · x86_64 · Current release **v0.1.0 Live Userspace CLI** · Working branch `dev`
 
 Serix is developing toward a general-purpose operating system with a native capability-based kernel and a practical native userspace. The [architecture](ARCHITECTURE.md) describes actual implementation; [userland](USERLAND.md) records the completed live CLI milestone and locked interface decisions. [VISION.md](../VISION.md) and the [Linux alternative roadmap](LINUX_REPLACEMENT_ROADMAP.md) guide long-term work.
 
@@ -8,7 +8,8 @@ Serix is developing toward a general-purpose operating system with a native capa
 
 - [v0.0.9](https://github.com/gitcomit8/serix/releases/tag/v0.0.9) introduced the portable ISO and modern hardware APIC boot fix. A physical laptop reached Ring 3 `rsh`.
 - [v0.1.0](https://github.com/gitcomit8/serix/releases/tag/v0.1.0) completes the bounded process lifecycle for the live CLI. Both GitHub Actions feature checks and the tagged ISO release completed successfully.
-- QEMU BIOS and UEFI (OVMF) boot into rsh, optional ext4 data read/write, read-only root, capability denials, corrupted bootstrap recovery, shell crash/restart, and daemon failure/orphan cleanup passed. The 50-launch frame counts were constant at 63,541 with one CPU and 63,537 with four CPUs. Fifteen host capability, ulib and rsh tests passed. Physical validation of this exact v0.1.0 ISO remains outstanding.
+- QEMU BIOS and UEFI (OVMF) boot into rsh, optional ext4 data read/write, read-only root, capability denials, corrupted bootstrap recovery, shell crash/restart, and daemon failure/orphan cleanup passed. The 50-launch frame counts were constant at 63,541 with one CPU and 63,537 with four CPUs. Fifteen host capability, ulib and rsh tests passed. Physical validation of the exact tagged v0.1.0 ISO remains outstanding.
+- On 2026-12-21 Ayaan reported that a live ISO reached Ring 3 `rsh` on both a desktop and a laptop, but neither accepted keyboard input. On the desktop, USB devices appeared unpowered. The tested ISO build was not identified by commit.
 
 ## Completed live userspace milestone (B1–B13)
 
@@ -22,25 +23,26 @@ Serix is developing toward a general-purpose operating system with a native capa
 | B6 | Hardlinked core utilities | Host-generated hardlinks verified in guest; runtime link/unlink accounting remains open. |
 | B7 | Opaque file/directory handles | Generation tokens and directory-relative lookup verified. |
 | B8 | Spawn args | Copied argv/envp and invoked-name dispatch. |
-| B9 | Descriptor inheritance | Explicit standard-stream inheritance, pipelines and output redirection implemented. General non-stdio descriptor inheritance and deep ext4 extent truncation remain open. |
+| B9 | Descriptor inheritance | Explicit standard-stream and additional descriptor mappings, pipelines and output redirection implemented. Deep ext4 extent truncation remains storage follow-up. |
 | B10 | Authorization | Central table, scoped executable grants, stale/denied syscall tests. |
 | B11 | Native ulib and rsh | In-tree shell and separate static utilities built against matching ABI. |
 | B12 | Process teardown | Reclaim inactive PML4/user frames, recycle stacks, failed spawn and orphan cleanup. Fixed 65,536-frame pool, shared-frame accounting pending. |
 | B13 | Processor state | Eager x87/SSE FXSAVE/FXRSTOR in each CPUContext, tested with distinct user patterns in prior validation. AVX/XSAVE and general migration pending. |
 
-## Next milestone: persistent userspace and hardware support
+B9 development validation (2026-12-21): the explicit descriptor mapping probe passed in QEMU, including inherited pipe data and EOF, rights attenuation, cursor sharing, closing either side independently and stale-token rejection. The ordinary BIOS and OVMF UEFI ISO reached rsh, and the full userland matrix passed, including malformed pipelines, failed stage launch, RAM and data-volume redirection, and recovery. Fifty launches on each of one and four CPUs held free-frame counts at 63,540 and 63,536 respectively. All 15 host tests passed.
+
+## Next milestone: usable bare-metal input and persistent userspace
 
 The order below keeps each change independently bootable and verifiable. No version number or delivery date is fixed yet.
 
-### 1. Descriptor inheritance and shell composition (B9)
+### 1. Bare-metal keyboard input (highest priority)
 
-Validated increment: selected child standard streams share the parent open-file cursor using independently derived rights and fixed startup slots. Pipelines close unused endpoints. RAM file truncation and new-file/append output are supported; truncation of deeper ext4 extent trees is pending.
+The current input driver receives legacy PS/2 scancodes. PCI enumeration identifies xHCI controllers, but Serix has no native USB host-controller driver or USB HID input path. The reported desktop USB and laptop keyboard failures make this the next milestone.
 
-- Define native spawn inheritance semantics for opaque handles, including independent slots/generations in the child, shared `OpenFile` references and offsets, and safe attenuation of rights. No parent token becomes valid merely because a slot number matches.
-- Install inherited standard streams before scheduling the child. Preserve direct init/daemon bootstrap assignments and scoped executable grants. Decide how explicit descriptor mappings/close behavior interact with existing spawn requests.
-- Ensure close and abort roll back reference ownership correctly. Last-reader/last-writer pipe semantics, EOF and failed child launch must be deterministic. Preserve parent handles if child setup fails.
-- Add rsh output redirection and pipelines through ordinary child execution. Test malformed pipelines, partial setup, read-only destinations, and rights denial.
-- Acceptance in QEMU: `ls /bin > /tmp/list`, `cat /tmp/list`, a pipeline with data and EOF, redirection to `/mnt`, denial on read-only root, and bounded frame/descriptor use over repeated command launches. Include shared cursor and generation-reuse checks.
+- Check ACPI legacy keyboard presence and i8042 initialization/routing on machines with PS/2-compatible keyboards. Record visible input-device detection and failure diagnostics on the framebuffer for machines without a serial console.
+- Implement xHCI firmware ownership handoff, controller reset, MMIO and DMA setup, power and reset of root ports, command/event rings, transfer rings, enumeration and device lifetime. Use bounded timeouts and preserve other boot paths when a controller fails.
+- Enumerate USB HID boot keyboards, read interrupt-IN reports, translate keys and modifiers, and feed the same input buffer used by Ring 3 rsh and recovery kshell. Add hub support and hotplug as needed for the physical machines. Investigate laptop I2C HID if neither USB nor i8042 exposes its internal keyboard.
+- Acceptance: QEMU Q35 with xHCI and a USB keyboard, with PS/2 input disabled, must accept a typed command at rsh. Preserve existing PS/2 input. Verify real desktop and laptop boots with actual keystrokes and command execution, followed by disconnect/reconnect testing.
 
 ### 2. Native persistent storage
 
@@ -50,13 +52,7 @@ Validated increment: selected child standard streams share the parent open-file 
 - Acceptance: QEMU NVMe disk read/write/readback across reboot, simultaneous VirtIO and NVMe operation with independent completion, invalid GPT rejection and a bounded timeout for failed I/O, followed by qualification on a physical device.
 - Ext4 work: validate journal replay, HTree behavior, malformed metadata and Linux image interoperability. Verify `e2fsck` on disposable fixtures before enabling broader write support. Add runtime hardlinks with correct inode accounting and zero-link reclamation.
 
-### 3. USB and input
-
-- xHCI controller discovery, command/event rings, transfer rings, enumeration and device lifetime.
-- USB HID keyboard support and input routing to the existing TTY, followed by hotplug and other HID classes.
-- Acceptance: live ISO can boot and accept typed commands with PS/2 absent when a supported USB keyboard is attached; disconnect/reconnect without kernel failure. QEMU fixtures first, real hardware matrix second.
-
-### 4. Follow-up kernel and service foundations
+### 3. Follow-up kernel and service foundations
 
 - Complete general allocator and shared-frame ownership, reclaim unused kernel stack pages, and wire safe SMP shootdown into operations that require cross-CPU invalidation.
 - Correct RFLAGS handling, cross-CPU wake/migration and process lookup, add concurrency stress tests, and track allocator/IPC lifetime beyond the live CLI.
@@ -67,12 +63,12 @@ Validated increment: selected child standard streams share the parent open-file 
 
 | Order | Work | Acceptance |
 |---|---|---|
-| 5 | General allocator and memory ownership; scheduler/IPC lifetime | Repeated alloc/free across CPUs, mapped-frame references survive aliases, acknowledged shootdown precedes reuse, stress exits without leaked frames/ports. |
-| 6 | Process table, wait across CPUs, exec image replacement, fork/clone and TLS | Child wait and parent/orphan recovery, independent process state or explicitly shared VM, correct descriptor lifetime and x87/SSE state. |
-| 7 | Signals/events, sleep/timers, clocks and libc-facing native ABI | Interrupted blocking calls, handler return, timeouts, thread synchronization, ABI tests; no kernel fault on invalid input. |
-| 8 | Ethernet (VirtIO-net reference then hardware), DMA safety, network stack | Packet Tx/Rx, ARP, IP, ICMP, UDP, TCP, DHCP, DNS, socket capabilities, loopback and integration tests. |
-| 9 | POSIX facade and dynamic loader, install/update and package tooling | Independent C/Rust programs, shared library loading and thread runtime, reproducible writable installation and recovery, basic package operations. |
-| 10 | Broader hardware and desktop | USB/input, power/thermal, display/GPU and audio, driver isolation, compositor, networking and development workflow with a published hardware matrix. |
+| 4 | General allocator and memory ownership; scheduler/IPC lifetime | Repeated alloc/free across CPUs, mapped-frame references survive aliases, acknowledged shootdown precedes reuse, stress exits without leaked frames/ports. |
+| 5 | Process table, wait across CPUs, exec image replacement, fork/clone and TLS | Child wait and parent/orphan recovery, independent process state or explicitly shared VM, correct descriptor lifetime and x87/SSE state. |
+| 6 | Signals/events, sleep/timers, clocks and libc-facing native ABI | Interrupted blocking calls, handler return, timeouts, thread synchronization, ABI tests; no kernel fault on invalid input. |
+| 7 | Ethernet (VirtIO-net reference then hardware), DMA safety, network stack | Packet Tx/Rx, ARP, IP, ICMP, UDP, TCP, DHCP, DNS, socket capabilities, loopback and integration tests. |
+| 8 | POSIX facade and dynamic loader, install/update and package tooling | Independent C/Rust programs, shared library loading and thread runtime, reproducible writable installation and recovery, basic package operations. |
+| 9 | Broader hardware and desktop | USB/input, power/thermal, display/GPU and audio, driver isolation, compositor, networking and development workflow with a published hardware matrix. |
 
 Keep each gate as a separately tested increment on `dev`. The release workflow remains tag-driven and version changes require an explicit release decision.
 
@@ -85,9 +81,9 @@ Keep each gate as a separately tested increment on `dev`. The release workflow r
 | 3 Scheduling/IPC/block | WFQ, priority inheritance, local run queues, port IPC, VirtIO multi-device, x87/SSE | SMP correctness/migration, shared completion fix, port lifetime, measured scheduling/IPC performance |
 | 4 Filesystem/storage | VFS mount table, FAT32 R/W implementation, ext2 bootstrap, ext4d proxy, primary GPT, optional data disk | Ext4 recovery/validation, hardlinks, unified cache/writeback, GPT robustness, native storage |
 | 5 LES | Policy snapshot, path matching, Ring 3 policyd, audit ring | Policy coverage/deny semantics, complete audit/accountability and interoperability |
-| 6 Capability enforcement | 31 protected native numbers at v0.1.0 plus the development output-open call, four unprotected, generation checks and scoped grants | Descriptor inheritance, fork/exec contracts, delegation/revocation stress and adversarial tests |
+| 6 Capability enforcement | 31 protected native numbers at v0.1.0 plus the development output-open call, four unprotected, generation checks and scoped grants | Fork/exec contracts, delegation/revocation stress and adversarial tests |
 | 7 Hardware | ACPI inventory, xAPIC/x2APIC, MP callbacks, IPI mailboxes, PCI BAR/MSI-X inventory, Q35 power | General interrupts/ACPI power, IOMMU isolation, NVMe, xHCI, physical compatibility matrix |
-| 8 Userspace | ISO-only Ring 3 init/rsh, argument and status propagation, bounded process lifecycle | Persistence, shell pipelines, native runtime expansion, install/update path |
+| 8 Userspace | ISO-only Ring 3 init/rsh, argument and status propagation, bounded process lifecycle | Persistence, native runtime expansion, install/update path |
 | 9 Networking | Planned | Ethernet driver, network stack, socket ABI, DHCP and DNS, network capability model |
 | 10 Tooling and performance | CI automated boot/userland checks, tagged ISO publication, serial/framebuffer diagnostics, GDB | Broader tests, performance baselines, fuzzing, crash reports, release qualification |
 

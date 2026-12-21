@@ -121,6 +121,30 @@ impl CapabilitySpace {
 		Some(slot_idx)
 	}
 
+	/* Initial explicit mappings reserve slots without changing existing authority. */
+	pub fn insert_initial_at(&mut self, index: usize, id: CapabilityId) -> Option<()> {
+		if !(8..64).contains(&index)
+			|| self
+				.slots
+				.get(index)
+				.is_some_and(|slot| slot.generation != 0)
+		{
+			return None;
+		}
+		self.slots
+			.resize_with(self.slots.len().max(index + 1), || Slot {
+				cap_id: None,
+				generation: 0,
+				close_on_exec: false,
+			});
+		self.slots[index] = Slot {
+			cap_id: Some(id),
+			generation: 1,
+			close_on_exec: false,
+		};
+		Some(())
+	}
+
 	/*
 	 * insert - Place a capability into the next available slot
 	 *

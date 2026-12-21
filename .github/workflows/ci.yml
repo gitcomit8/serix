@@ -65,6 +65,11 @@ jobs:
       - name: Check userland, recovery and respawn
         run: python3 scripts/userland-smoke.py
 
+      - name: Check explicit spawn descriptor inheritance
+        run: |
+          SERIX_TEST_GRANTS=1 make iso
+          python3 scripts/userland-smoke.py --inheritance-only
+
       - name: Upload boot log
         if: always()
         uses: actions/upload-artifact@v4

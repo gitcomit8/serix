@@ -341,7 +341,7 @@ pub fn spawn_user_process_args(
 ) -> Result<u64, &'static str> {
 	/* 1. Read ELF from VFS */
 	let inode = vfs::lookup_path(path).ok_or("spawn: path not found")?;
-	spawn_inode(inode, path, parent_id, argv, envp, &[None, None, None])
+	spawn_inode(inode, path, parent_id, argv, envp, &[None, None, None], &[])
 }
 
 /* Keep the shell off the run queue until init installs both search directories. */
@@ -413,6 +413,7 @@ pub fn spawn_inode(
 	argv: &[&str],
 	envp: &[&str],
 	streams: &[Option<(Arc<crate::fd::OpenFile>, capability::CapabilityRecord)>; 3],
+	files: &[crate::fd::InheritedFile],
 ) -> Result<u64, &'static str> {
 	if path == "/usr/bin/rsh" && STARTING.lock().is_some() {
 		return Err("shell launch pending");
@@ -580,12 +581,15 @@ pub fn spawn_inode(
 					Rights::READ | Rights::WRITE | Rights::SEEK,
 				)?;
 			}
-			*fs::ext4::DEVICES.lock() = volumes;
 		}
 		if init {
 			for port in [EXT4_REQ_PORT, EXT4_REPLY_BASE, 0x5000, 0x5001] {
 				grant_bootstrap_ipc(&mut tcb, port, Rights::SEND | Rights::RECV)?;
 			}
+		}
+		crate::fd::inherit_files(&tcb, files)?;
+		if volumes[0].is_some() {
+			*fs::ext4::DEVICES.lock() = volumes;
 		}
 		Ok(())
 	})();

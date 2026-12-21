@@ -309,3 +309,38 @@ pub fn inherit_stdio(
 	}
 	Ok(())
 }
+
+/* Selected non-stdio inheritance preserves cursors and creates new attenuated records. */
+pub struct InheritedFile {
+	pub slot: usize,
+	pub file: Arc<OpenFile>,
+	pub record: capability::CapabilityRecord,
+	pub rights: Rights,
+}
+
+pub fn inherit_files(child: &task::TaskCB, files: &[InheritedFile]) -> Result<(), &'static str> {
+	let mut space = child.cspace.lock();
+	let store = global_cap_store().lock();
+	for mapping in files {
+		let live = store.lookup(mapping.record.id).ok_or("descriptor closed")?;
+		if live.revoked || live.is_expired(apic::timer::ticks()) {
+			return Err("descriptor authority expired");
+		}
+		let derived = store
+			.delegate(&live, mapping.rights, 0)
+			.map_err(|_| "descriptor rights")?;
+		if space.insert_initial_at(mapping.slot, derived.id).is_none() {
+			store.remove(derived.id);
+			return Err("descriptor target unavailable");
+		}
+		FD_TABLE.lock().insert(
+			(child.id.0, mapping.slot as u64),
+			Arc::new(OpenFile {
+				inode: mapping.file.inode.clone(),
+				offset: mapping.file.offset.clone(),
+				cap_id: Some(derived.id),
+			}),
+		);
+	}
+	Ok(())
+}

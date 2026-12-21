@@ -5,12 +5,13 @@
 ### Added
 
 - Explicit spawn standard-stream inheritance with shared cursor and independent attenuated capabilities; shell pipelines, RAM and inline-extent ext4 output truncation, new-file redirection and append.
+- Explicit additional descriptor mappings in spawn, with attenuated rights, shared cursors, and independent child startup slots. Legacy spawn request sizes remain supported.
 - Strict GPT partition bounds and overlap rejection, retaining original GPT entry numbers, with validated backup metadata recovery.
 
 ### Documentation
 
 - Reconcile the v0.1.0 architecture, native ABI, boot flow, memory ownership, hardware and subsystem references with the released implementation and test evidence.
-- Document the `dev`-only workflow and the next milestone for descriptor inheritance, persistent storage and USB input.
+- Document the `dev`-only workflow, B9 descriptor inheritance, and bare-metal keyboard input as the next priority before native storage.
 
 ## [v0.1.0] - 2026-12-19
 

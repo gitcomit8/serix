@@ -63,6 +63,50 @@ extern "C" fn main(_: usize) -> ! {
 			.init(core::ptr::addr_of_mut!(STORAGE).cast(), 262144);
 	}
 
+	if option_env!("SERIX_TEST_GRANTS").is_some() {
+		let cap = ulib::CapabilityRef {
+			slot: 8,
+			generation: 1,
+		};
+		let mut magic = [0; 3];
+		assert_eq!(ulib::read(cap, &mut magic), 3);
+		assert_eq!(&magic, b"ELF");
+		assert_eq!(ulib::write(cap, b"x"), -2);
+		assert_eq!(ulib::serix_seek(cap, 0), -2);
+		assert_eq!(ulib::serix_close(cap), 0);
+		assert_eq!(ulib::read(cap, &mut magic) as isize, -9);
+		let alias = ulib::CapabilityRef {
+			slot: 9,
+			generation: 1,
+		};
+		assert_eq!(ulib::read(alias, &mut magic[..1]), 1);
+		assert_eq!(magic[0], 2);
+		assert_eq!(ulib::serix_close(alias), 0);
+		let transient = ulib::CapabilityRef {
+			slot: 10,
+			generation: 1,
+		};
+		assert_eq!(ulib::read(transient, &mut magic[..1]), 1);
+		assert_eq!(magic[0], 0x7f);
+		assert_eq!(ulib::serix_close(transient), 0);
+		let pipe = ulib::CapabilityRef {
+			slot: 11,
+			generation: 1,
+		};
+		assert_eq!(ulib::read(pipe, &mut magic), 3);
+		assert_eq!(&magic, b"abc");
+		assert_eq!(ulib::read(pipe, &mut magic), 0);
+		assert_eq!(ulib::serix_close(pipe), 0);
+		let reused = [0; 3]
+			.map(|_| ulib::Handle::result(ulib::serix_open(ulib::ROOT_CAP, "/bin/core")).unwrap());
+		assert_eq!(reused[2].cap().slot, 8);
+		assert_ne!(reused[2].cap().generation, 1);
+		assert_eq!(ulib::read(cap, &mut magic) as isize, -9);
+		for handle in reused {
+			assert_eq!(handle.close(), 0);
+		}
+		ulib::println!("[rsh] inherited descriptor verified");
+	}
 	ulib::println!("rsh - Serix shell");
 	ulib::println!("Type 'help' for available commands\n");
 

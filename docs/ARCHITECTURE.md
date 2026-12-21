@@ -61,7 +61,7 @@ The scheduler uses `CURRENT_TASKS` and a run queue per logical CPU, with a confi
 
 ## Security and native ABI
 
-The `SYSCALL` entry switches onto the task's kernel stack and dispatches native Serix numbers. Protected calls supply a capability slot and generation, and the dispatcher resolves rights and object identity before invoking an operation. A numeric port ID or file descriptor alone is insufficient to authorize a userspace operation. Open and duplicate return positive opaque tokens; stale generations are rejected. Init receives narrowly assigned service authority and delegates two executable directories to rsh. Ordinary children receive root lookup and standard streams. Development spawn requests can explicitly map three streams with independent capability records and shared open-file offsets. Filesystem access is additionally mediated by LES policy; unmatched snapshot rules currently default to allow. The policy model and audit infrastructure are experimental rather than production security guarantees.
+The `SYSCALL` entry switches onto the task's kernel stack and dispatches native Serix numbers. Protected calls supply a capability slot and generation, and the dispatcher resolves rights and object identity before invoking an operation. A numeric port ID or file descriptor alone is insufficient to authorize a userspace operation. Open and duplicate return positive opaque tokens; stale generations are rejected. Init receives narrowly assigned service authority and delegates two executable directories to rsh. Ordinary children receive root lookup and standard streams. Development spawn requests can explicitly map three streams and up to 16 additional descriptors with independent attenuated capability records and shared open-file offsets. Filesystem access is additionally mediated by LES policy; unmatched snapshot rules currently default to allow. The policy model and audit infrastructure are experimental rather than production security guarantees.
 
 See [kernel API](KERNEL_API.md) and [userland ABI](USERLAND.md) for arguments and rights. The Linux syscall ABI, POSIX compatibility layer, dynamic linker, `fork`, `execve`, signals and threading are future work.
 
@@ -75,4 +75,4 @@ The workspace has 22 members. Ring 0 libraries are `acpi`, `apic`, `capability`,
 
 ## Next work
 
-The [roadmap](ROADMAP.md) prioritizes descriptor inheritance, pipelines and redirection, persistent storage (NVMe and reliable ext4), USB/xHCI and HID. General Linux compatibility and a desktop are long-term goals in the [vision](../VISION.md).
+The [roadmap](ROADMAP.md) now prioritizes bare-metal keyboard input (USB/xHCI and HID, and laptop input diagnostics), followed by persistent storage (NVMe and reliable ext4). General Linux compatibility and a desktop are long-term goals in the [vision](../VISION.md).

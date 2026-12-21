@@ -668,15 +668,28 @@ extern "C" fn syscall_dispatcher(
 		}
 		SYS_SPAWN => {
 			let (dir, rights, _) = authorized.unwrap();
-			let mut req = [0u64; 9];
-			if !matches!(arg4, 48 | 72) {
+			let mut req = [0u64; 11];
+			if !matches!(arg4, 48 | 72 | 88) {
 				return ERRNO_EINVAL;
 			}
-			let bytes = unsafe { core::slice::from_raw_parts_mut(req.as_mut_ptr().cast(), arg4 as usize) };
+			let bytes =
+				unsafe { core::slice::from_raw_parts_mut(req.as_mut_ptr().cast(), arg4 as usize) };
 			if let Err(e) = copy_from_user(arg3, bytes) {
 				return e;
 			}
-			let [ptr, len, av, ac, ev, ec, stdin, stdout, stderr] = req;
+			let [
+				ptr,
+				len,
+				av,
+				ac,
+				ev,
+				ec,
+				stdin,
+				stdout,
+				stderr,
+				files_ptr,
+				files_len,
+			] = req;
 			let path = match copy_user_string(ptr, len as usize) {
 				Ok(p) => p,
 				Err(e) => return e,
@@ -712,23 +725,115 @@ extern "C" fn syscall_dispatcher(
 			let task = task::scheduler::current_task_arc().unwrap();
 			let space = task.lock().cspace.clone();
 			for (slot, token) in [stdin, stdout, stderr].into_iter().enumerate() {
-				if token == 0 { continue; }
-				let reference = capability::CapabilityRef::from_syscall(token as u32 as usize, (token >> 32) as u32);
-				let rights = if slot == 0 { Rights::READ } else { Rights::WRITE };
+				if token == 0 {
+					continue;
+				}
+				let reference = capability::CapabilityRef::from_syscall(
+					token as u32 as usize,
+					(token >> 32) as u32,
+				);
+				let rights = if slot == 0 {
+					Rights::READ
+				} else {
+					Rights::WRITE
+				};
 				let record = match {
 					let space = space.lock();
 					let store = capability::global_cap_store().lock();
-					authorize(&store, &space, tid, reference, SyscallAuthorization::Capability { rights }, apic::timer::ticks())
+					authorize(
+						&store,
+						&space,
+						tid,
+						reference,
+						SyscallAuthorization::Capability { rights },
+						apic::timer::ticks(),
+					)
 				} {
 					Ok(record) => record,
 					Err(error) => return deny(error),
 				};
-				let Some(file) = crate::fd::get(tid, token as u32 as u64) else { return deny(ERRNO_EBADF); };
-				if file.cap_id != Some(record.id) || !matches!(record.cap_type, capability::CapabilityType::Inode { ptr } if ptr == Arc::as_ptr(&file.inode) as *const () as u64) {
+				let Some(file) = crate::fd::get(tid, token as u32 as u64) else {
+					return deny(ERRNO_EBADF);
+				};
+				if file.cap_id != Some(record.id)
+					|| !matches!(record.cap_type, capability::CapabilityType::Inode { ptr } if ptr == Arc::as_ptr(&file.inode) as *const () as u64)
+				{
 					return deny(ERRNO_EBADF);
 				}
 				streams[slot] = Some((file, record));
 			}
+			if files_len > 16 {
+				return ERRNO_EINVAL;
+			}
+			let mut files = alloc::vec::Vec::new();
+			let allowed = Rights::READ
+				| Rights::WRITE
+				| Rights::SEEK
+				| Rights::DUP
+				| Rights::LOOKUP
+				| Rights::CREATE_OUTPUT;
+			let mut mappings = [[0u64; 3]; 16];
+			if files_len != 0 {
+				let bytes = unsafe {
+					core::slice::from_raw_parts_mut(
+						mappings.as_mut_ptr().cast(),
+						files_len as usize * 24,
+					)
+				};
+				if let Err(error) = copy_from_user(files_ptr, bytes) {
+					return error;
+				}
+			}
+			for &[token, slot, mask] in &mappings[..files_len as usize] {
+				if !(8..64).contains(&slot)
+					|| mask == 0
+					|| mask > u32::MAX as u64
+					|| !allowed.contains(Rights(mask as u32))
+					|| files
+						.iter()
+						.any(|f: &crate::fd::InheritedFile| f.slot == slot as usize)
+				{
+					return deny(ERRNO_EINVAL);
+				}
+				let requested = Rights(mask as u32);
+				let reference = capability::CapabilityRef::from_syscall(
+					token as u32 as usize,
+					(token >> 32) as u32,
+				);
+				let record = {
+					let space = space.lock();
+					let store = capability::global_cap_store().lock();
+					authorize(
+						&store,
+						&space,
+						tid,
+						reference,
+						SyscallAuthorization::Capability {
+							rights: requested | Rights::DUP,
+						},
+						apic::timer::ticks(),
+					)
+				};
+				let record = match record {
+					Ok(record) => record,
+					Err(error) => return deny(error),
+				};
+				let Some(file) = crate::fd::get(tid, token as u32 as u64) else {
+					return deny(ERRNO_EBADF);
+				};
+				if file.cap_id != Some(record.id)
+					|| !matches!(record.cap_type, capability::CapabilityType::Inode { ptr } if ptr == Arc::as_ptr(&file.inode) as *const () as u64)
+				{
+					return deny(ERRNO_EBADF);
+				}
+				files.push(crate::fd::InheritedFile {
+					slot: slot as usize,
+					file,
+					record,
+					rights: requested,
+				});
+			}
+
 			drop(space);
 			drop(task);
 			let argv: alloc::vec::Vec<_> = args.iter().map(String::as_str).collect();
@@ -748,6 +853,7 @@ extern "C" fn syscall_dispatcher(
 				&argv,
 				&envp,
 				&streams,
+				&files,
 			) {
 				Ok(child_id) => child_id,
 				Err(msg) => {

@@ -22,7 +22,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 1 | YIELD | — | yield, returns 0 |
 | 2 | GETPID | — | current task ID |
 | 3 | GETPPID | — | parent task ID |
-| 4 | SPAWN | SPAWN | request pointer, 48-byte legacy or 72-byte stream-mapping size; child PID |
+| 4 | SPAWN | SPAWN | request pointer, 48-byte legacy, 72-byte stream or 88-byte descriptor-mapping size; child PID |
 | 5 | WAIT | WAIT | PID (-1 for any), status pointer (or null), options (0/1); child PID or 0 |
 | 10 | OPEN | LOOKUP | path pointer, length; token |
 | 11 | CLOSE | live capability | close file slot, 0 |
@@ -63,7 +63,7 @@ Spawn takes six `u64` fields: `name_ptr`, `name_len`, `argv_ptr`, `argc`, `envp_
 
 The per-task C-space owns file handles. `kernel/src/fd.rs::OpenFile` holds an inode and shared cursor. Duplicating within a task shares the cursor. Replacement and close invalidate old generations. `open_at` and `opendir` accept single-child lookup from non-root directory capabilities. Root lookup normalizes paths across mounts. Directory entries are aligned to 8 bytes with `u64 ino`, `u64 off`, `u16 reclen`, `u8 type`, NUL-terminated name and padding; the offset tracks the next entry index. Rewind using seek(0). Shell cwd belongs to userspace.
 
-The 72-byte spawn request appends three 64-bit parent tokens for stdin/stdout/stderr. Child streams have fixed slots/generation 1 and independent attenuated capabilities sharing the underlying cursor. Zero keeps fresh stdio; legacy 48-byte requests keep the old behavior. The new ulib wrapper defaults to inheriting parent streams. Other file handles are not implicitly inherited, preventing unused pipe endpoints from surviving in children. General non-stdio inheritance and deep ext4 extent-tree truncation remain pending. OPEN_OUTPUT creates a new file or appends; truncation works on RAM and supported inline-extent ext4 files, and unsupported truncation fails. Use matching wrappers and verify capability rights instead of assuming POSIX file APIs.
+The 72-byte spawn request appends three 64-bit parent tokens for stdin/stdout/stderr. Child streams have fixed slots/generation 1 and independent attenuated capabilities sharing the underlying cursor. Zero keeps fresh stdio; legacy 48-byte requests keep the old behavior. The ulib wrapper defaults to inheriting parent streams. The 88-byte request appends two 64-bit words: pointer to the explicit file mapping array and entry count (at most 16). Each entry holds three 64-bit words: the source token, a unique child slot in 8–63, and a nonzero rights mask. The source must be a live inode descriptor with DUP and all requested rights. Allowed mapping rights are READ, WRITE, SEEK, DUP, LOOKUP and CREATE_OUTPUT. The child receives generation 1 at the selected startup slot, an independent attenuated capability and a shared inode and cursor. Closing either handle leaves the other usable, and subsequent reuse of the child slot rotates its generation. Explicit mappings reserve slots 0–7 for stdio and bootstrap grants. Invalid mappings fail spawn without publishing a child. Use `ulib::spawn_at_with_files` and `InheritFile` to request mappings. Only the selected handles are inherited; unused pipe endpoints can close normally. OPEN_OUTPUT creates a new file or appends; truncation works on RAM and supported inline-extent ext4 files, and unsupported truncation fails. Use matching wrappers and verify capability rights instead of assuming POSIX file APIs.
 
 ## IPC and mount ABI
 

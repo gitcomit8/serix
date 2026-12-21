@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import socket
+import sys
 import subprocess
 import tempfile
 import time
@@ -191,6 +192,11 @@ def test(work):
                 ("ls /bin > /tmp/list", "[reap]"), ("cat /tmp/list", "\ncore\n"),
                 ("echo hi >> /tmp/list", "[reap]"), ("cat /tmp/list", "\nhi\n"),
                 ("echo no > /bin/core", "output failed"),
+                ("echo hi | | cat", "empty pipeline stage"),
+                ("echo hi >", "expected output file"),
+                ("echo hi | missing", "[reap]"),
+                ("echo $?", "\n127\n"),
+                ("echo ready | cat | cat", "\nready\n"),
             ]
         commands += [("exit", "rsh exited 0, restarting")] * int(os.getenv("RESPAWNS", "0"))
         with socket.socket(socket.AF_UNIX) as mon:
@@ -259,6 +265,26 @@ def test(work):
     print("PASS daemon failure before readiness", flush=True)
 
 
+def test_inheritance(work):
+    # This mode requires an ISO built with SERIX_TEST_GRANTS=1.
+    with guest(work, []) as (expect, monitor):
+        boot = expect("rsh> ")
+        assert "[rsh] inherited descriptor verified" in boot
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.connect(str(monitor))
+            monitor_reply(mon)
+            keyboard(mon, "exit")
+            text = expect("rsh> ", 2)
+            assert "[init] inherited descriptor cursor verified" in text
+            assert text.count("[rsh] inherited descriptor verified") == 2
+    print("PASS explicit descriptor inheritance, rights, stale tokens and shared cursor", flush=True)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        test(Path(tmp))
+        if sys.argv[1:] == ["--inheritance-only"]:
+            test_inheritance(Path(tmp))
+        elif not sys.argv[1:]:
+            test(Path(tmp))
+        else:
+            raise SystemExit("usage: userland-smoke.py [--inheritance-only]")

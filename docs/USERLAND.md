@@ -48,7 +48,7 @@ These came from the design interview and are not open for reinterpretation here.
 | Shell | `/usr/bin/rsh` comes from the workspace crate `rsh/`. Set `RSH_BIN` to select a built ELF. |
 | Shell respawn | Always restart after exit or crash. |
 | Spawn rights | Shell may start programs only from `/bin` and `/usr/bin`. |
-| Descriptor inheritance | v0.1.0 uses fresh stdio; development spawn requests map selected standard streams with independent capabilities and shared offsets. |
+| Descriptor inheritance | v0.1.0 uses fresh stdio; development spawn requests map selected standard streams and explicit additional descriptors with independent capabilities and shared offsets. |
 | Exit status | POSIX wait-status encoding, code in bits 8–15. |
 | Capability enforcement | Full `authorization_for` table enforced before dispatch. |
 | Handle identity | Open returns an opaque `u64` token; the kernel validates generation internally (section 11, decision 1). |
@@ -189,7 +189,7 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 | Exit | `SYS_EXIT(0..255)`; parent receives wait-status, code in bits 8–15 |
 | Capability slots | 0 stdin, 1 stdout, 2 stderr, 3 root lookup for ordinary programs. Daemon slots are described in B10. |
 | Open handles | Returned as one opaque `u64` token, presented on every later call (section 11, decision 1) |
-| Descriptor inheritance | Legacy spawn gives fresh stdio. Extended spawn accepts three source tokens; other descriptors are not implicitly inherited. |
+| Descriptor inheritance | Legacy spawn gives fresh stdio. Extended spawn accepts three stream tokens and up to 16 explicit additional descriptor mappings. |
 | Stdio | fd 0 keyboard, fd 1 framebuffer console and serial, fd 2 serial |
 | cwd | None in the kernel. `rsh` holds an opendir handle and resolves relative paths itself |
 | Runtime | `ulib`-compatible ABI. `rsh` is built in this workspace against the same `ulib` |
@@ -362,20 +362,16 @@ The B10 request carries argv and envp. The kernel copies and checks the UTF-8 st
 
 **Not a v0.1.0 blocker** (demoted 2026-11-14). Only the redirect and pipe items need it; the acceptance session's core path does not.
 
-**Development state.** The extended spawn request maps selected parent standard streams to child slots 0–2 with new capabilities and shared cursor ownership. The legacy request still mints fresh console inodes. The shell uses this for pipelines and redirection. General non-stdio descriptor inheritance and deep ext4 extent-tree truncation remain open.
+**Development state.** The 72-byte spawn request maps selected parent standard streams to child slots 0–2. The 88-byte request also accepts up to 16 explicit file mappings to child slots 8–63. Both use independently authorized capabilities sharing inode and cursor ownership. The legacy request still mints fresh console inodes. The explicit mapping contract supersedes the original proposal to copy the complete descriptor table, preserving capability attenuation and deterministic pipe EOF.
 
-**Why it was a blocker.** The decision is all descriptors, shared `OpenFile`, so redirects, pipes, and descriptor passing work.
+- [x] Install selected descriptors before the child is scheduled, with independent authority and shared offsets.
+- [x] Release references on close, failed setup and exit; unused pipe endpoints close normally.
+- [x] Preserve bootstrap slots and reject duplicate destinations, stale source tokens and invalid rights.
+- [x] Pipe data between children and redirect output through inherited standard streams.
 
-**Work.**
+Deep ext4 extent-tree truncation remains storage follow-up work.
 
-- [ ] Copy the parent's fd table at spawn, incrementing `OpenFile` references.
-- [ ] Share offsets: parent and child see the same cursor for the same `OpenFile`.
-- [ ] Release the reference on close in either process; free at zero.
-- [ ] No close-on-spawn flag; document that a program may see descriptors it did not open.
-- [ ] Pipes: both ends inherited, with read/write end semantics preserved.
-- [ ] Rework `init_stdio` so it is only used for the first process (init) and when a parent genuinely has no stdio.
-
-**Done when.** `ls /bin > /tmp/list` writes the listing through an inherited descriptor, and a pipe to a child delivers data with a shared offset.
+The descriptor mapping probe is built with `SERIX_TEST_GRANTS=1 make iso` and run with `python3 scripts/userland-smoke.py --inheritance-only`. It checks duplicate and reserved targets, stale tokens, rights attenuation, sharing between child descriptors and parent, parent close before child execution, child close, generation reuse, and inherited non-stdio pipe data and EOF. Rebuild with ordinary `make iso` for the standard userland matrix and hardware ISO. On 2026-12-21 both the dedicated probe and ordinary QEMU matrix passed, with zero free-frame drift over 50 launches at one and four CPUs. The ordinary BIOS and OVMF UEFI boots and all 15 host tests also passed.
 
 ### B10 — Syscall authorization and delegation
 
@@ -474,7 +470,7 @@ Ordered for independently demonstrable checkpoints. Each step ends in a bootable
 | 9 | B12 address-space teardown | 5 | Bounded frames over fifty starts |
 | 10 | B9 inheritance, B6 hardlinks | 6 | Optional for v0.1.0 |
 
-The live shell exercises relative handles, scoped spawn, and bounded address-space teardown. Descriptor inheritance and writable-volume hardlink accounting remain follow-up work.
+The live shell exercises relative handles, scoped spawn, and bounded address-space teardown. Writable-volume hardlink accounting remains follow-up work.
 
 **Step 2 before step 3** is deliberate: `MS_RDONLY` is what keeps a wrong write from destroying the payload image during discovery testing.
 
