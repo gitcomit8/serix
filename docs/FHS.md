@@ -30,8 +30,10 @@ This design describes the proposed installed hierarchy.
 │   ├── <user>/        Personal user directory
 │   ├── config/
 │   │   └── <user>/    Per-user application configuration
-│   └── cache/
-│       └── <user>/    Per-user application caches
+│   ├── cache/
+│   │   └── <user>/    Per-user application caches
+│   └── data/
+│       └── <user>/    Persistent per-user application data
 ├── dev/               Device interfaces
 ├── proc/              Process and kernel information
 ├── state/
@@ -62,6 +64,7 @@ into `/apps/<application>`. For example:
 /etc/editor/
 /home/config/ayaan/editor/
 /home/cache/ayaan/editor/
+/home/data/ayaan/editor/
 /home/ayaan/
 ```
 
@@ -78,10 +81,10 @@ An executable's presence in `/ubin` does not itself grant privileged authority.
 The shell and service manager will need explicit executable-directory grants
 and launch policy appropriate to the new hierarchy.
 
-## Per-user application configuration and caches
+## Per-user application configuration, caches and data
 
-Ayaan selected separate per-user namespaces for application configuration and
-cache files:
+Ayaan selected separate per-user namespaces for application configuration,
+cache files and persistent application data:
 
 ```text
 /home/
@@ -92,7 +95,13 @@ cache files:
 │   │   └── browser/
 │   └── <other-user>/
 │       └── editor/
-└── cache/
+├── cache/
+│   ├── ayaan/
+│   │   ├── editor/
+│   │   └── browser/
+│   └── <other-user>/
+│       └── editor/
+└── data/
     ├── ayaan/
     │   ├── editor/
     │   └── browser/
@@ -101,17 +110,17 @@ cache files:
 ```
 
 The path conventions are `/home/config/$USER/<application>/` for persistent
-per-user configuration and `/home/cache/$USER/<application>/` for rebuildable
-per-user caches. `$USER` denotes the account name. Access to each user's
+per-user configuration, `/home/cache/$USER/<application>/` for rebuildable
+per-user caches, and `/home/data/$USER/<application>/` for durable application
+data such as databases and browser profiles. `$USER` denotes the account name. Access to each user's
 directories must be governed by the account identity and granted capabilities.
-The account naming rules must account for the reserved `config` and `cache`
+The account naming rules must account for the reserved `config`, `cache` and `data`
 directory names.
 
 ## Decisions still open
 
 - Whether `/ubin` stores package-owned executable files directly or contains
   links to executable files in package directories.
-- Per-user application data locations under `/home` (persistent data beyond configuration and rebuildable caches).
 - Administrator identity, user-managed installation locations and write authority.
 - Library compatibility, shared-library versioning and update transactions.
 - The primary installed filesystem format, volume partitioning, mount behavior
