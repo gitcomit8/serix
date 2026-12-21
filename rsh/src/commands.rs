@@ -50,6 +50,7 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 				state.cwd.0.close();
 				state.cwd = dir;
 				state.path = full;
+				state.set_variable("PWD".into(), state.path.clone());
 				0
 			} else {
 				let result = list(dir, ino);
@@ -61,19 +62,58 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 			let Some(path) = normalize(&state.path, &args[0]) else {
 				return 1;
 			};
-			run("cat", &[path])
+			run("cat", &[path], state)
 		}
-		"run" if !args.is_empty() => run(&args[0], &args[1..]),
-		_ => run(command, args),
+		"run" if !args.is_empty() => run(&args[0], &args[1..], state),
+		"export" | "unset" => {
+			if args.is_empty() && command == "export" {
+				for entry in state.environment() {
+					println!("{}", entry);
+				}
+				return 0;
+			}
+			if args.len() != 1 {
+				println!("usage: {} NAME", command);
+				return 2;
+			}
+			let name = &args[0];
+			let valid = name
+				.as_bytes()
+				.first()
+				.is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_');
+			if !valid
+				|| !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+				|| name == "PWD"
+			{
+				println!("invalid variable name");
+				return 2;
+			}
+			if command == "unset" {
+				state.exported.remove(name);
+				state.variables.remove(name);
+			} else if !state.variables.contains_key(name) {
+				println!("variable not set");
+				return 1;
+			} else if !state.exported.contains(name) && state.exported.len() >= 15 {
+				println!("environment full");
+				return 1;
+			} else {
+				state.exported.insert(name.clone());
+			}
+			0
+		}
+		_ => run(command, args, state),
 	}
 }
 
 /* run - Search only init's two delegated directories. */
-fn run(name: &str, args: &[String]) -> i32 {
+fn run(name: &str, args: &[String], state: &ShellState) -> i32 {
 	let mut argv = alloc::vec![name];
 	argv.extend(args.iter().map(String::as_str));
+	let environment = state.environment();
+	let envp: Vec<&str> = environment.iter().map(String::as_str).collect();
 	for dir in SEARCH_DIRS {
-		let pid = spawn_at(dir, name, &argv, &[]);
+		let pid = spawn_at(dir, name, &argv, &envp);
 		if pid > 0 {
 			let (child, status) = serix_wait(pid);
 			return if child == pid { status >> 8 } else { 1 };
@@ -183,6 +223,8 @@ pub fn execute_pipeline(input: &str, state: &mut ShellState) -> Option<i32> {
 		println!("empty pipeline stage");
 		return Some(2);
 	}
+	let environment = state.environment();
+	let envp: Vec<&str> = environment.iter().map(String::as_str).collect();
 	let mut output_handle = None;
 	if let Some((name, append)) = destination {
 		let Some(path) = normalize(&state.path, &name) else {
@@ -236,7 +278,7 @@ pub fn execute_pipeline(input: &str, state: &mut ShellState) -> Option<i32> {
 		let argv: Vec<&str> = cmd.iter().map(String::as_str).collect();
 		let mut pid = -3;
 		for dir in SEARCH_DIRS {
-			pid = spawn_at_with_stdio(dir, argv[0], &argv, &[], streams);
+			pid = spawn_at_with_stdio(dir, argv[0], &argv, &envp, streams);
 			if pid != -3 {
 				break;
 			}

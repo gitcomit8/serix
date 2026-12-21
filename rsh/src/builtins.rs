@@ -83,6 +83,8 @@ fn cmd_help() {
 	ulib::println!("  clear             - Clear the terminal screen");
 	ulib::println!("  exit [code]       - Exit the shell");
 	ulib::println!("  set VAR VALUE     - Set a shell variable");
+	ulib::println!("  export NAME / unset NAME - Manage child environment");
+	ulib::println!("  env, wc [FILE], true, false - External utilities");
 	ulib::println!("  get VAR           - Get the value of a shell variable");
 	ulib::println!("  if COND CMD       - Execute command if condition is true (non-empty)");
 	ulib::println!("  repeat N CMD      - Repeat a command N times");
@@ -151,6 +153,10 @@ fn cmd_set(args: &[String], state: &mut ShellState) {
 		return;
 	}
 	let var_name = args[0].clone();
+	if var_name == "PWD" {
+		ulib::println!("PWD is managed by cd");
+		return;
+	}
 	let value = args[1..].join(" ");
 	state.set_variable(var_name, value);
 }

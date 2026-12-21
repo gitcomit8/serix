@@ -35,10 +35,69 @@ fn list(cap: CapabilityRef, show_ino: bool) {
 			if show_ino {
 				print!("{} ", u64::from_le_bytes(entries[..8].try_into().unwrap()));
 			}
-			write(STDOUT_CAP, name);
+			output(name);
 			println!();
 			entries = &entries[len..];
 		}
+	}
+}
+
+/* Open a file relative to the caller's working-directory hint. */
+fn open_input(path: Option<&str>) -> CapabilityRef {
+	let Some(path) = path else { return STDIN_CAP };
+	let Some(full) = paths::normalize(getenv("PWD").unwrap_or("/"), path) else {
+		println!("{}: invalid path", path);
+		exit(1);
+	};
+	match Handle::result(serix_open(ROOT_CAP, &full)) {
+		Ok(handle) => handle.cap(),
+		Err(_) => {
+			println!("{}: not found", path);
+			exit(1);
+		}
+	}
+}
+
+fn output(mut bytes: &[u8]) {
+	while !bytes.is_empty() {
+		let written = write(STDOUT_CAP, bytes);
+		if written <= 0 || written as usize > bytes.len() {
+			exit(1);
+		}
+		bytes = &bytes[written as usize..];
+	}
+}
+
+/* Process a byte stream in bounded chunks, keeping word state across blocks. */
+fn stream(cap: CapabilityRef, count: bool) {
+	let mut buf = [0; 512];
+	let (mut lines, mut words, mut bytes) = (0u64, 0u64, 0u64);
+	let mut in_word = false;
+	loop {
+		let n = read(cap, &mut buf);
+		if n > buf.len() {
+			exit(1);
+		}
+		if n == 0 {
+			break;
+		}
+		if count {
+			bytes += n as u64;
+			for &byte in &buf[..n] {
+				lines += (byte == b'\n') as u64;
+				if byte.is_ascii_whitespace() {
+					in_word = false;
+				} else if !in_word {
+					words += 1;
+					in_word = true;
+				}
+			}
+		} else {
+			output(&buf[..n]);
+		}
+	}
+	if count {
+		println!("{} {} {}", lines, words, bytes);
 	}
 }
 
@@ -50,40 +109,37 @@ extern "C" fn main(rsp: usize) -> ! {
 		"echo" => {
 			for i in 1..argc() {
 				if i > 1 {
-					print!(" ");
+					output(b" ");
 				}
-				print!("{}", argument(i).unwrap());
+				output(argument(i).unwrap().as_bytes());
 			}
-			println!();
+			output(b"\n");
 		}
-		"ls" | "cat" => {
-			let show_ino = name == "ls" && argument(1) == Some("-i");
-			let path = argument(if show_ino { 2 } else { 1 });
-			let cap = if name == "cat" && path.is_none() {
-				STDIN_CAP
-			} else {
-				let path = path.unwrap_or("/");
-				let fd = serix_open(ROOT_CAP, path);
-				if fd < 0 { println!("{}: not found", path); exit(1); }
-				Handle::result(fd).unwrap().cap()
-			};
-			if name == "ls" {
-				list(cap, show_ino);
-			} else {
-				let mut buf = [0; 512];
-				loop {
-					let n = read(cap, &mut buf);
-					if n > buf.len() {
-						exit(1);
-					}
-					if n == 0 {
-						break;
-					}
-					write(STDOUT_CAP, &buf[..n]);
-				}
+		"env" => {
+			for index in 0..64 {
+				let Some(entry) = env(index) else { break };
+				output(entry);
+				output(b"\n");
 			}
 		}
-		_ => println!("core: invoke as ls, cat or echo"),
+		"true" => exit(0),
+		"false" => exit(1),
+		"ls" => {
+			let show_ino = argument(1) == Some("-i");
+			let path = argument(if show_ino { 2 } else { 1 }).unwrap_or(".");
+			list(open_input(Some(path)), show_ino);
+		}
+		"cat" | "wc" => {
+			if argc() > 2 {
+				println!("usage: {} [FILE]", name);
+				exit(2);
+			}
+			stream(open_input(argument(1)), name == "wc");
+		}
+		_ => {
+			println!("core: invoke as ls, cat, echo, env, wc, true or false");
+			exit(2);
+		}
 	}
 	exit(0)
 }

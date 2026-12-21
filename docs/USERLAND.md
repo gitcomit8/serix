@@ -395,7 +395,9 @@ Port creation requires CONTROL, writes a slot and generation pair to the output 
 
 ### B11 — `ulib` and the `rsh` contract
 
-The workspace shell uses `../ulib` for entry, arguments, I/O, directory handles, spawn and wait. RSH uses a reclaiming heap for persistent shell state and keeps 64 history lines. The fallback shell uses a resettable bump allocator. The entry shim forwards the initial stack pointer. Programs that need argv call `capture_args`.
+The workspace shell uses `../ulib` for entry, arguments, I/O, directory handles, spawn and wait. RSH uses a reclaiming heap for persistent shell state and keeps 64 history lines. The fallback shell uses a resettable bump allocator. The entry shim forwards the initial stack pointer. Programs that need argv or envp call `capture_args`. The `ulib::env(index)` and `getenv(name)` accessors borrow initial environment entries. `rsh` maintains local variables with `set`, marks existing variables for inheritance with `export NAME`, and removes them with `unset NAME`. The exported environment is copied for each external launch and pipeline stage. The shell supplies its current absolute PWD automatically, leaving up to 15 exported variables within ulib's 16-entry request limit. PWD is a path hint used by the shared `ulib::paths` normalizer; a child still uses capability-checked lookup to open files.
+
+The live coreutils executable now provides `env`, `wc`, `true` and `false` through additional hardlinks. `wc [FILE]` prints line, word and byte counts using bounded streaming reads; with no file it reads stdin. Relative file arguments work for both foreground execution and pipeline stages. The shell's current directory remains userspace-managed.
 
 ### B12 — Lifecycle and reclamation
 
@@ -428,7 +430,7 @@ root=$PWD
 toolchain=$(rustup show active-toolchain | cut -d' ' -f1)
 (cd /tmp && cargo +"$toolchain" test --lib --manifest-path "$root/Cargo.toml" \
     --target x86_64-unknown-linux-gnu -p capability -p ulib -p vfs)
-rustc --edition 2024 --test rsh/src/paths.rs -o /tmp/rsh-paths
+rustc --edition 2024 --test ulib/src/paths.rs -o /tmp/rsh-paths
 /tmp/rsh-paths
 rustc --edition 2024 --test rsh/src/tokenizer.rs -o /tmp/rsh-tokens
 /tmp/rsh-tokens

@@ -8,6 +8,7 @@
 - Explicit additional descriptor mappings in spawn, with attenuated rights, shared cursors, and independent child startup slots. Legacy spawn request sizes remain supported.
 - Strict GPT partition bounds and overlap rejection, retaining original GPT entry numbers, with validated backup metadata recovery.
 
+- Native userspace environment access, explicit shell exports and current directory propagation, shared path resolution, and `env`, `wc`, `true` and `false` utilities.
 - Native xHCI controller initialization, ownership handoff, DMA rings, root-port power and directly attached USB boot keyboard input with hotplug.
 - ACPI-aware i8042 initialization after USB firmware handoff, MADT IRQ1 routing to the actual BSP and polling fallback for legacy keyboards.
 - ACPI PM timer hardware deadlines for USB port power, reset recovery and command completion, with a visible boot keyboard status summary.

@@ -26,7 +26,7 @@ use core::panic::PanicInfo;
 
 mod builtins;
 mod commands;
-mod paths;
+use ulib::paths;
 
 #[global_allocator]
 static HEAP: linked_list_allocator::LockedHeap = linked_list_allocator::LockedHeap::empty();

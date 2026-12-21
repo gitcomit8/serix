@@ -8,7 +8,7 @@
  */
 
 extern crate alloc;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -17,6 +17,7 @@ pub struct ShellState {
 	pub path: String,
 	pub status: i32,
 	pub variables: BTreeMap<String, String>,
+	pub exported: BTreeSet<String>,
 	pub history: Vec<String>,
 }
 
@@ -26,9 +27,21 @@ impl ShellState {
 			cwd,
 			path: "/".into(),
 			status: 0,
-			variables: BTreeMap::from([("?".into(), "0".into())]),
+			variables: BTreeMap::from([("?".into(), "0".into()), ("PWD".into(), "/".into())]),
+			exported: BTreeSet::new(),
 			history: Vec::new(),
 		}
+	}
+
+	/* PWD is a path hint for children; root lookup still requires capability authority. */
+	pub fn environment(&self) -> Vec<String> {
+		let mut entries = alloc::vec![alloc::format!("PWD={}", self.path)];
+		entries.extend(self.exported.iter().filter_map(|name| {
+			self.variables
+				.get(name)
+				.map(|value| alloc::format!("{}={}", name, value))
+		}));
+		entries
 	}
 
 	/* set_variable - Insert or overwrite a shell variable */

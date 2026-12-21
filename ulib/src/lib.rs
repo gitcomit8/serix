@@ -5,6 +5,7 @@ use core::arch::asm;
 pub mod fmt;
 pub mod heap;
 pub mod io;
+pub mod paths;
 
 /*
  * Serix System Call Numbers
@@ -604,14 +605,53 @@ pub fn arg(index: usize) -> Option<&'static [u8]> {
 	if rsp == 0 || index >= argc() {
 		return None;
 	}
-	unsafe {
-		let ptr = *((rsp + 8 + index * 8) as *const u64) as *const u8;
-		let mut len = 0usize;
-		while len < 4096 && *ptr.add(len) != 0 {
-			len += 1;
-		}
-		Some(core::slice::from_raw_parts(ptr, len))
+	unsafe { startup_string(*((rsp + 8 + index * 8) as *const usize)) }
+}
+
+/* Borrow a NUL-terminated string from the kernel's bounded startup block. */
+unsafe fn startup_string(address: usize) -> Option<&'static [u8]> {
+	if address == 0 {
+		return None;
 	}
+	let ptr = address as *const u8;
+	for len in 0..8192 {
+		if unsafe { *ptr.add(len) } == 0 {
+			return Some(unsafe { core::slice::from_raw_parts(ptr, len) });
+		}
+	}
+	None
+}
+
+/* env - Read one environment entry from the initial stack. */
+pub fn env(index: usize) -> Option<&'static [u8]> {
+	let rsp = ARGS_RSP.load(core::sync::atomic::Ordering::Relaxed);
+	if rsp == 0 || index >= 64 {
+		return None;
+	}
+	let entries = (rsp as *const usize).wrapping_add(argc() + 2);
+	for i in 0..=index {
+		let address = unsafe { *entries.add(i) };
+		if address == 0 {
+			return None;
+		}
+		if i == index {
+			return unsafe { startup_string(address) };
+		}
+	}
+	None
+}
+
+/* getenv - Read a named value from the initial environment. */
+pub fn getenv(name: &str) -> Option<&'static str> {
+	for index in 0..64 {
+		let entry = core::str::from_utf8(env(index)?).ok()?;
+		if let Some((key, value)) = entry.split_once('=') {
+			if key == name {
+				return Some(value);
+			}
+		}
+	}
+	None
 }
 
 /*

@@ -31,9 +31,16 @@ Serix is developing toward a general-purpose operating system with a native capa
 
 B9 development validation (2026-12-21): the explicit descriptor mapping probe passed in QEMU, including inherited pipe data and EOF, rights attenuation, cursor sharing, closing either side independently and stale-token rejection. The ordinary BIOS and OVMF UEFI ISO reached rsh, and the full userland matrix passed, including malformed pipelines, failed stage launch, RAM and data-volume redirection, and recovery. Fifty launches on each of one and four CPUs held free-frame counts at 63,540 and 63,536 respectively. All 15 host tests passed.
 
-## Next milestone: usable bare-metal input and persistent userspace
+## Next milestone: native userspace expansion and filesystem design
 
-The order below keeps each change independently bootable and verifiable. No version number or delivery date is fixed yet.
+The maintainer selected native userspace expansion as the next development priority on 2026-12-21, followed by filesystem reliability and discussion of the installed filesystem hierarchy. Keep each increment independently bootable and verifiable.
+
+### Active development: userspace runtime
+
+- Implemented environment access in ulib, explicit shell exports, working-directory hints and additional stream utilities. QEMU verified exported variables in children and pipeline stages, relative file lookup, stream counts and exit status. Fifty launches on one and four CPUs held free-frame counts at 63,534 and 63,530 respectively.
+- Extend native process management with nonblocking waits, background child management and a capability-aware exec replacement contract; establish independent process memory ownership before fork/clone and TLS.
+- Expand clocks, timers, events and signals, then the native runtime and application build workflow.
+- Discuss the system hierarchy (immutable system, configuration, user data, runtime state, package ownership and mount policy) with the maintainer before choosing or changing on-disk paths. Filesystem reliability and persistent storage follow the userspace increment.
 
 ### 1. Bare-metal keyboard input (initial hardware acceptance passed)
 

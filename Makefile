@@ -175,7 +175,7 @@ payload: ext4d policyd init rsh
 	cp target/x86_64-unknown-none/release/policyd $(PAYLOAD_STAGE)/root/sbin/policyd
 	cp $(RSH_BIN) $(PAYLOAD_STAGE)/root/usr/bin/rsh
 	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/bin/core
-	for name in ls cat echo; do ln $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/bin/$$name; done
+	for name in ls cat echo env wc true false; do ln $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/bin/$$name; done
 	cp $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/usr/bin/hello
 	mkdir -p $(PAYLOAD_STAGE)/root/boot $(PAYLOAD_STAGE)/root/dev $(PAYLOAD_STAGE)/root/proc $(PAYLOAD_STAGE)/root/root
 	cp payload/userland/etc/serix/policy.toml $(PAYLOAD_STAGE)/root/etc/serix/
