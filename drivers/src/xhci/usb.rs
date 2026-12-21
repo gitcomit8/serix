@@ -181,7 +181,7 @@ fn parse_keyboard(device: &Device, length: usize) -> Option<KeyboardConfig> {
 
 impl Controller {
 	/* xHCI Supported Protocol capability identifies each root port's slot type. */
-	fn slot_type(&self, port: u8) -> u32 {
+	fn port_protocol(&self, port: u8) -> (u32, u8) {
 		let mut offset = self.regs.ext;
 		for _ in 0..256 {
 			if offset == 0 || offset + 4 > self.regs.size {
@@ -193,7 +193,7 @@ impl Controller {
 				let first = (ports & 0xff) as u8;
 				let count = ((ports >> 8) & 0xff) as u8;
 				if port >= first && (port - first) < count {
-					return self.regs.read(offset + 12) & 0x1f;
+					return (self.regs.read(offset + 12) & 0x1f, (header >> 24) as u8);
 				}
 			}
 			let next = ((header >> 8) & 0xff) as usize * 4;
@@ -202,7 +202,7 @@ impl Controller {
 			}
 			offset += next;
 		}
-		0
+		(0, 0)
 	}
 
 	fn port_status(&self, port: u8) -> u32 {
@@ -211,21 +211,28 @@ impl Controller {
 
 	/* USB2 root ports require reset before enabling a device slot. */
 	fn reset_port(&self, port: u8) -> Result<u8, &'static str> {
+		delay_ms(100);
 		let status = self.port_status(port);
 		if status & PORT_CONNECTED == 0 {
 			return Err("port disconnected");
 		}
 		self.regs.port_write(port, status & PORT_CHANGES);
-		if status & PORT_ENABLED == 0 {
-			self.regs.port_write(port, PORT_RESET);
-			if !wait_for(|| {
-				let status = self.port_status(port);
-				status & PORT_RESET == 0 && status & PORT_ENABLED != 0
-			}) {
-				return Err("port reset timeout");
-			}
+		if self.port_protocol(port).1 >= 3 || (status >> 10) & 0xf > 3 {
+			return Err("unsupported SuperSpeed port");
 		}
+		// Reset even an already-enabled USB2 port: firmware may have assigned an address.
+		self.regs.port_write(port, PORT_RESET);
+		if !wait_for(|| {
+			let status = self.port_status(port);
+			status & PORT_RESET == 0 && status & PORT_ENABLED != 0
+		}) {
+			return Err("port reset timeout");
+		}
+		delay_ms(10);
 		let status = self.port_status(port);
+		if status & (PORT_CONNECTED | PORT_ENABLED) != (PORT_CONNECTED | PORT_ENABLED) {
+			return Err("port disconnected during reset");
+		}
 		self.regs.port_write(port, status & PORT_CHANGES);
 		let speed = ((status >> 10) & 0xf) as u8;
 		if !(1..=3).contains(&speed) {
@@ -324,7 +331,7 @@ impl Controller {
 			.command(Trb {
 				parameter: 0,
 				status: 0,
-				control: (ENABLE_SLOT << 10) | (self.slot_type(device.port) << 16),
+				control: (ENABLE_SLOT << 10) | (self.port_protocol(device.port).0 << 16),
 			})?
 			.control
 			>> 24) as u8;

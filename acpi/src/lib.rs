@@ -324,10 +324,27 @@ pub fn parse_fadt(table: Sdt<'_>) -> Result<Fadt, Error> {
 		None
 	};
 	let reset_value = if b.len() > 92 { Some(b[92]) } else { None };
+	let flags = le32(b, 76)?;
+	let pm_timer = if flags & (1 << 20) != 0 {
+		None
+	} else {
+		// ACPI FADT PM_TMR_BLK and optional X_PM_TMR_BLK, system I/O only.
+		let legacy = if b[55] == 4 { le32(b, 40)? as u64 } else { 0 };
+		let address = if b.len() >= 184 && b[172] == 1 && b[174] == 0
+			&& matches!(b[173], 24 | 32)
+		{
+			let extended = le64(b, 176)?;
+			if extended != 0 { extended } else { legacy }
+		} else {
+			legacy
+		};
+		(1..=0xfffc).contains(&address).then_some((address as u16, flags & (1 << 8) != 0))
+	};
 	Ok(Fadt {
 		pm1a_control_block: le32(b, 28)?,
 		pm1a_control_length: b[53],
 		i8042: if table.revision >= 3 { Some(le16(b, 73)? & 2 != 0) } else { None },
+		pm_timer,
 		reset_register: reset,
 		reset_value,
 	})
@@ -339,6 +356,8 @@ pub struct Fadt {
 	pub pm1a_control_length: u8,
 	/// ACPI 2.0+ IA-PC Boot Architecture 8042 flag (absent on ACPI 1.0).
 	pub i8042: Option<bool>,
+	/// Valid ACPI PM timer I/O port and 32-bit-width flag.
+	pub pm_timer: Option<(u16, bool)>,
 	pub reset_register: Option<GenericAddress>,
 	pub reset_value: Option<u8>,
 }
@@ -486,8 +505,12 @@ mod tests {
 		modern.revision = 3;
 		assert_eq!(parse_fadt(modern).unwrap().i8042, Some(false));
 		body[73] = 2;
+		body[40..44].copy_from_slice(&0x608u32.to_le_bytes());
+		body[55] = 4;
+		body[76..80].copy_from_slice(&(1u32 << 8).to_le_bytes());
 		modern.body = &body;
 		assert_eq!(parse_fadt(modern).unwrap().i8042, Some(true));
+		assert_eq!(parse_fadt(modern).unwrap().pm_timer, Some((0x608, true)));
 
 		let root_bytes = sdt(b"XSDT", &0u64.to_le_bytes());
 		let bad_root = Sdt::parse(&root_bytes, None).unwrap();

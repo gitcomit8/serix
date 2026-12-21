@@ -71,6 +71,10 @@ pub unsafe fn discover(mmap: &MemoryMapRequest, hhdm_offset: u64) -> Option<Plat
 						if let Some(present) = fadt.i8042 {
 							LEGACY_KEYBOARD.call_once(|| present);
 						}
+						if let Some((port, wide)) = fadt.pm_timer {
+							let ready = hal::acpi_time::initialize(port, wide);
+							serial_println!("[ACPI] PM timer port={:#x} available={}", port, ready);
+						}
 						crate::power::init(fadt);
 						serial_println!("[ACPI] validated FADT: PM1a control {:#x}, reset register {}",
 							fadt.pm1a_control_block, fadt.reset_register.is_some());

@@ -30,19 +30,37 @@ const EVENT_COMMAND: u32 = 33;
 static PENDING: Mutex<Vec<Registers>> = Mutex::new(Vec::new());
 static CONTROLLERS: Mutex<Vec<Controller>> = Mutex::new(Vec::new());
 
-/* Bounded even when the LAPIC timer is absent or locally masked. */
+/* A firmware PM timer avoids deadlines that shrink as more CPUs boot. */
 fn wait_for(mut condition: impl FnMut() -> bool) -> bool {
-	let start = apic::timer::ticks();
-	for _ in 0..20_000_000 {
+	let deadline = hal::acpi_time::Deadline::after_ms(2000);
+	for iteration in 0..50_000_000 {
 		if condition() {
 			return true;
 		}
-		if apic::timer::ticks().wrapping_sub(start) >= 1250 {
+		if iteration % 128 == 0 && deadline.as_ref().is_some_and(|timer| timer.expired()) {
 			break;
 		}
 		core::hint::spin_loop();
 	}
 	false
+}
+
+/* Use the PM timer for USB power/debounce/reset recovery delays when available. */
+fn delay_ms(ms: u32) {
+	let deadline = hal::acpi_time::Deadline::after_ms(ms);
+	let start = apic::timer::ticks();
+	for iteration in 0..20_000_000 {
+		if iteration % 128 == 0 {
+			let elapsed = deadline.as_ref().map_or_else(
+				|| apic::timer::ticks().wrapping_sub(start) >= ms as u64 * 10,
+				|timer| timer.expired(),
+			);
+			if elapsed {
+				return;
+			}
+		}
+		core::hint::spin_loop();
+	}
 }
 
 #[derive(Clone, Copy)]
@@ -460,8 +478,7 @@ pub fn start() {
 	for regs in core::mem::take(&mut *PENDING.lock()) {
 		match Controller::new(regs) {
 			Ok(mut controller) => {
-				let before = apic::timer::ticks();
-				wait_for(|| apic::timer::ticks().wrapping_sub(before) >= 128);
+				delay_ms(100);
 				let powered = (1..=regs.ports)
 					.filter(|&port| regs.read(regs.port(port)) & PORT_POWER != 0)
 					.count();
