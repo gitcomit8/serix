@@ -92,6 +92,17 @@ An executable's presence in `/ubin` does not itself grant privileged authority.
 The shell and service manager will need explicit executable-directory grants
 and launch policy appropriate to the new hierarchy.
 
+## Package distribution
+
+Ayaan selected decentralized, signed, content-addressed packages, with an
+optional official Serix catalog for discovery. Independent publishers may
+distribute packages through their own repositories. Signed manifests describe
+file content, compatible dependencies and requested capabilities. Identical
+downloadable content is identified by digest and can be reused by the package
+manager. This complements the shared installed-library model and actual files
+in `/ubin`. Publisher trust roots, manifest encoding and catalog protocols
+remain implementation design work.
+
 ## Per-user application configuration, caches and data
 
 Ayaan selected separate per-user namespaces for application configuration,
@@ -141,7 +152,10 @@ directory names.
 - Encryption is deferred.
 - `/tmp` is disk-backed on an installed system. `/ramfs` is RAM-backed and
   allocates memory as files grow, subject to a limit derived from installed
-  usable RAM. Its exact formula and accounting rules remain open.
+  usable RAM. The accepted default limit is usable installed RAM divided by
+  eight (12.5%), configurable by an administrator. Memory is allocated on
+  demand, and allocations remain constrained by actual available memory.
+  Quota accounting and pressure behavior still need implementation design.
 - Native permissions are entirely capability-based, with elevated users
   exercising administrative control. The POSIX environment is the place for
   legacy Unix paths and compatibility permissions.
@@ -153,8 +167,8 @@ directory names.
 
 - Default application isolation and the user-facing process for granting access
   to personal files and other resources.
-- Package distribution and discovery, including trust and source configuration.
-- The RAM filesystem capacity formula, quota accounting and low-memory behavior.
+- Package publisher trust and source configuration, manifest format and catalog protocol.
+- RAM filesystem quota accounting and low-memory behavior.
 - Library compatibility and dependency identity, transaction recovery protocol,
   persistent capability metadata, volume policy, and migration from the live ISO
   layout.
