@@ -200,6 +200,8 @@ pub extern "C" fn _start() -> ! {
 		init::smp::init_smp();
 	}
 
+	drivers::xhci::start();
+
 	graphics::kprintln!("Timer: LAPIC ~625 Hz started");
 	graphics::kprintln!("");
 	graphics::kprintln!("Serix OS v{} ready.", VERSION);

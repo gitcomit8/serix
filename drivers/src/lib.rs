@@ -15,3 +15,4 @@ pub mod console;
 pub mod pci;
 pub mod virtio;
 pub mod virtqueue;
+pub mod xhci;

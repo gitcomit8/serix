@@ -43,7 +43,7 @@ The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define 
 
 | Subsystem | Source | Current contract |
 |---|---|---|
-| Hardware discovery | `acpi`, `drivers/src/pci.rs` | Decode ACPI MADT/FADT/DMAR, enumerate PCI and inspect BAR/MSI-X metadata. NVMe and xHCI inventory exists without operational drivers. |
+| Hardware discovery | `acpi`, `drivers/src/pci.rs` | Decode ACPI MADT/FADT/DMAR, enumerate PCI and inspect BAR/MSI-X metadata. NVMe inventory exists. The initial xHCI driver starts controllers, verifies command completion and powers root ports. |
 | Interrupts | `idt`, `apic`, `hal` | IDT exceptions, xAPIC/x2APIC access, I/O APIC routing, LAPIC timer and acknowledged IPI mailboxes. |
 | Memory | `memory`, `loader`, `kernel/src/process.rs` | Boot frame reuse, fixed kernel heap, shared high-half mappings, user PML4 per static ELF, stack recycling and teardown. |
 | Scheduler | `task` | Local run queues, logical CPU IDs, WFQ, blocking and preemption, eager x87/SSE state. General task migration remains unvalidated. |
