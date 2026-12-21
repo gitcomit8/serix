@@ -8,6 +8,7 @@ Current release [v0.1.0](https://github.com/gitcomit8/serix/releases/tag/v0.1.0)
 - [Architecture](ARCHITECTURE.md) — subsystem and privilege boundaries.
 - [Boot process](BOOT_PROCESS.md) — firmware through init and recovery.
 - [Memory layout](MEMORY_LAYOUT.md) — virtual regions, allocation and task cleanup.
+- [Published application ABI](ABI.md) — experimental native `dev` ABI reference (36 syscalls, startup layout, handles and spawn).
 - [Native kernel and user API](KERNEL_API.md) — capability arguments, 35 syscall numbers and return values.
 - [Userland](USERLAND.md) — live disk layout, services, scope of the ABI and acceptance results.
 - [Filesystem hierarchy design](FHS.md) — proposed installed system and shared application package layout.
