@@ -49,10 +49,32 @@ keyboard model, BIOS/UEFI version and boot mode.
 
 | Machine | Input path | Action | Result |
 |---|---|---|---|
-| Desktop | USB keyboard directly connected to a motherboard port | Cold boot, type and execute commands | Pending |
+| Desktop | USB keyboard | Boot and keyboard input | Passed on some ports (maintainer report) |
 | Desktop | Same keyboard, unplug and reconnect | Execute another command | Pending |
-| Laptop | Built-in keyboard | Cold boot and execute commands | Pending |
+| Laptop | Built-in keyboard | Boot and keyboard input | Passed (maintainer report and boot transcription) |
 | Laptop | External USB keyboard directly attached | Repeat boot and reconnect checks | Pending |
+
+### Maintainer results (2026-12-21)
+
+Ayaan reported that keyboard input worked perfectly on the laptop and worked
+on some desktop USB ports. The desktop result is a verbal report. The laptop
+evidence includes an AI-generated transcription of a photograph from the
+development ISO boot, so individual transcribed register values have not been
+independently verified. The exact ISO hash and hardware models were not supplied.
+
+The laptop reached `rsh` with 14 logical CPUs and two xHCI controllers reporting
+5/5 and 14/14 powered root ports. Its input summary reported two USB controllers,
+zero USB keyboards, and PS/2 ready with IRQ1 and polling enabled. This is
+consistent with the working built-in keyboard using the i8042 path. The
+transcription also records a USB command failure, non-keyboard interfaces and
+an unsupported SuperSpeed port. The desktop's working ports establish native
+USB input usability, but the failing ports still require identification.
+Physical disconnect/reconnect and external laptop USB checks remain pending.
+
+The laptop's short boot heartbeat reported zero tick advancement and printed
+a halt warning, yet the boot continued into init and the working shell. Treat
+this as an unresolved diagnostic discrepancy and qualify timer behavior
+separately.
 
 At the `rsh>` prompt, type:
 

@@ -69,7 +69,7 @@ make run
 
 Build with `make iso`. The release artifact is **`serix.iso`**. Write it as a raw image to your boot USB or boot it directly in QEMU with `make run`. Limine loads the kernel and the bundled system image from that same medium. It fetches no programs at boot. The normal session uses a read-only root with RAM-backed `/tmp` and `/root`, which reset on reboot. Use `clear` to erase both displays, `reboot` to restart the guest, or `shutdown` to power off QEMU.
 
-At the framebuffer prompt, try `ls -i /bin`, `run hello Ayaan`, and `exit 7`. Init reports the exit status and starts a new shell. The development ISO supports i8042-compatible keyboards and directly attached USB HID boot keyboards over xHCI. Laptop I²C HID and USB hub support remain open. Physical input qualification is in progress. See [keyboard testing](docs/KEYBOARD_TESTING.md).
+At the framebuffer prompt, try `ls -i /bin`, `run hello Ayaan`, and `exit 7`. Init reports the exit status and starts a new shell. The development ISO supports i8042-compatible keyboards and directly attached USB HID boot keyboards over xHCI. Laptop I²C HID and USB hub support remain open. The maintainer has confirmed working keyboard input on a physical laptop and some USB ports on a desktop. Further USB port and hotplug qualification is in progress. See [keyboard testing](docs/KEYBOARD_TESTING.md).
 
 Run `make iso data`, `scripts/boot-smoke.sh`, and `python3 scripts/userland-smoke.py` for ISO-only, one/four CPU launch reclamation, keyboard, power, recovery, authorization and optional writable-volume checks. Run `python3 scripts/userland-smoke.py --usb-keyboard-only` to exercise native USB input with PS/2 disabled. The default QEMU boot attaches only the ISO. See the [userland layout](payload/README.md).
 
