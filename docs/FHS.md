@@ -26,7 +26,12 @@ This design describes the proposed installed hierarchy.
 ├── ubin/              User-facing command and application entry points
 ├── apps/              Application manifests, resources and private components
 ├── etc/               Administrator-managed system configuration and policy
-├── home/              Personal user directories
+├── home/
+│   ├── <user>/        Personal user directory
+│   ├── config/
+│   │   └── <user>/    Per-user application configuration
+│   └── cache/
+│       └── <user>/    Per-user application caches
 ├── dev/               Device interfaces
 ├── proc/              Process and kernel information
 ├── state/
@@ -55,6 +60,8 @@ into `/apps/<application>`. For example:
 /apps/editor/manifest.toml
 /apps/editor/resources/
 /etc/editor/
+/home/config/ayaan/editor/
+/home/cache/ayaan/editor/
 /home/ayaan/
 ```
 
@@ -71,11 +78,40 @@ An executable's presence in `/ubin` does not itself grant privileged authority.
 The shell and service manager will need explicit executable-directory grants
 and launch policy appropriate to the new hierarchy.
 
+## Per-user application configuration and caches
+
+Ayaan selected separate per-user namespaces for application configuration and
+cache files:
+
+```text
+/home/
+├── ayaan/                 Personal files
+├── config/
+│   ├── ayaan/
+│   │   ├── editor/
+│   │   └── browser/
+│   └── <other-user>/
+│       └── editor/
+└── cache/
+    ├── ayaan/
+    │   ├── editor/
+    │   └── browser/
+    └── <other-user>/
+        └── editor/
+```
+
+The path conventions are `/home/config/$USER/<application>/` for persistent
+per-user configuration and `/home/cache/$USER/<application>/` for rebuildable
+per-user caches. `$USER` denotes the account name. Access to each user's
+directories must be governed by the account identity and granted capabilities.
+The account naming rules must account for the reserved `config` and `cache`
+directory names.
+
 ## Decisions still open
 
 - Whether `/ubin` stores package-owned executable files directly or contains
   links to executable files in package directories.
-- Per-user application configuration, data and cache locations under `/home`.
+- Per-user application data locations under `/home` (persistent data beyond configuration and rebuildable caches).
 - Administrator identity, user-managed installation locations and write authority.
 - Library compatibility, shared-library versioning and update transactions.
 - The primary installed filesystem format, volume partitioning, mount behavior
