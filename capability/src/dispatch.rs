@@ -11,6 +11,7 @@
  *   3  GETPPID     Return the parent task's ID
  *   4  SPAWN       Create a new process from an ELF path on the VFS
  *   5  WAIT        Wait for a child process to exit
+ *   6  EXEC        Replace the current process image
  *
  * File I/O group (10–19):
  *   10 OPEN        Open a VFS path, return an fd
@@ -38,6 +39,7 @@ pub const SYS_GETPID: u64 = 2;
 pub const SYS_GETPPID: u64 = 3;
 pub const SYS_SPAWN: u64 = 4;
 pub const SYS_WAIT: u64 = 5;
+pub const SYS_EXEC: u64 = 6;
 
 pub const SYS_OPEN: u64 = 10;
 pub const SYS_CLOSE: u64 = 11;
@@ -104,7 +106,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 	use crate::Rights;
 	match nr {
 		SYS_EXIT | SYS_YIELD | SYS_GETPID | SYS_GETPPID => SyscallAuthorization::Unprotected,
-		SYS_SPAWN => SyscallAuthorization::Capability {
+		SYS_SPAWN | SYS_EXEC => SyscallAuthorization::Capability {
 			rights: Rights::SPAWN,
 		},
 		SYS_WAIT => SyscallAuthorization::Capability {

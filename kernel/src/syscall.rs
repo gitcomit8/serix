@@ -667,10 +667,10 @@ extern "C" fn syscall_dispatcher(
 			}
 			crate::process::grant_child(arg3, inode, id, Rights(arg4 as u32)).unwrap_or_else(deny)
 		}
-		SYS_SPAWN => {
+		SYS_SPAWN | SYS_EXEC => {
 			let (dir, rights, _) = authorized.unwrap();
 			let mut req = [0u64; 11];
-			if !matches!(arg4, 48 | 72 | 88) {
+			if !matches!(arg4, 48 | 72 | 88) || (nr == SYS_EXEC && arg4 != 48) {
 				return ERRNO_EINVAL;
 			}
 			let bytes =
@@ -696,6 +696,7 @@ extern "C" fn syscall_dispatcher(
 				Err(e) => return e,
 			};
 			let bootstrap = rights.contains(Rights::PLATFORM_ADMIN);
+			if nr == SYS_EXEC && bootstrap { return deny(ERRNO_EPERM); }
 			if bootstrap {
 				if !matches!(
 					path.as_str(),
@@ -720,6 +721,23 @@ extern "C" fn syscall_dispatcher(
 			}
 			if args.iter().chain(&envs).map(|s| s.len() + 1).sum::<usize>() > MAX_ARG_BYTES {
 				return ERRNO_EINVAL;
+			}
+			if nr == SYS_EXEC {
+				let Some(inode) = dir.lookup(&path) else { return ERRNO_ENOENT; };
+				let argv: alloc::vec::Vec<_> = args.iter().map(String::as_str).collect();
+				let envp: alloc::vec::Vec<_> = envs.iter().map(String::as_str).collect();
+				let image = match crate::process::prepare_image(inode, &argv, &envp) {
+					Ok(image) => image,
+					Err(_) => return ERRNO_ENOENT,
+				};
+				drop(argv);
+				drop(envp);
+				drop(args);
+				drop(envs);
+				drop(path);
+				drop(dir);
+				drop(opened);
+				crate::process::commit_exec(image);
 			}
 			let mut streams = [None, None, None];
 			let tid = task::scheduler::current_task_id();

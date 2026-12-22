@@ -24,6 +24,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 3 | GETPPID | — | parent task ID |
 | 4 | SPAWN | SPAWN | request pointer, 48-byte legacy, 72-byte stream or 88-byte descriptor-mapping size; child PID |
 | 5 | WAIT | WAIT | PID (-1 for any), status pointer (or null), options (0/1); child PID or 0 |
+| 6 | EXEC | SPAWN | 48-byte path/argv/envp request; replaces current image on success |
 | 10 | OPEN | LOOKUP | path pointer, length; token |
 | 11 | CLOSE | live capability | close file slot, 0 |
 | 12 | READ | READ | buffer pointer, length; bytes read |

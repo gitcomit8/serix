@@ -225,7 +225,8 @@ metadata use the existing fixed kernel heap. Administrator quota
 configuration remains pending. QEMU verified a cross-page write, zero
 filled gaps, oversized-write refusal and truncate/rewrite.
 
-Next increments complete the installed writable-volume contract. Native process-image replacement, dynamic linking
+Next increments complete the installed writable-volume contract. Native process-image replacement now uses a delegated executable directory
+and preserves the caller’s capability namespace. Dynamic linking
 and persistent capabilities remain prerequisites for the complete application
 installation model.
 

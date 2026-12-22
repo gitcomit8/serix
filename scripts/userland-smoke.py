@@ -203,6 +203,31 @@ def test_background_jobs(work):
     print("PASS background jobs, idle reaping, EOF and wait status", flush=True)
 
 
+def test_exec(work):
+    for cpus in (1, 4):
+        with guest(work, [], cpus) as (expect, monitor):
+            boot = expect("rsh> ")
+            shell = int(re.findall(r"\[SPAWN\] pid=(\d+)", boot)[-1])
+            with socket.socket(socket.AF_UNIX) as mon:
+                mon.connect(str(monitor))
+                monitor_reply(mon)
+                commands = [
+                    ("exec missing", "not found"), ("echo $?", "\n127\n"),
+                    ("exec /system/services/policyd", "permission denied"),
+                    ("echo $?", "\n126\n"),
+                    ("exec hello Ayaan", "Hello, Ayaan! argc=2"),
+                ]
+                for n, (command, marker) in enumerate(commands, 2):
+                    keyboard(mon, command)
+                    result = expect("rsh> ", n)
+                    assert marker in result.split("rsh> ")[-2]
+                assert f"[EXEC] pid={shell}" in result and f"[reap] pid={shell}" in result
+                assert "rsh exited 0, restarting" in result
+                keyboard(mon, "exec false")
+                assert "rsh exited 1, restarting" in expect("rsh> ", 7)
+        print(f"PASS {cpus} CPU native exec, PID preservation, failure rollback and respawn", flush=True)
+
+
 def test_persistent_namespaces(work):
     disk = work / "fhs-data.img"
     subprocess.run(["make", "data", f"DATA_IMG={disk}"], check=True)
@@ -232,6 +257,7 @@ def test_persistent_namespaces(work):
 
 
 def test(work):
+    test_exec(work)
     test_persistent_namespaces(work)
     test_background_jobs(work)
     test_console_power(work)

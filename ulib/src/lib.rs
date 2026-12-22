@@ -19,6 +19,7 @@ const SYS_GETPID: usize = 2;
 const SYS_GETPPID: usize = 3;
 const SYS_SPAWN: usize = 4;
 const SYS_WAIT: usize = 5;
+const SYS_EXEC: usize = 6;
 
 const SYS_OPEN: usize = 10;
 const SYS_CLOSE: usize = 11;
@@ -721,6 +722,23 @@ impl InheritFile {
 	}
 }
 
+/* Replace this process with an executable from a delegated directory. */
+pub fn exec_at(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str]) -> i64 {
+	if argv.len() > 16 || envp.len() > 16 { return -22; }
+	let args = descriptors(argv);
+	let env = descriptors(envp);
+	let req = [path.as_ptr() as usize, path.len(), args.as_ptr() as usize, argv.len(), env.as_ptr() as usize, envp.len()];
+	unsafe { syscall4(SYS_EXEC, dir.slot, dir.generation as usize, req.as_ptr() as usize, core::mem::size_of_val(&req)) as i64 }
+}
+
+fn descriptors(strings: &[&str]) -> [[usize; 2]; 16] {
+	let mut out = [[0; 2]; 16];
+	for (entry, s) in out.iter_mut().zip(strings) {
+		*entry = [s.as_ptr() as usize, s.len()];
+	}
+	out
+}
+
 pub fn spawn_at_with_files(
 	dir: CapabilityRef,
 	path: &str,
@@ -732,13 +750,7 @@ pub fn spawn_at_with_files(
 	if argv.len() > 16 || envp.len() > 16 || files.len() > 16 {
 		return -22;
 	}
-	fn descriptors(strings: &[&str]) -> [[usize; 2]; 16] {
-		let mut out = [[0; 2]; 16];
-		for (entry, s) in out.iter_mut().zip(strings) {
-			*entry = [s.as_ptr() as usize, s.len()];
-		}
-		out
-	}
+
 	let args = descriptors(argv);
 	let env = descriptors(envp);
 	let token = |cap: CapabilityRef| ((cap.generation as usize) << 32) | cap.slot;

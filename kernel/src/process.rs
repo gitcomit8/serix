@@ -93,6 +93,10 @@ pub unsafe extern "C" fn user_entry_trampoline() -> ! {
 		"push 0x202", /* RFLAGS — IF=1, reserved=1 */
 		"push 0x2B",  /* CS  — user code RPL 3 */
 		"push r12",   /* RIP — user entry point */
+		"xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx",
+		"xor esi, esi", "xor edi, edi", "xor ebp, ebp",
+		"xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d",
+		"xor r12d, r12d", "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d",
 		"iretq",
 	)
 }
@@ -406,18 +410,12 @@ pub fn grant_child(
 	Ok((generation as u64) << 32 | slot as u64)
 }
 
-pub fn spawn_inode(
+/* prepare_image - Load and validate a new private address space before publication. */
+pub fn prepare_image(
 	inode: Arc<dyn vfs::INode>,
-	path: &str,
-	parent_id: u64,
 	argv: &[&str],
 	envp: &[&str],
-	streams: &[Option<(Arc<crate::fd::OpenFile>, capability::CapabilityRecord)>; 3],
-	files: &[crate::fd::InheritedFile],
-) -> Result<u64, &'static str> {
-	if path == "/usr/bin/rsh" && STARTING.lock().is_some() {
-		return Err("shell launch pending");
-	}
+) -> Result<(PhysFrame, VirtAddr, VirtAddr), &'static str> {
 	let size = inode.size();
 	if size == 0 {
 		return Err("spawn: ELF is empty");
@@ -450,7 +448,7 @@ pub fn spawn_inode(
 	/* 3-6. Build address space under PAGE_ALLOC lock */
 	let phys_offset = memory::hhdm_offset();
 
-	let (pml4_frame, user_stack_top, kstack): (PhysFrame, VirtAddr, VirtAddr) = {
+	let (pml4_frame, user_stack_top) = {
 		let mut alloc_guard = memory::PAGE_ALLOC
 			.get()
 			.ok_or("spawn: PAGE_ALLOC not ready")?
@@ -489,25 +487,73 @@ pub fn spawn_inode(
 		};
 		drop(alloc_guard);
 
-		let Some(ks) = memory::kstack::alloc_kernel_stack(PROCESS_KSTACK_SIZE) else {
-			let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
-			unsafe { memory::destroy_user_page_table(pml4, &mut allocator.frame_alloc) };
-			return Err("spawn: OOM kernel stack");
-		};
-
-		(pml4, user_rsp, ks)
+		(pml4, user_rsp)
 	};
+	Ok((pml4_frame, image.entry_point, user_stack_top))
+}
 
-	/* 7. Build CPUContext — trampoline runs in Ring 0, then iretq to Ring 3 */
+/* Build the initial Ring 0 context used by the user entry trampoline. */
+fn initial_context(pml4_frame: PhysFrame, entry: VirtAddr, stack: VirtAddr, kstack: VirtAddr) -> task::CPUContext {
 	let mut ctx = task::CPUContext::default();
 	ctx.rsp = kstack.as_u64();
 	ctx.rip = user_entry_trampoline as u64;
-	ctx.r12 = image.entry_point.as_u64(); /* user entry point, read by trampoline */
-	ctx.r13 = user_stack_top.as_u64(); /* user RSP, read by trampoline */
+	ctx.r12 = entry.as_u64(); /* user entry point, read by trampoline */
+	ctx.r13 = stack.as_u64(); /* user RSP, read by trampoline */
 	ctx.cr3 = pml4_frame.start_address().as_u64();
 	ctx.cs = 0x08; /* kernel CS — trampoline is Ring 0 code */
 	ctx.ss = 0x10;
 	ctx.rflags = 0x202;
+
+	ctx
+}
+
+/* commit_exec - Replace only the current task's private image and restart it. */
+pub fn commit_exec(image: (PhysFrame, VirtAddr, VirtAddr)) -> ! {
+	use x86_64::registers::control::{Cr3, Cr3Flags};
+	let (root, entry, stack) = image;
+	let current = task::scheduler::current_task_arc().expect("exec current task");
+	let (old, ctx, pid) = {
+		let mut task = current.lock();
+		let old = task.pml4_frame.replace(root).expect("exec user address space");
+		task.ustack = Some(stack);
+		task.vma_manager.maps.lock().clear();
+		task.context = initial_context(root, entry, stack, task.kstack);
+		(old, &task.context as *const task::CPUContext, task.id.0)
+	};
+	/* The executing stack and kernel mappings remain shared. Reclaim the old
+	 * image only after switching away from its page table. */
+	unsafe { Cr3::write(root, Cr3Flags::empty()) };
+	let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
+	unsafe { memory::destroy_user_page_table(old, &mut allocator.frame_alloc) };
+	drop(allocator);
+	drop(current);
+	hal::serial_println!("[EXEC] pid={} entry={:#x}", pid, entry.as_u64());
+	let mut discarded = task::CPUContext::default();
+	unsafe { task::context_switch::context_switch(&mut discarded, ctx) };
+	unreachable!()
+}
+
+pub fn spawn_inode(
+	inode: Arc<dyn vfs::INode>,
+	path: &str,
+	parent_id: u64,
+	argv: &[&str],
+	envp: &[&str],
+	streams: &[Option<(Arc<crate::fd::OpenFile>, capability::CapabilityRecord)>; 3],
+	files: &[crate::fd::InheritedFile],
+) -> Result<u64, &'static str> {
+	if path == "/usr/bin/rsh" && STARTING.lock().is_some() {
+		return Err("shell launch pending");
+	}
+	let (pml4_frame, entry, user_stack_top) = prepare_image(inode, argv, envp)?;
+	let Some(kstack) = memory::kstack::alloc_kernel_stack(PROCESS_KSTACK_SIZE) else {
+		let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
+		unsafe { memory::destroy_user_page_table(pml4_frame, &mut allocator.frame_alloc) };
+		return Err("spawn: OOM kernel stack");
+	};
+
+	/* 7. Build CPUContext — trampoline runs in Ring 0, then iretq to Ring 3 */
+	let ctx = initial_context(pml4_frame, entry, user_stack_top, kstack);
 
 	/* 8. Allocate task ID and build TaskCB */
 	let child_id_val = task::TaskId::new();
@@ -616,7 +662,7 @@ pub fn spawn_inode(
 	hal::serial_println!(
 		"[SPAWN] pid={} entry={:#x} cr3={:#x}",
 		child_id,
-		image.entry_point.as_u64(),
+		entry.as_u64(),
 		pml4_frame.start_address().as_u64()
 	);
 

@@ -75,6 +75,7 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 			run("cat", &[path], state)
 		}
 		"run" if !args.is_empty() => run(&args[0], &args[1..], state),
+		"exec" => exec(args, state),
 		"export" | "unset" => {
 			if args.is_empty() && command == "export" {
 				for entry in state.environment() {
@@ -139,6 +140,25 @@ fn launch(
 	}
 	println!("not found");
 	Err(127)
+}
+
+/* Replace the shell image on successful native exec. */
+fn exec(args: &[String], state: &ShellState) -> i32 {
+	let Some(name) = args.first() else {
+		println!("usage: exec PROGRAM [ARGS]");
+		return 2;
+	};
+	let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+	let environment = state.environment();
+	let envp: Vec<&str> = environment.iter().map(String::as_str).collect();
+	for dir in SEARCH_DIRS {
+		if exec_at(dir, name, &argv, &envp) != -3 {
+			println!("permission denied or invalid arguments");
+			return 126;
+		}
+	}
+	println!("not found");
+	127
 }
 
 fn run(name: &str, args: &[String], state: &ShellState) -> i32 {

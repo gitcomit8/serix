@@ -18,7 +18,7 @@ entry!(main);
 extern "C" fn main(_: usize) -> ! {
 	/* Every protected number must reject a stale token before touching pointers. */
 	for nr in [
-		4usize, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34,
+		4usize, 5, 6, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34,
 		35, 36, 90, 91, 92, 93, 94, 95, 96, 999,
 	] {
 		let result: isize;
@@ -33,6 +33,7 @@ extern "C" fn main(_: usize) -> ! {
 	assert!(serix_spawn("/system/services/policyd") < 0);
 	let native = opendir(ROOT_CAP, "/ubin").unwrap();
 	assert_eq!(spawn_at(native.0.cap(), "hello", &["hello"], &[]), -2);
+	assert_eq!(exec_at(native.0.cap(), "hello", &["hello"], &[]), -2);
 	assert_eq!(native.0.close(), 0);
 	println!("[probe] native executable lookup cannot grant spawn");
 	assert!(serix_wait(1).0 < 0);

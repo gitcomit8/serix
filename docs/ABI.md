@@ -1,6 +1,6 @@
 # Serix Application Binary Interface (ABI)
 
-> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (36-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
+> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (37-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
 
 This document is the published ABI reference for building native Ring 3 applications for Serix on x86_64. Every contract below is grounded in the current repository documentation. Because the ABI is experimental and versioned with the kernel, build applications against the matching `ulib` crate and linker script (`user.ld`).
 
@@ -158,6 +158,7 @@ For protected calls, the arguments listed in the rightmost column **follow** `sl
 | 3 | `GETPPID` | — | returns parent task ID |
 | 4 | `SPAWN` | `SPAWN` | request pointer, request size (`48`, `72`, or `88`); returns child PID |
 | 5 | `WAIT` | `WAIT` | PID (`-1` for any), status pointer (or null), options (`0` blocking, `1` nonblocking); returns child PID or `0` |
+| 6 | `EXEC` | `SPAWN` | 48-byte path/argv/envp request; replaces the caller image on success |
 | 10 | `OPEN` | `LOOKUP` | path pointer, length; returns handle token |
 | 11 | `CLOSE` | live capability | closes slot; returns `0` |
 | 12 | `READ` | `READ` | buffer pointer, length; returns bytes read |
@@ -296,10 +297,20 @@ Five aligned `u64` fields:
 
 ### Features not present in the current ABI
 
-- No Linux/POSIX syscall compatibility layer, signals, `fork`, `clone`, `execve`, or threading.
+- No Linux/POSIX syscall compatibility layer, signals, `fork`, `clone`, or threading. Native `EXEC` replaces an image using a delegated executable directory.
 - No dynamic linker, shared libraries, or TLS.
 - No multi-user accounts or POSIX permission bits; read-only is a mount property and native access control is capability-based.
 - No graphics or windowing userspace API.
 - `MMAP` (90) and `MUNMAP` (91) are experimental (no full shared-map writeback or CoW/fork semantics).
 - `POWER` (96) shutdown currently implements QEMU Q35 S5 (PM1a port `0x604`) only; reboot uses a compatible byte I/O ACPI FADT reset register.
 - Filesystem access is additionally mediated by LES policy; unmatched snapshot rules currently default to allow, and the policy/audit infrastructure is experimental.
+
+### Native image replacement
+
+`EXEC` uses the first six aligned `u64` fields of the spawn request. The
+authority must carry `SPAWN` for a directory and the executable name must be
+a single leaf. The platform-admin bootstrap path is refused. The replacement
+retains PID, parent, children, capability slots and open-file descriptions,
+while rebuilding the user image and argument stack and resetting registers,
+x87/SSE state and VMA metadata. On failure the previous image continues.
+`ulib::exec_at` returns a negative errno on failure and never returns on success.
