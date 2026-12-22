@@ -216,6 +216,17 @@ behavior. Ayaan is the initial fixture account name; account authentication
 and per-user grants are still pending. QEMU verified writes through both
 mounts and persistent home contents after reboot.
 
+Automatic provisioning extends the fixture contract: only a GPT partition
+named `serix-data` on a non-boot disk is eligible, and init creates the same
+hierarchy plus `/tmp` on first boot when the volume is empty. Provisioning is
+idempotent across boots and never removes existing entries; a conflicting
+regular file at `/home` or `/tmp` suppresses that bind mount and is reported
+as `[init] persistent <target> unavailable`. Writable directory opens grant
+administrators the metadata right required by mkdir/rmdir. QEMU verified
+empty-volume provisioning, reboot idempotence, conflict preservation and
+host `e2fsck -fn` cleanliness on disposable 64 MiB images
+(`scripts/userland-smoke.py --provision-only`).
+
 `/ramfs` now mounts at boot and allocates file data in physical frames on
 demand, with a shared quota of one eighth of the usable Limine memory map
 rounded down to the page size. File growth also checks the available boot

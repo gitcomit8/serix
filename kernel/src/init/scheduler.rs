@@ -80,7 +80,7 @@ fn boot_payload() -> Result<u64, &'static str> {
 	use vfs::INode;
 	let mut reason = "no ext2 partition with /SERIX.MRK";
 	let partitions = super::filesystem::expose_block_devices();
-	for (disk, path) in &partitions {
+	for (disk, path, _) in &partitions {
 		if disk != super::filesystem::LIVE_DISK {
 			continue;
 		}
@@ -124,15 +124,24 @@ fn boot_payload() -> Result<u64, &'static str> {
 		vfs::mount_with_flags("/", root, true);
 
 		let mut args = alloc::vec!["/system/services/init", disk.as_str()];
-		/* Init selects the first compatible data partition on another disk. */
-		args.extend(partitions.iter().filter_map(|(parent, candidate)| {
-			if parent == disk {
-				return None;
+		/* Select the first compatible data partition. Only a named Serix data
+		 * fixture is authorized for automatic hierarchy provisioning. */
+		if let Some((candidate, provision)) =
+			partitions.iter().find_map(|(parent, candidate, named)| {
+				if parent == disk {
+					return None;
+				}
+				let dev = fs::lookup_block_device(candidate)?;
+				let sb = fs::ext4::Superblock::read(&*dev)?;
+				sb.supports_live_mount()
+					.then_some((candidate.as_str(), *named))
+			}) {
+			args.push(candidate);
+			if provision {
+				args.push("--provision-data");
 			}
-			let dev = fs::lookup_block_device(candidate)?;
-			let sb = fs::ext4::Superblock::read(&*dev)?;
-			sb.supports_live_mount().then_some(candidate.as_str())
-		}));
+		}
+
 		match crate::process::spawn_user_process_args("/system/services/init", 0, &args, &[]) {
 			Ok(pid) => return Ok(pid),
 			Err(err) => {

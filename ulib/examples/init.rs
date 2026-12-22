@@ -48,15 +48,37 @@ fn wait_reply(slot: usize, expected: i64) -> Option<[u8; IPC_MAX_DATA]> {
 	None
 }
 
+/* Provision only missing directories, leaving existing files untouched. */
+fn ensure_dir(parent: &str, name: &str) -> bool {
+	let Ok(dir) = opendir(ROOT_CAP, parent) else { return false; };
+	let result = match opendir(dir.0.cap(), name) {
+		Ok(child) => { child.0.close(); true }
+		Err(-3) => serix_mkdir(dir.0.cap(), name) == 0,
+		Err(_) => false,
+	};
+	dir.0.close();
+	result
+}
+
+fn provision_home() -> bool {
+	if !ensure_dir("/mnt", "home") || !ensure_dir("/mnt/home", "ayaan") { return false; }
+	for namespace in ["bin", "config", "cache", "data"] {
+		if !ensure_dir("/mnt/home", namespace) || !ensure_dir(&format!("/mnt/home/{}", namespace), "ayaan") {
+			return false;
+		}
+	}
+	true
+}
+
 /* main - Switch roots, apply policy and supervise the interactive shell. */
 extern "C" fn main(rsp: usize) -> ! {
 	unsafe { capture_args(rsp) };
 	let disk = core::str::from_utf8(arg(1).unwrap()).unwrap();
 	let root = format!("{}2", disk);
 	println!("[init] payload {}", disk);
-	let data = (2..argc())
-		.filter_map(|i| core::str::from_utf8(arg(i)?).ok())
-		.find(|path| path.trim_end_matches(|c: char| c.is_ascii_digit()) != disk);
+	let data = arg(2).and_then(|path| core::str::from_utf8(path).ok());
+	let provision = arg(3) == Some(b"--provision-data");
+
 	let args = ["/system/services/ext4d", &root, data.unwrap_or("")];
 	let ext = serix_spawn_args(args[0], &args[..if data.is_some() { 3 } else { 2 }]);
 	let Some(has_data) = (ext > 0).then(ready).flatten() else {
@@ -87,11 +109,14 @@ extern "C" fn main(rsp: usize) -> ! {
 	if !has_data || !data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0) {
 		println!("[init] no data disk, continuing");
 	} else {
-		for (source, target) in [("/mnt/home", "/home"), ("/mnt/tmp", "/tmp")] {
-			if serix_mount(ROOT_CAP, source, target, MOUNT_BIND) != 0 {
+		let home_ready = !provision || provision_home();
+		let tmp_ready = !provision || ensure_dir("/mnt", "tmp");
+		for (source, target, ready) in [("/mnt/home", "/home", home_ready), ("/mnt/tmp", "/tmp", tmp_ready)] {
+			if !ready || serix_mount(ROOT_CAP, source, target, MOUNT_BIND) != 0 {
 				println!("[init] persistent {} unavailable", target);
 			}
 		}
+
 	}
 	if option_env!("SERIX_TEST_GRANTS").is_some() {
 		let mut pair = [0; 2];

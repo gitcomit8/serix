@@ -16,7 +16,7 @@ DATA = Path("data.img")
 
 
 @contextmanager
-def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboard=False, uefi=False):
+def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboard=False, uefi=False, snapshot=True):
     log = work / "serial"
     log.write_text("")
     monitor = work / "monitor"
@@ -37,7 +37,7 @@ def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboa
         cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={code}",
                 "-drive", f"if=pflash,format=raw,file={private_vars}"]
     for i, disk in enumerate(disks):
-        cmd += ["-drive", f"file={disk},if=none,format=raw,id=d{i},snapshot=on",
+        cmd += ["-drive", f"file={disk},if=none,format=raw,id=d{i},snapshot={'on' if snapshot else 'off'}",
                 "-device", f"virtio-blk-pci,drive=d{i},disable-legacy=on"]
     proc = subprocess.Popen(cmd)
 
@@ -381,6 +381,45 @@ def test_persistent_namespaces(work):
     print("PASS persistent home and disk-backed tmp mounts across reboot", flush=True)
 
 
+def test_data_provisioning(work):
+    disk = work / "prov-data.img"
+    subprocess.run(["bash", "-c",
+        f'truncate -s 64M "{disk}" && '
+        'printf \'label: gpt\\nstart=2048, size=126976, type=linux, name="serix-data"\\n\' '
+        f'| sfdisk --quiet "{disk}" && '
+        'mke2fs -q -F -t ext4 -b 1024 -O ^has_journal,^64bit,^metadata_csum,^dir_index '
+        f'-E offset=1048576 "{disk}" 63488'], check=True)
+    with guest(work, [disk], snapshot=False, power_cycle=True) as (expect, monitor):
+        boot = expect("rsh> ")
+        for marker in ("/dev/sda1 -> /mnt", "/mnt/home -> /home", "/mnt/tmp -> /tmp"):
+            assert marker in boot, boot[-2000:]
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.connect(str(monitor))
+            monitor_reply(mon)
+            for n, (command, marker) in enumerate([
+                ("ls /home", "ayaan"),
+                ("ls /home/bin", "ayaan"),
+                ("ls /home/config", "ayaan"),
+                ("ls /home/cache", "ayaan"),
+                ("ls /home/data", "ayaan"),
+            ], 2):
+                keyboard(mon, command)
+                assert marker in expect("rsh> ", n).split("rsh> ")[-2], command
+            keyboard(mon, "reboot")
+            expect("rsh> ", 7)
+            keyboard(mon, "ls /home")
+            out = expect("rsh> ", 8).split("rsh> ")[-2]
+            assert out.count("ayaan") == 1, out
+            keyboard(mon, "shutdown")
+    part = work / "prov-part.img"
+    with disk.open("rb") as image:
+        image.seek(2048 * 512)
+        part.write_bytes(image.read(126976 * 512))
+    result = subprocess.run(["e2fsck", "-fn", str(part)], capture_output=True, text=True)
+    assert result.returncode == 0, (result.stdout + result.stderr)[-500:]
+    print("PASS empty named data volume provisioned idempotently, e2fsck clean", flush=True)
+
+
 def test(work):
     test_threads(work)
     test_booted_diagnostics(work)
@@ -390,6 +429,7 @@ def test(work):
     test_timers(work)
     test_exec(work)
     test_persistent_namespaces(work)
+    test_data_provisioning(work)
     test_background_jobs(work)
     test_console_power(work)
     for cpus in (1, 4):
@@ -583,6 +623,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         if sys.argv[1:] == ["--inheritance-only"]:
             test_inheritance(Path(tmp))
+        elif sys.argv[1:] == ["--provision-only"]:
+            test_data_provisioning(Path(tmp))
         elif sys.argv[1:] == ["--usb-keyboard-only"]:
             test_usb_keyboard(Path(tmp))
         elif sys.argv[1:] == ["--usb-uefi-only"]:
@@ -590,4 +632,4 @@ if __name__ == "__main__":
         elif not sys.argv[1:]:
             test(Path(tmp))
         else:
-            raise SystemExit("usage: userland-smoke.py [--inheritance-only|--usb-keyboard-only|--usb-uefi-only]")
+            raise SystemExit("usage: userland-smoke.py [--inheritance-only|--provision-only|--usb-keyboard-only|--usb-uefi-only]")

@@ -277,6 +277,18 @@ show none of the test files from the previous session.
 This section requires the optional writable data disk provisioned with the
 FHS directories. Confirm they are present before performing writes.
 
+A data partition is only selected automatically when its GPT name is
+`serix-data`. On the first boot with an empty named volume, init creates the
+home hierarchy (`/home/ayaan`, `/home/bin/ayaan`, `/home/config/ayaan`,
+`/home/cache/ayaan`, `/home/data/ayaan`) and `/tmp` on the volume and bind
+mounts them; later boots reuse the same directories. Provisioning is
+idempotent and never removes existing entries. If `/home` exists as a regular
+file, init prints `[init] persistent /home unavailable` and skips the `/home`
+bind mount, leaving the volume untouched. `scripts/userland-smoke.py
+--provision-only` automates the empty-volume, reboot-idempotence and
+conflict cases against a disposable 64 MiB image and finishes with a host
+`e2fsck -fn` pass.
+
 ```text
 ls /mnt
 ls /home

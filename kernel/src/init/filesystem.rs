@@ -100,7 +100,7 @@ fn live_image() -> Option<LiveImage> {
  * of the whole disk. Disks without a GPT keep only the whole-disk node, and a
  * rejected table is reported and never exposed.
  */
-pub(super) fn expose_block_devices() -> Vec<(String, String)> {
+pub(super) fn expose_block_devices() -> Vec<(String, String, bool)> {
 	let mut paths = Vec::new();
 	let Some(dev_dir) = vfs::lookup_path("/dev/") else {
 		serial_println!("VFS: /dev/ missing, block devices not exposed");
@@ -139,6 +139,7 @@ pub(super) fn expose_block_devices() -> Vec<(String, String)> {
 					paths.push((
 						alloc::format!("/dev/{}", disk_name),
 						alloc::format!("/dev/{}", part_name),
+						part.has_name("serix-data"),
 					));
 					let dev: Arc<dyn fs::BlockDev> = Arc::new(fs::PartitionDev::new(
 						Arc::clone(&disk),

@@ -1094,7 +1094,7 @@ extern "C" fn syscall_dispatcher(
 				}
 				vfs::FileType::Directory => {
 					let rights = Rights::READ | Rights::LOOKUP | Rights::SEEK;
-					if child.is_read_only() { rights } else { rights | Rights::CREATE_OUTPUT }
+					if child.is_read_only() { rights } else if admin { rights | Rights::CREATE_OUTPUT | Rights::METADATA } else { rights | Rights::CREATE_OUTPUT }
 				},
 				_ if nr == SYS_OPENDIR || path.ends_with('/') => return ERRNO_ENOTDIR,
 				_ => Rights::READ | Rights::WRITE | Rights::SEEK,
