@@ -318,10 +318,9 @@ pub fn rmdir(
 		return Err("failed to write parent inode");
 	}
 
-	/* 6. Drop the child's link (. entry) and free its inode */
-	let mut child_mut = Inode::read(dev, sb, bgdt, child_ino).ok_or("cannot re-read child")?;
-	child_mut.links_count = child_mut.links_count.saturating_sub(1);
-	let _ = child_mut.write(dev, sb, bgdt);
+	/* 6. Free the child inode: free_inode clears the bitmap bit and zeroes
+	 * the inode-table slot, so the directory cannot reappear as a stale,
+	 * referenced allocation. */
 	super::bitmap_alloc::free_inode(dev, sb, bgdt, child_ino);
 
 	/* 7. used_dirs counts directories by the group owning their inode */

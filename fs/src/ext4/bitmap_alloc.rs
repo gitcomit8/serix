@@ -8,6 +8,7 @@
 
 extern crate alloc;
 use super::bgdt::BgDescTable;
+use super::inode::Inode;
 use super::superblock::Superblock;
 use crate::BlockDev;
 
@@ -161,7 +162,9 @@ pub fn alloc_inode(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTab
 }
 
 /*
- * free_inode - Clear an inode's bit in the bitmap.
+ * free_inode - Release an inode: clear its bitmap bit and zero its
+ * inode-table slot so a freed inode cannot reappear as a stale allocation
+ * whose link count and extents still reference blocks the bitmaps mark free.
  */
 pub fn free_inode(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTable, ino: u32) {
 	if ino < sb.first_ino || ino > sb.inodes_count || ino == 0 { return; }
@@ -179,4 +182,15 @@ pub fn free_inode(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTabl
 
 	sb.free_inodes += 1;
 	sb.write_free_counts(dev);
+
+	let freed = Inode {
+		mode: 0,
+		links_count: 0,
+		size: 0,
+		blocks: 0,
+		flags: 0,
+		block: [0u32; 15],
+		ino,
+	};
+	let _ = freed.write(dev, sb, bgdt);
 }
