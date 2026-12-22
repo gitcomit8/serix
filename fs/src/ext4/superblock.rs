@@ -29,6 +29,7 @@ pub struct Superblock {
 	pub first_ino: u32,
 	pub feature_incompat: u32,
 	pub feature_compat: u32,
+	pub feature_ro_compat: u32,
 	/*
 	 * s_journal_inum (superblock offset 0xE0): inode number of the journal
 	 * inode, or 0 on a journal-less filesystem. This is the authoritative
@@ -67,7 +68,12 @@ impl Superblock {
 		}
 
 		let desc_size = u16::from_le_bytes([raw[254], raw[255]]);
-		let desc_size = if desc_size < 32 { 32 } else { desc_size };
+		/* e2fsprogs leaves s_desc_size at 0 for small volumes; the kernel
+		 * reads that as 32. Only the documented sizes are parsable. */
+		let desc_size = if desc_size == 0 { 32 } else { desc_size };
+		if desc_size != 32 && desc_size != 64 {
+			return None;
+		}
 
 		Some(Superblock {
 			inodes_count: u32::from_le_bytes(raw[0..4].try_into().ok()?),
@@ -83,20 +89,42 @@ impl Superblock {
 			first_ino: u32::from_le_bytes(raw[84..88].try_into().ok()?),
 			feature_incompat,
 			feature_compat: u32::from_le_bytes(raw[92..96].try_into().ok()?),
+			feature_ro_compat: u32::from_le_bytes(raw[100..104].try_into().ok()?),
 			journal_inum: u32::from_le_bytes(raw[224..228].try_into().ok()?),
 			desc_size,
 		})
 	}
 
-	/* supports_live_mount - Only serve the journal-free live disk format. */
+	/*
+	 * supports_live_mount - Only serve the journal-free live disk format.
+	 *
+	 * The supported write profile is the mke2fs configuration used by the
+	 * Serix fixtures: extents, no journal, no metadata checksums, no
+	 * 64-bit addressing. Unknown incompatible or read-only features and
+	 * unsupported geometry are rejected so a damaged or foreign volume is
+	 * never written through.
+	 */
 	pub fn supports_live_mount(&self) -> bool {
-		self.feature_incompat & INCOMPAT_EXTENTS != 0
-			&& self.feature_incompat & INCOMPAT_64BIT == 0
+		/* filetype (0x2), extents (0x40) and flex_bg (0x200) are the only
+		 * incompatible features understood; everything else (compression,
+		 * recovery needed, journal device, meta_bg, dirdata, large dir,
+		 * inline data, 64-bit) must be absent. */
+		const SUPPORTED_INCOMPAT: u32 = 0x0002 | 0x0040 | 0x0200;
+		self.feature_incompat & 0x0040 != 0
+			&& self.feature_incompat & !SUPPORTED_INCOMPAT == 0
+			&& self.feature_compat & 0x0004 == 0 /* has_journal feature bit */
 			&& self.journal_inum == 0
+			/* metadata checksums (0x400) and a read-only flag (0x1000) */
+			&& self.feature_ro_compat & (0x0400 | 0x1000) == 0
+			&& self.first_data_block <= 1
 			&& self.log_block_size <= 2
-			&& self.blocks_per_group != 0
+			&& self.blocks_per_group.is_power_of_two()
+			&& self.blocks_count_lo > self.first_data_block
 			&& self.inodes_per_group != 0
+			&& self.inodes_count >= self.first_ino
+			&& self.first_ino >= 1
 			&& matches!(self.inode_size, 128 | 256)
+			&& matches!(self.desc_size, 32 | 64)
 	}
 
 	pub fn block_size(&self) -> usize {

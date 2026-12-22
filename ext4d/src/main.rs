@@ -314,7 +314,10 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			inode.size = 0;
 			inode.blocks = 0;
 			inode.block = [0; 15];
-			inode.write(state.dev, &state.sb, &state.bgdt);
+			/* Keep a valid empty extent root (magic 0xF30A, zero entries)
+			 * so e2fsck sees a well-formed truncated inode. */
+			inode.block[0] = u32::from_le_bytes([0x0A, 0xF3, 0, 0]);
+			if !inode.write(state.dev, &state.sb, &state.bgdt) { reply.data[0] = 1; return; }
 			for range in ranges {
 				for block in range { bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block); }
 			}
@@ -331,7 +334,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 					return;
 				}
 			};
-			let all = dir::readdir(state.dev, &state.sb, &state.bgdt, &inode);
+			let Some(all) = dir::readdir(state.dev, &state.sb, &state.bgdt, &inode) else { reply.id = u64::MAX; return; };
 			let slice = if skip < all.len() { &all[skip..] } else { &[] };
 			let mut out_off = 1usize;
 			let mut count = 0u8;
@@ -357,215 +360,119 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			reply.len = out_off as u64;
 		}
 
-		proto::MSG_MKDIR => {
-			/* Begin journal transaction */
-			state.journal.begin_transaction(state.dev);
-
-			let parent_ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+		proto::MSG_MKDIR | proto::MSG_CREATE => {
+			let directory = req.id == proto::MSG_MKDIR;
+			let parent_ino = u32::from_le_bytes(d[..4].try_into().unwrap());
 			let nlen = d[4] as usize;
-			let nlen_clamped = nlen.min(112);
-			let name = core::str::from_utf8(&d[5..5 + nlen_clamped]).unwrap_or("");
-			let child_ino =
-				match bitmap_alloc::alloc_inode(state.dev, &mut state.sb, &mut state.bgdt) {
-					Some(i) => i,
-					None => {
-						reply.data[0..4].copy_from_slice(&0u32.to_le_bytes());
-						return;
-					}
-				};
-			let blk = match bitmap_alloc::alloc_block(state.dev, &mut state.sb, &mut state.bgdt) {
-				Some(b) => b,
-				None => {
-					reply.data[0..4].copy_from_slice(&0u32.to_le_bytes());
-					return;
-				}
-			};
-			let bsz = state.sb.block_size();
-			let spb = state.sb.sectors_per_block();
-			let mut dir_blk = alloc::vec![0u8; bsz];
-			dir_blk[0..4].copy_from_slice(&child_ino.to_le_bytes());
-			dir_blk[4..6].copy_from_slice(&12u16.to_le_bytes());
-			dir_blk[6] = 1;
-			dir_blk[7] = dir::EXT4_FT_DIR;
-			dir_blk[8] = b'.';
-			let rem = (bsz - 12) as u16;
-			dir_blk[12..16].copy_from_slice(&parent_ino.to_le_bytes());
-			dir_blk[16..18].copy_from_slice(&rem.to_le_bytes());
-			dir_blk[18] = 2;
-			dir_blk[19] = dir::EXT4_FT_DIR;
-			dir_blk[20] = b'.';
-			dir_blk[21] = b'.';
-			let sec = state.sb.block_to_sector(blk as u64);
-			let mut o = 0usize;
-			for s in 0..spb as usize {
-				let mut sb = [0u8; 512];
-				sb.copy_from_slice(&dir_blk[o..o + 512]);
-				state.dev.write_block(sec + s as u64, &sb);
-				o += 512;
-			}
-			let child_block = [0u32; 15];
-			use fs::ext4::inode::{EXT4_EXTENTS_FL, EXT4_S_IFDIR};
+			if nlen == 0 || nlen > 112 || req.len < (5 + nlen) as u64 { return; }
+			let Ok(name) = core::str::from_utf8(&d[5..5 + nlen]) else { return; };
+			if matches!(name, "." | "..") || name.contains(['/', '\0']) { return; }
+			let Some(mut parent) = Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino) else { return; };
+			if !parent.is_dir() || (directory && parent.links_count == u16::MAX)
+				|| dir::lookup_in_dir(state.dev, &state.sb, &state.bgdt, &parent, name).is_some()
+			{ return; }
+			let Some(child_ino) = bitmap_alloc::alloc_inode(state.dev, &mut state.sb, &mut state.bgdt) else { return; };
 			let mut child = Inode {
-				mode: EXT4_S_IFDIR | 0o755,
-				links_count: 2,
-				size: bsz as u32,
-				blocks: spb as u32,
-				flags: EXT4_EXTENTS_FL,
-				block: child_block,
+				mode: if directory { fs::ext4::inode::EXT4_S_IFDIR | 0o755 } else { fs::ext4::inode::EXT4_S_IFREG | 0o644 },
+				links_count: if directory { 2 } else { 1 },
+				size: 0, blocks: 0, flags: fs::ext4::inode::EXT4_EXTENTS_FL,
+				/* Valid empty extent root: magic 0xF30A, zero entries. */
+				block: [0x0000_0AF3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 				ino: child_ino,
 			};
-			extent::set_block(
-				state.dev,
-				&mut state.sb,
-				&mut state.bgdt,
-				&mut child.block,
-				0,
-				blk,
-			);
-			child.write(state.dev, &state.sb, &state.bgdt);
-
-			/* Create HTree index for the new directory */
-			let mut child_for_htree =
-				Inode::read(state.dev, &state.sb, &state.bgdt, child_ino).unwrap();
-			let _ = fs::ext4::htree::create_htree_index(
-				state.dev,
-				&mut state.sb,
-				&mut state.bgdt,
-				&mut child_for_htree,
-			);
-			child_for_htree.write(state.dev, &state.sb, &state.bgdt);
-
-			let mut parent = match Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino) {
-				Some(i) => i,
-				None => {
-					reply.data[0..4].copy_from_slice(&0u32.to_le_bytes());
+			let mut allocated_block = None;
+			if directory {
+				let Some(block) = bitmap_alloc::alloc_block(state.dev, &mut state.sb, &mut state.bgdt) else {
+					bitmap_alloc::free_inode(state.dev, &mut state.sb, &mut state.bgdt, child_ino);
 					return;
-				}
-			};
-			dir::add_entry(
-				state.dev,
-				&mut state.sb,
-				&mut state.bgdt,
-				&mut parent,
-				name,
-				child_ino,
-				dir::EXT4_FT_DIR,
-			);
-			let g = state.sb.inode_block_group(parent_ino) as usize;
-			state.bgdt.get_mut(g).used_dirs += 1;
-			state.bgdt.write_entry(state.dev, &state.sb, g);
-
-			/* Buffer modified inodes for journaling */
-			let mut child_buf = alloc::vec![0u8; bsz];
-			child_for_htree.serialize(&mut child_buf);
-			state.journal.journal_write(child_ino, child_buf);
-			let mut parent_buf = alloc::vec![0u8; bsz];
-			parent.serialize(&mut parent_buf);
-			state.journal.journal_write(parent_ino, parent_buf);
-			state.bgdt.write_entry(state.dev, &state.sb, g);
-			child.write(state.dev, &state.sb, &state.bgdt);
-			parent.write(state.dev, &state.sb, &state.bgdt);
-
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
-			reply.data[0..4].copy_from_slice(&child_ino.to_le_bytes());
-		}
-
-		proto::MSG_CREATE => {
-			/* Begin journal transaction */
-			state.journal.begin_transaction(state.dev);
-
-			let parent_ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
-			let nlen = d[4] as usize;
-			let nlen_clamped = nlen.min(112);
-			let name = core::str::from_utf8(&d[5..5 + nlen_clamped]).unwrap_or("");
-			let child_ino =
-				match bitmap_alloc::alloc_inode(state.dev, &mut state.sb, &mut state.bgdt) {
-					Some(i) => i,
-					None => {
-						reply.data[0..4].copy_from_slice(&0u32.to_le_bytes());
-						return;
-					}
 				};
-			use fs::ext4::inode::{EXT4_EXTENTS_FL, EXT4_S_IFREG};
-			let child = Inode {
-				mode: EXT4_S_IFREG | 0o644,
-				links_count: 1,
-				size: 0,
-				blocks: 0,
-				flags: EXT4_EXTENTS_FL,
-				block: [0u32; 15],
-				ino: child_ino,
-			};
-			child.write(state.dev, &state.sb, &state.bgdt);
-			let mut parent = match Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino) {
-				Some(i) => i,
-				None => {
-					reply.data[0..4].copy_from_slice(&0u32.to_le_bytes());
+				allocated_block = Some(block);
+				let bsz = state.sb.block_size();
+				let spb = state.sb.sectors_per_block();
+				let mut data = alloc::vec![0u8; bsz];
+				data[..4].copy_from_slice(&child_ino.to_le_bytes());
+				data[4..6].copy_from_slice(&12u16.to_le_bytes());
+				data[6] = 1; data[7] = dir::EXT4_FT_DIR; data[8] = b'.';
+				data[12..16].copy_from_slice(&parent_ino.to_le_bytes());
+				data[16..18].copy_from_slice(&((bsz - 12) as u16).to_le_bytes());
+				data[18] = 2; data[19] = dir::EXT4_FT_DIR; data[20..22].copy_from_slice(b"..");
+				let sector = state.sb.block_to_sector(block as u64);
+				let written = data.chunks_exact(512).enumerate().all(|(i, bytes)| state.dev.write_block(sector + i as u64, bytes.try_into().unwrap()));
+				if !written || !extent::set_block(state.dev, &mut state.sb, &mut state.bgdt, &mut child.block, 0, block) {
+					bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block);
+					bitmap_alloc::free_inode(state.dev, &mut state.sb, &mut state.bgdt, child_ino);
 					return;
 				}
-			};
-			dir::add_entry(
-				state.dev,
-				&mut state.sb,
-				&mut state.bgdt,
-				&mut parent,
-				name,
-				child_ino,
-				dir::EXT4_FT_REG_FILE,
-			);
-
-			/* Buffer modified inodes for journaling */
-			let bsz = state.sb.block_size();
-			let mut child_buf = alloc::vec![0u8; bsz];
-			child.serialize(&mut child_buf);
-			state.journal.journal_write(child_ino, child_buf);
-			let mut parent_buf = alloc::vec![0u8; bsz];
-			parent.serialize(&mut parent_buf);
-			state.journal.journal_write(parent_ino, parent_buf);
-
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
-			reply.data[0..4].copy_from_slice(&child_ino.to_le_bytes());
+				child.size = bsz as u32;
+				child.blocks = spb as u32;
+			}
+			let file_type = if directory { dir::EXT4_FT_DIR } else { dir::EXT4_FT_REG_FILE };
+			if !child.write(state.dev, &state.sb, &state.bgdt)
+				|| !dir::add_entry(state.dev, &mut state.sb, &mut state.bgdt, &mut parent, name, child_ino, file_type)
+			{
+				child.links_count = 0;
+				child.write(state.dev, &state.sb, &state.bgdt);
+				if let Some(block) = allocated_block { bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block); }
+				bitmap_alloc::free_inode(state.dev, &mut state.sb, &mut state.bgdt, child_ino);
+				return;
+			}
+			if directory {
+				parent.links_count += 1;
+				if !parent.write(state.dev, &state.sb, &state.bgdt) {
+					/* Undo the link so a failed parent write cannot leave
+					 * a linked orphan behind. */
+					let _ = dir::remove_entry(state.dev, &state.sb, &state.bgdt, &parent, name);
+					if let Some(block) = allocated_block {
+						bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block);
+					}
+					bitmap_alloc::free_inode(state.dev, &mut state.sb, &mut state.bgdt, child_ino);
+					return;
+				}
+				let group = state.sb.inode_block_group(child_ino) as usize;
+				state.bgdt.get_mut(group).used_dirs += 1;
+				state.bgdt.write_entry(state.dev, &state.sb, group);
+			}
+			reply.data[..4].copy_from_slice(&child_ino.to_le_bytes());
 		}
 
 		proto::MSG_UNLINK => {
-			/* Begin journal transaction */
-			state.journal.begin_transaction(state.dev);
-
-			let parent_ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+			/* Default to failure; only an explicit removal sets success. */
+			reply.data[0] = 1;
+			let parent_ino = u32::from_le_bytes(d[..4].try_into().unwrap());
 			let nlen = d[4] as usize;
-			let nlen_clamped = nlen.min(112);
-			let name = core::str::from_utf8(&d[5..5 + nlen_clamped]).unwrap_or("");
-			let parent = match Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino) {
-				Some(i) => i,
-				None => {
-					reply.data[0] = 1;
-					return;
-				}
+			if nlen == 0 || nlen > 112 || req.len < (5 + nlen) as u64 { return; }
+			let Ok(name) = core::str::from_utf8(&d[5..5 + nlen]) else { return; };
+			let Some(parent) = Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino) else { return; };
+			let Some(child_ino) = dir::lookup_in_dir(state.dev, &state.sb, &state.bgdt, &parent, name) else {
+				reply.data[0] = 1;
+				return;
 			};
-			let child_ino =
-				match dir::lookup_in_dir(state.dev, &state.sb, &state.bgdt, &parent, name) {
-					Some(i) => i,
-					None => {
-						reply.data[0] = 1;
-						return;
-					}
-				};
-			let mut child = match Inode::read(state.dev, &state.sb, &state.bgdt, child_ino) {
-				Some(i) => i,
-				None => {
-					reply.data[0] = 1;
-					return;
-				}
+			let Some(mut child) = Inode::read(state.dev, &state.sb, &state.bgdt, child_ino) else {
+				reply.data[0] = 1;
+				return;
 			};
-
-			/* Link-count check: refuse to unlink if links_count is already 0 */
-			if child.links_count == 0 {
+			/* Directories need rmdir; stale or reserved inodes are refused. */
+			if child.is_dir() || child.links_count == 0 {
 				reply.data[0] = 1;
 				return;
 			}
-
+			if child.links_count > 1 {
+				/* Hardlinked: drop only this link, keep data and inode. */
+				if !dir::remove_entry(state.dev, &state.sb, &state.bgdt, &parent, name) {
+					reply.data[0] = 1;
+					return;
+				}
+				child.links_count -= 1;
+				if !child.write(state.dev, &state.sb, &state.bgdt) { reply.data[0] = 1; return; }
+				reply.data[0] = 0;
+				return;
+			}
+			/* Final link: unlink the entry first so a failed removal
+			 * cannot leave freed blocks still referenced. */
+			if !dir::remove_entry(state.dev, &state.sb, &state.bgdt, &parent, name) {
+				reply.data[0] = 1;
+				return;
+			}
 			let bsz = state.sb.block_size();
 			let n_blks = (child.size() + bsz - 1) / bsz;
 			for b in 0..n_blks as u32 {
@@ -573,37 +480,20 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 					bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, phys);
 				}
 			}
-
-			/* Decrement child's link count and write back */
-			child.links_count = child.links_count.saturating_sub(1);
-			child.write(state.dev, &state.sb, &state.bgdt);
-
 			bitmap_alloc::free_inode(state.dev, &mut state.sb, &mut state.bgdt, child_ino);
-			let mut parent2 =
-				Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino).unwrap();
-			dir::remove_entry(state.dev, &state.sb, &state.bgdt, &parent2, name);
-
-			/* Buffer modified inodes for journaling */
-			let mut child_buf = alloc::vec![0u8; bsz];
-			child.serialize(&mut child_buf);
-			state.journal.journal_write(child_ino, child_buf);
-			let mut parent2_buf = alloc::vec![0u8; bsz];
-			parent2.serialize(&mut parent2_buf);
-			state.journal.journal_write(parent_ino, parent2_buf);
-
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
 			reply.data[0] = 0;
 		}
 
 		proto::MSG_RMDIR => {
+			/* Default to failure; only a successful removal sets success. */
+			reply.data[0] = 1;
 			/* Begin journal transaction */
 			state.journal.begin_transaction(state.dev);
 
-			let parent_ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+			let parent_ino = u32::from_le_bytes(d[..4].try_into().unwrap());
 			let nlen = d[4] as usize;
-			let nlen_clamped = nlen.min(112);
-			let name = core::str::from_utf8(&d[5..5 + nlen_clamped]).unwrap_or("");
+			if nlen == 0 || nlen > 112 || req.len < (5 + nlen) as u64 { return; }
+			let Ok(name) = core::str::from_utf8(&d[5..5 + nlen]) else { return; };
 
 			/* Read and mutate parent inode */
 			let mut parent = match Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino) {

@@ -142,6 +142,8 @@ pub fn alloc_inode(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTab
 
 		let mut bitmap = read_block(dev, sb, bitmap_blk);
 		if let Some(bit) = find_free_bit(&bitmap) {
+			let ino = (g as u32).checked_mul(sb.inodes_per_group)?.checked_add(bit as u32)?.checked_add(1)?;
+			if bit >= sb.inodes_per_group as usize || ino > sb.inodes_count || ino < sb.first_ino { continue; }
 			set_bit(&mut bitmap, bit);
 			write_block(dev, sb, bitmap_blk, &bitmap);
 
@@ -152,7 +154,6 @@ pub fn alloc_inode(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTab
 			sb.write_free_counts(dev);
 
 			/* inode numbers are 1-based */
-			let ino = g as u32 * sb.inodes_per_group + bit as u32 + 1;
 			return Some(ino);
 		}
 	}
@@ -163,11 +164,13 @@ pub fn alloc_inode(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTab
  * free_inode - Clear an inode's bit in the bitmap.
  */
 pub fn free_inode(dev: &dyn BlockDev, sb: &mut Superblock, bgdt: &mut BgDescTable, ino: u32) {
+	if ino < sb.first_ino || ino > sb.inodes_count || ino == 0 { return; }
 	let g = sb.inode_block_group(ino) as usize;
 	let bit_idx = sb.inode_local_index(ino) as usize;
 
 	let bitmap_blk = bgdt.get(g).inode_bitmap;
 	let mut bitmap = read_block(dev, sb, bitmap_blk);
+	if bitmap.get(bit_idx / 8).is_none_or(|byte| byte & (1 << (bit_idx % 8)) == 0) { return; }
 	clear_bit(&mut bitmap, bit_idx);
 	write_block(dev, sb, bitmap_blk, &bitmap);
 

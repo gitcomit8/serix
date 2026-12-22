@@ -18,27 +18,30 @@ use alloc::vec::Vec;
 pub const EXT4_FT_REG_FILE: u8 = 1;
 pub const EXT4_FT_DIR: u8 = 2;
 
-fn read_block(dev: &dyn BlockDev, sb: &Superblock, blk: u32) -> Vec<u8> {
+fn read_block(dev: &dyn BlockDev, sb: &Superblock, blk: u32) -> Option<Vec<u8>> {
+	if blk >= sb.blocks_count_lo { return None; }
 	let spb = sb.sectors_per_block();
 	let sec = sb.block_to_sector(blk as u64);
 	let bsz = sb.block_size();
 	let mut out = Vec::with_capacity(bsz);
 	for s in 0..spb {
 		let mut buf = [0u8; 512];
-		dev.read_block(sec + s, &mut buf);
+		if !dev.read_block(sec + s, &mut buf) { return None; }
 		out.extend_from_slice(&buf);
 	}
-	out
+	Some(out)
 }
 
-fn write_block(dev: &dyn BlockDev, sb: &Superblock, blk: u32, data: &[u8]) {
+fn write_block(dev: &dyn BlockDev, sb: &Superblock, blk: u32, data: &[u8]) -> bool {
+	if blk >= sb.blocks_count_lo || data.len() != sb.block_size() { return false; }
 	let spb = sb.sectors_per_block();
 	let sec = sb.block_to_sector(blk as u64);
 	for s in 0..spb as usize {
 		let mut buf = [0u8; 512];
 		buf.copy_from_slice(&data[s * 512..(s + 1) * 512]);
-		dev.write_block(sec + s as u64, &buf);
+		if !dev.write_block(sec + s as u64, &buf) { return false; }
 	}
+	true
 }
 
 fn for_each_entry<F>(block: &[u8], mut f: F)
@@ -50,10 +53,10 @@ where
 		let ino = u32::from_le_bytes([block[off], block[off + 1], block[off + 2], block[off + 3]]);
 		let rec_len = u16::from_le_bytes([block[off + 4], block[off + 5]]) as usize;
 		let nlen = block[off + 6] as usize;
-		if rec_len < 8 || off + rec_len > block.len() {
+		if rec_len < 8 || rec_len % 4 != 0 || off + rec_len > block.len() || nlen > rec_len - 8 {
 			break;
 		}
-		let name = &block[off + 8..off + 8 + nlen.min(block.len() - off - 8)];
+		let name = &block[off + 8..off + 8 + nlen];
 		if !f(off, ino, rec_len, name) {
 			return;
 		}
@@ -80,7 +83,7 @@ pub fn lookup_in_dir(
 	let n_blks = (dir_ino.size() + bsz - 1) / bsz;
 	for bi in 0..n_blks as u32 {
 		let phys = extent::get_block(dev, sb, &dir_ino.block, bi)?;
-		let block = read_block(dev, sb, phys);
+		let block = read_block(dev, sb, phys)?;
 		let mut found = None;
 		for_each_entry(&block, |_, ino, _, nb| {
 			if ino != 0 && nb == name.as_bytes() {
@@ -102,7 +105,7 @@ pub fn readdir(
 	sb: &Superblock,
 	bgdt: &BgDescTable,
 	dir_ino: &Inode,
-) -> Vec<(String, vfs::FileType)> {
+) -> Option<Vec<(String, vfs::FileType)>> {
 	let bsz = sb.block_size();
 	let n_blks = (dir_ino.size() + bsz - 1) / bsz;
 	let mut out = Vec::new();
@@ -111,7 +114,7 @@ pub fn readdir(
 			Some(p) => p,
 			None => continue,
 		};
-		let block = read_block(dev, sb, phys);
+		let block = read_block(dev, sb, phys)?;
 		for_each_entry(&block, |_, ino, _, nb| {
 			if ino != 0 {
 				if let Ok(s) = core::str::from_utf8(nb) {
@@ -133,9 +136,10 @@ pub fn readdir(
 			true
 		});
 	}
-	out
+	Some(out)
 }
 
+/* Insert a linear-directory entry, reporting allocation and I/O failure. */
 pub fn add_entry(
 	dev: &dyn BlockDev,
 	sb: &mut Superblock,
@@ -144,66 +148,52 @@ pub fn add_entry(
 	name: &str,
 	child_ino: u32,
 	file_type: u8,
-) {
-	let bsz = sb.block_size();
-	let name_b = name.as_bytes();
-	let nlen = name_b.len();
-	let needed = ((8 + nlen + 3) & !3) as u16;
-	let n_blks = (dir_ino.size() + bsz - 1) / bsz;
-
-	for bi in 0..n_blks as u32 {
-		let phys = match extent::get_block(dev, sb, &dir_ino.block, bi) {
-			Some(p) => p,
-			None => continue,
-		};
-		let mut block = read_block(dev, sb, phys);
-		let mut off = 0usize;
-		let mut inserted = false;
-		loop {
-			if off + 8 > block.len() {
-				break;
-			}
-			let rec = u16::from_le_bytes([block[off + 4], block[off + 5]]) as usize;
-			let elen = block[off + 6] as usize;
-			if rec < 8 {
-				break;
-			}
-			let actual = ((8 + elen + 3) & !3) as usize;
-			let next_off = off + rec;
-			if next_off >= block.len() {
-				if rec - actual >= needed as usize {
-					block[off + 4..off + 6].copy_from_slice(&(actual as u16).to_le_bytes());
-					let no = off + actual;
-					let nr = (rec - actual) as u16;
-					write_dir_entry(&mut block, no, child_ino, nr, nlen as u8, file_type, name_b);
-					write_block(dev, sb, phys, &block);
-					inserted = true;
-				}
-				break;
-			}
-			off = next_off;
-		}
-		if inserted {
-			/* Keep linear directory entries intact; HTree conversion is not safe yet. */
-			return;
-		}
+) -> bool {
+	if !dir_ino.is_dir() || super::htree::is_htree_indexed(dev, sb, dir_ino)
+		|| name.is_empty() || name.len() > 112 || name.contains(['/', '\0'])
+		|| matches!(name, "." | "..")
+	{
+		return false;
 	}
-	/* Allocate new block */
-	let phys = match super::bitmap_alloc::alloc_block(dev, sb, bgdt) {
-		Some(p) => p,
-		None => return,
-	};
-	let bi = n_blks as u32;
+	let bsz = sb.block_size();
+	let bytes = name.as_bytes();
+	let needed = (8 + bytes.len() + 3) & !3;
+	let n_blks = dir_ino.size().div_ceil(bsz);
+	for bi in 0..n_blks as u32 {
+		let Some(phys) = extent::get_block(dev, sb, &dir_ino.block, bi) else { return false; };
+		let Some(mut block) = read_block(dev, sb, phys) else { return false; };
+		let mut off = 0usize;
+		while off + 8 <= block.len() {
+			let ino = u32::from_le_bytes(block[off..off + 4].try_into().unwrap());
+			let rec = u16::from_le_bytes(block[off + 4..off + 6].try_into().unwrap()) as usize;
+			let nlen = block[off + 6] as usize;
+			if rec < 8 || rec % 4 != 0 || off + rec > block.len() || nlen > rec - 8 { return false; }
+			if ino == 0 && rec >= needed {
+				write_dir_entry(&mut block, off, child_ino, rec as u16, bytes.len() as u8, file_type, bytes);
+				return write_block(dev, sb, phys, &block);
+			}
+			let occupied = (8 + nlen + 3) & !3;
+			if rec >= occupied + needed {
+				block[off + 4..off + 6].copy_from_slice(&(occupied as u16).to_le_bytes());
+				write_dir_entry(&mut block, off + occupied, child_ino, (rec - occupied) as u16, bytes.len() as u8, file_type, bytes);
+				return write_block(dev, sb, phys, &block);
+			}
+			off += rec;
+		}
+		if off != block.len() { return false; }
+	}
+	let Some(phys) = super::bitmap_alloc::alloc_block(dev, sb, bgdt) else { return false; };
 	let mut block = alloc::vec![0u8; bsz];
-	write_dir_entry(
-		&mut block, 0, child_ino, bsz as u16, nlen as u8, file_type, name_b,
-	);
-	write_block(dev, sb, phys, &block);
-	extent::set_block(dev, sb, bgdt, &mut dir_ino.block, bi, phys);
+	write_dir_entry(&mut block, 0, child_ino, bsz as u16, bytes.len() as u8, file_type, bytes);
+	if !write_block(dev, sb, phys, &block)
+		|| !extent::set_block(dev, sb, bgdt, &mut dir_ino.block, n_blks as u32, phys)
+	{
+		super::bitmap_alloc::free_block(dev, sb, bgdt, phys);
+		return false;
+	}
 	dir_ino.size += bsz as u32;
 	dir_ino.blocks += sb.sectors_per_block() as u32;
-	dir_ino.write(dev, sb, bgdt);
-
+	dir_ino.write(dev, sb, bgdt)
 }
 
 pub fn remove_entry(
@@ -213,6 +203,11 @@ pub fn remove_entry(
 	dir_ino: &Inode,
 	name: &str,
 ) -> bool {
+	/* Indexed directories need a full HTree mutation path; refuse rather
+	 * than corrupt the tree with a linear rewrite. */
+	if super::htree::is_htree_indexed(dev, sb, dir_ino) {
+		return false;
+	}
 	let bsz = sb.block_size();
 	let n_blks = (dir_ino.size() + bsz - 1) / bsz;
 	for bi in 0..n_blks as u32 {
@@ -220,7 +215,7 @@ pub fn remove_entry(
 			Some(p) => p,
 			None => continue,
 		};
-		let mut block = read_block(dev, sb, phys);
+		let Some(mut block) = read_block(dev, sb, phys) else { return false; };
 		let mut prev_off: Option<usize> = None;
 		let mut found = None;
 		for_each_entry(&block, |cur, ino, rec, nb| {
@@ -238,8 +233,7 @@ pub fn remove_entry(
 				let pr = u16::from_le_bytes([block[poff + 4], block[poff + 5]]) as usize;
 				block[poff + 4..poff + 6].copy_from_slice(&((pr + rec) as u16).to_le_bytes());
 			}
-			write_block(dev, sb, phys, &block);
-			return true;
+			return write_block(dev, sb, phys, &block);
 		}
 	}
 	false
@@ -256,12 +250,12 @@ fn write_dir_entry(b: &mut [u8], off: usize, ino: u32, rec: u16, nlen: u8, ft: u
 /*
  * rmdir - Remove an empty directory
  *
- * 1. Lookup child inode by name
- * 2. Verify child is a directory and empty (only . and ..)
+ * 1. Lookup child inode by name and verify it is an empty linear directory
+ * 2. Remove the child's entry from the parent first, so a failed removal
+ *    cannot leave freed blocks still linked into the hierarchy
  * 3. Free all data blocks of the child directory
- * 4. Decrement parent's link count and remove entry from parent
- * 5. Decrement child's link count (. entry) and free inode
- * 6. Update parent's used_dirs counter
+ * 4. Decrement the parent's link count and free the child inode
+ * 5. Decrement the used_dirs counter of the group owning the child inode
  */
 pub fn rmdir(
 	dev: &dyn BlockDev,
@@ -275,13 +269,14 @@ pub fn rmdir(
 	/* 1. Lookup child inode */
 	let child_ino = lookup_in_dir(dev, sb, bgdt, dir_ino, name).ok_or("entry not found")?;
 
-	/* 2. Read child inode and verify it's a directory */
+	/* 2. Read child inode and verify it is an empty, non-indexed directory */
 	let child = Inode::read(dev, sb, bgdt, child_ino).ok_or("cannot read child inode")?;
 	if !child.is_dir() {
 		return Err("not a directory");
 	}
-
-	/* 3. Check if directory is empty (only . and ..) */
+	if super::htree::is_htree_indexed(dev, sb, &child) {
+		return Err("indexed directories are not supported");
+	}
 	let n_blks = (child.size() + bsz - 1) / bsz;
 	let mut entry_count = 0u32;
 	for bi in 0..n_blks as u32 {
@@ -289,7 +284,7 @@ pub fn rmdir(
 			Some(p) => p,
 			None => continue,
 		};
-		let block = read_block(dev, sb, phys);
+		let block = read_block(dev, sb, phys).ok_or("directory read failed")?;
 		for_each_entry(&block, |_, ino, _, _| {
 			if ino != 0 {
 				entry_count += 1;
@@ -301,6 +296,11 @@ pub fn rmdir(
 		return Err("directory not empty");
 	}
 
+	/* 3. Remove the directory entry from the parent before freeing data */
+	if !remove_entry(dev, sb, bgdt, dir_ino, name) {
+		return Err("failed to remove entry from parent");
+	}
+
 	/* 4. Free all data blocks of the child directory */
 	for bi in 0..n_blks as u32 {
 		if let Some(phys) = extent::get_block(dev, sb, &child.block, bi) {
@@ -308,29 +308,24 @@ pub fn rmdir(
 		}
 	}
 
-	/* 5. Remove directory entry from parent */
-	let parent_ino = dir_ino.ino;
-	let parent = Inode::read(dev, sb, bgdt, parent_ino).ok_or("cannot read parent inode")?;
-	if !remove_entry(dev, sb, bgdt, &parent, name) {
-		return Err("failed to remove entry from parent");
-	}
-
-	/* 6. Decrement parent's link count (validated) */
-	let mut parent_mut = Inode::read(dev, sb, bgdt, parent_ino).ok_or("cannot re-read parent")?;
+	/* 5. Decrement the parent's link count */
+	let mut parent_mut = Inode::read(dev, sb, bgdt, dir_ino.ino).ok_or("cannot re-read parent")?;
 	if parent_mut.links_count == 0 {
 		return Err("corrupted: parent link count is zero");
 	}
 	parent_mut.links_count -= 1;
-	parent_mut.write(dev, sb, bgdt);
+	if !parent_mut.write(dev, sb, bgdt) {
+		return Err("failed to write parent inode");
+	}
 
-	/* 7. Decrement child's link count (. entry) and free inode */
+	/* 6. Drop the child's link (. entry) and free its inode */
 	let mut child_mut = Inode::read(dev, sb, bgdt, child_ino).ok_or("cannot re-read child")?;
 	child_mut.links_count = child_mut.links_count.saturating_sub(1);
-	child_mut.write(dev, sb, bgdt);
+	let _ = child_mut.write(dev, sb, bgdt);
 	super::bitmap_alloc::free_inode(dev, sb, bgdt, child_ino);
 
-	/* 8. Update parent's used_dirs counter */
-	let g = sb.inode_block_group(parent_ino) as usize;
+	/* 7. used_dirs counts directories by the group owning their inode */
+	let g = sb.inode_block_group(child_ino) as usize;
 	bgdt.get_mut(g).used_dirs = bgdt.get(g).used_dirs.saturating_sub(1);
 	bgdt.write_entry(dev, sb, g);
 

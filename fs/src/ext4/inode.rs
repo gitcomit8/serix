@@ -43,39 +43,43 @@ impl Inode {
 		self.size as usize
 	}
 
-	fn read_block_bytes(dev: &dyn BlockDev, sb: &Superblock, blk: u32) -> Vec<u8> {
+	fn read_block_bytes(dev: &dyn BlockDev, sb: &Superblock, blk: u32) -> Option<Vec<u8>> {
+		if blk >= sb.blocks_count_lo { return None; }
 		let spb = sb.sectors_per_block();
 		let sec = sb.block_to_sector(blk as u64);
 		let bsz = sb.block_size();
 		let mut out = Vec::with_capacity(bsz);
 		for s in 0..spb {
 			let mut buf = [0u8; 512];
-			dev.read_block(sec + s, &mut buf);
+			if !dev.read_block(sec + s, &mut buf) { return None; }
 			out.extend_from_slice(&buf);
 		}
-		out
+		Some(out)
 	}
 
-	fn write_block_bytes(dev: &dyn BlockDev, sb: &Superblock, blk: u32, data: &[u8]) {
+	fn write_block_bytes(dev: &dyn BlockDev, sb: &Superblock, blk: u32, data: &[u8]) -> bool {
+		if blk >= sb.blocks_count_lo || data.len() != sb.block_size() { return false; }
 		let spb = sb.sectors_per_block();
 		let sec = sb.block_to_sector(blk as u64);
 		for s in 0..spb as usize {
 			let mut buf = [0u8; 512];
 			buf.copy_from_slice(&data[s * 512..(s + 1) * 512]);
-			dev.write_block(sec + s as u64, &buf);
+			if !dev.write_block(sec + s as u64, &buf) { return false; }
 		}
+		true
 	}
 
 	pub fn read(dev: &dyn BlockDev, sb: &Superblock, bgdt: &BgDescTable, ino: u32) -> Option<Self> {
+		if ino == 0 || ino > sb.inodes_count { return None; }
 		let group = sb.inode_block_group(ino) as usize;
 		let idx = sb.inode_local_index(ino) as usize;
 		let isz = sb.inode_size as usize;
 		let bsz = sb.block_size();
-		let bg = bgdt.get(group);
+		let bg = bgdt.entries.get(group)?;
 		let byte_off = idx * isz;
 		let block_idx = byte_off / bsz;
 		let off_in_blk = byte_off % bsz;
-		let blk_data = Self::read_block_bytes(dev, sb, bg.inode_table + block_idx as u32);
+		let blk_data = Self::read_block_bytes(dev, sb, bg.inode_table.checked_add(block_idx as u32)?)?;
 		if blk_data.len() < off_in_blk + 128 {
 			return None;
 		}
@@ -115,18 +119,21 @@ impl Inode {
 		}
 	}
 
-	pub fn write(&self, dev: &dyn BlockDev, sb: &Superblock, bgdt: &BgDescTable) {
+	pub fn write(&self, dev: &dyn BlockDev, sb: &Superblock, bgdt: &BgDescTable) -> bool {
+		if self.ino == 0 || self.ino > sb.inodes_count { return false; }
 		let group = sb.inode_block_group(self.ino) as usize;
 		let idx = sb.inode_local_index(self.ino) as usize;
 		let isz = sb.inode_size as usize;
 		let bsz = sb.block_size();
-		let bg = bgdt.get(group);
+		let Some(bg) = bgdt.entries.get(group) else { return false; };
 		let byte_off = idx * isz;
 		let block_idx = byte_off / bsz;
 		let off_in_blk = byte_off % bsz;
-		let mut blk_data = Self::read_block_bytes(dev, sb, bg.inode_table + block_idx as u32);
+		let Some(block) = bg.inode_table.checked_add(block_idx as u32) else { return false; };
+		let Some(mut blk_data) = Self::read_block_bytes(dev, sb, block) else { return false; };
+		if off_in_blk + 128 > blk_data.len() { return false; }
 		let dst = &mut blk_data[off_in_blk..off_in_blk + 128];
 		self.serialize(dst);
-		Self::write_block_bytes(dev, sb, bg.inode_table + block_idx as u32, &blk_data);
+		Self::write_block_bytes(dev, sb, block, &blk_data)
 	}
 }
