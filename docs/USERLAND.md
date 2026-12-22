@@ -154,6 +154,7 @@ The current live ISO uses the layout below. The proposed installed hierarchy is 
 │       └── cap-audit
 ├── home/                 optional data ext4, otherwise empty read-only placeholder
 ├── tmp/                  data ext4 if provisioned, otherwise RAM
+├── ramfs/                volatile frame-backed files, RAM quota
 ├── root/                 RAM, writable, cleared on boot
 └── mnt/                  optional ext4 data disk (empty when absent)
 ```
@@ -167,6 +168,7 @@ The current live ISO uses the layout below. The proposed installed hierarchy is 
 | `/home` | data ext4 if provisioned, otherwise read-only payload | conditional | persistent with data disk |
 | `/tmp` | data ext4 if provisioned, otherwise `RamDir` | yes | conditional |
 | `/root` | `RamDir` mounted by kernel | yes | live |
+| `/ramfs` | frame-backed files, quota of usable RAM / 8 | yes | volatile |
 | `/mnt` | data ext4, mounted by init | yes | optional, live |
 | `/dev/null`, `/dev/console` | special inodes | n/a | missing |
 | `/dev/live*` | read-only ISO module and partitions | no | live |

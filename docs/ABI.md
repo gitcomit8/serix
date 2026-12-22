@@ -291,7 +291,7 @@ Five aligned `u64` fields:
 ### Executable search order (current `dev` live payload)
 
 - Primary search order: `/ubin`, then `/usr/bin` (falling back to `/bin` when booting an older payload without `/ubin`).
-- Writable locations on the live image: `/tmp`, `/root`, and optional persistent ext4 `/mnt` and `/home`. Provisioned data disks back `/tmp` with ext4. The live system payload is mounted read-only.
+- Writable locations on the live image: `/tmp`, `/root`, `/ramfs`, and optional persistent ext4 `/mnt` and `/home`. Provisioned data disks back `/tmp` with ext4. The live system payload is mounted read-only.
 - See [FHS.md](FHS.md) for the proposed installed filesystem hierarchy (`/ubin`, `/system/lib`, `/apps/<application>`, `/home/config/$USER/`, `/home/cache/$USER/`, `/home/data/$USER/`).
 
 ### Features not present in the current ABI

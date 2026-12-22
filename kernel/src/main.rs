@@ -21,6 +21,7 @@ pub mod process;
 pub mod smp;
 pub mod stdio;
 pub mod procfs;
+mod ramfs;
 mod syscall;
 mod init;
 

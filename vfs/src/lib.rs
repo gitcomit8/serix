@@ -429,13 +429,19 @@ impl INode for RamFile {
  */
 pub struct RamDir {
 	pub name: String,
+	file_factory: fn(&str) -> Arc<dyn INode>,
 	children: Mutex<Vec<(String, Arc<dyn INode>)>>,
 }
 
 impl RamDir {
 	pub fn new(name: &str) -> Self {
+		Self::with_file_factory(name, |name| Arc::new(RamFile::new(name)))
+	}
+
+	pub fn with_file_factory(name: &str, file_factory: fn(&str) -> Arc<dyn INode>) -> Self {
 		Self {
 			name: String::from(name),
+			file_factory,
 			children: Mutex::new(Vec::new()),
 		}
 	}
@@ -470,13 +476,13 @@ impl INode for RamDir {
 	}
 
 	fn create_file(&self, name: &str) -> Result<Arc<dyn INode>, &'static str> {
-		let node: Arc<dyn INode> = Arc::new(RamFile::new(name));
+		let node = (self.file_factory)(name);
 		self.insert(name, Arc::clone(&node))?;
 		Ok(node)
 	}
 
 	fn mkdir(&self, name: &str) -> Result<(), &'static str> {
-		let dir: Arc<dyn INode> = Arc::new(RamDir::new(name));
+		let dir: Arc<dyn INode> = Arc::new(RamDir::with_file_factory(name, self.file_factory));
 		self.insert(name, dir)
 	}
 

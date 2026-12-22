@@ -216,7 +216,16 @@ behavior. Ayaan is the initial fixture account name; account authentication
 and per-user grants are still pending. QEMU verified writes through both
 mounts and persistent home contents after reboot.
 
-Next increments complete the installed writable-volume and RAM filesystem contracts. Native process-image replacement, dynamic linking
+`/ramfs` now mounts at boot and allocates file data in physical frames on
+demand, with a shared quota of one eighth of the usable Limine memory map
+rounded down to the page size. File growth also checks the available boot
+frame pool and fallible frame-list allocation. Truncation or final inode
+release returns frames. The quota covers file data; directory and inode
+metadata use the existing fixed kernel heap. Administrator quota
+configuration remains pending. QEMU verified a cross-page write, zero
+filled gaps, oversized-write refusal and truncate/rewrite.
+
+Next increments complete the installed writable-volume contract. Native process-image replacement, dynamic linking
 and persistent capabilities remain prerequisites for the complete application
 installation model.
 

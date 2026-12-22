@@ -170,7 +170,7 @@ payload: ext4d policyd init rsh
 	         $(PAYLOAD_STAGE)/root/system/services $(PAYLOAD_STAGE)/root/mnt $(PAYLOAD_STAGE)/root/bin \
 	         $(PAYLOAD_STAGE)/root/usr/bin $(PAYLOAD_STAGE)/root/ubin \
 	         $(PAYLOAD_STAGE)/root/system/bin $(PAYLOAD_STAGE)/root/etc/serix \
-	         $(PAYLOAD_STAGE)/root/tmp $(PAYLOAD_STAGE)/root/home
+	         $(PAYLOAD_STAGE)/root/tmp $(PAYLOAD_STAGE)/root/home $(PAYLOAD_STAGE)/root/ramfs
 	cp payload/bootstrap/SERIX.MRK $(PAYLOAD_STAGE)/boot/
 	cp $(EXT4D_BIN) $(PAYLOAD_STAGE)/boot/system/services/ext4d
 	cp $(INIT_BIN) $(PAYLOAD_STAGE)/boot/system/services/init

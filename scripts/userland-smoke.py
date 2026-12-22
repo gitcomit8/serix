@@ -342,6 +342,7 @@ def test(work):
             keyboard(mon, "run probe")
             result = expect("rsh> ", 9)
             assert "native executable lookup cannot grant spawn" in result
+            assert "bounded ramfs growth, zero fill and truncation verified" in result
             assert "syscall gate verified" in result and "directory and duplicate handles verified" in result
             assert "restricted admin verified" in result and "pipeline bytes verified" in result, result[-800:]
     print("PASS mount isolation and data write", flush=True)

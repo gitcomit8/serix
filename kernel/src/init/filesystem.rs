@@ -45,6 +45,7 @@ pub fn init_filesystem() {
 		.unwrap();
 	proc.insert("serix", serix).unwrap();
 	vfs::mount_with_flags("/proc", proc, true);
+	crate::ramfs::mount();
 	for name in ["/tmp", "/root"] {
 		vfs::mount(name, Arc::new(vfs::RamDir::new(name)));
 	}
