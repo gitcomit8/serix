@@ -256,7 +256,7 @@ pub extern "C" fn _start() -> ! {
 
 	/* Idle loop — timer interrupts drive preemptive scheduling */
 	loop {
-		process::reap_orphans();
+		process::reap_exited();
 		hlt();
 	}
 }

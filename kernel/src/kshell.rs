@@ -124,11 +124,11 @@ pub unsafe extern "C" fn kshell_task() -> ! {
  */
 fn read_byte() -> u8 {
 	let mut last_reap = apic::timer::ticks();
-	crate::process::reap_orphans();
+	crate::process::reap_exited();
 	loop {
 		let now = apic::timer::ticks();
 		if now != last_reap {
-			crate::process::reap_orphans();
+			crate::process::reap_exited();
 			last_reap = now;
 		}
 		x86_64::instructions::interrupts::enable();

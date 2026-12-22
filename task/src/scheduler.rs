@@ -441,6 +441,12 @@ pub fn find_zombie_child(parent_id: u64, child_pid: i64) -> Option<Arc<Mutex<Tas
 	Some(rq.zombies.remove(pos))
 }
 
+/* Find an inactive local zombie that still owns its user image. */
+pub fn zombie_with_resources() -> Option<Arc<Mutex<TaskCB>>> {
+	let rq = get_per_cpu_run_queue(current_cpu_id()).lock();
+	rq.zombies.iter().find(|task| task.lock().pml4_frame.is_some()).cloned()
+}
+
 /* take_orphan_zombie - Remove a dead task whose parent no longer waits.
  * Only the local CPU's zombies are eligible: this CPU must already have
  * switched off the task's stack and address space.

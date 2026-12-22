@@ -69,7 +69,7 @@ pub fn spawn_idle() {
 
 unsafe extern "C" fn idle_task() -> ! {
 	loop {
-		crate::process::reap_orphans();
+		crate::process::reap_exited();
 		x86_64::instructions::interrupts::enable_and_hlt();
 	}
 }

@@ -33,7 +33,12 @@ pub fn orphan_children(children: &[u64]) {
 	ORPHANS.lock().extend(children.iter().copied());
 }
 
-pub fn reap_orphans() {
+/* Kernel adoption makes a dead parent's PID invisible to orphaned children. */
+pub fn parent_id(task_id: u64, original_parent: u64) -> u64 {
+	if ORPHANS.lock().contains(&task_id) { 0 } else { original_parent }
+}
+
+pub fn reap_exited() {
 	x86_64::instructions::interrupts::without_interrupts(|| {
 		loop {
 			let mut orphans = ORPHANS.lock();
@@ -47,19 +52,29 @@ pub fn reap_orphans() {
 			drop(orphans);
 			reclaim_process(&mut dead);
 		}
+		/* Parents may defer wait indefinitely. Keep the status record but
+		 * release the inactive image, stack and capability state promptly. */
+		while let Some(zombie) = task::scheduler::zombie_with_resources() {
+			reclaim_process(&mut zombie.lock());
+		}
 	});
 }
 
 /* reclaim_process - Release the resources of a task that can never run again. */
 pub fn reclaim_process(task: &mut task::TaskCB) {
 	crate::fd::cleanup(task.id.0);
-	let space = task.cspace.lock();
+	let mut space = task.cspace.lock();
 	let store = capability::global_cap_store().lock();
-	for (_, id, _) in space.iter() {
-		store.remove(id);
+	for slot in 0..space.len() {
+		if let Some((id, _)) = space.get(slot) {
+			store.remove(id);
+			space.remove(slot);
+		}
 	}
 	drop(store);
 	drop(space);
+	task.vma_manager.maps.lock().clear();
+	task.children.clear();
 	if let Some(root) = task.pml4_frame.take() {
 		let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
 		unsafe { memory::destroy_user_page_table(root, &mut allocator.frame_alloc) };

@@ -321,3 +321,8 @@ x87/SSE state and VMA metadata. On failure the previous image continues.
 `SLEEP_TICKS` blocks the caller until that counter reaches its deadline.
 The tick duration is currently uncalibrated, so these calls expose ticks
 rather than seconds or nanoseconds.
+
+Exited children release their image and descriptor resources after switching
+away, while retaining waitable child status. `GETPPID` returns zero after
+kernel adoption of an orphan, and `WAIT` rejects an unmapped or read-only
+status destination before collecting the child.

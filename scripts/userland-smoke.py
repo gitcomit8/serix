@@ -203,6 +203,25 @@ def test_background_jobs(work):
     print("PASS background jobs, idle reaping, EOF and wait status", flush=True)
 
 
+def test_zombie_resources(work):
+    for cpus in (1, 4):
+        with guest(work, [], cpus) as (expect, monitor):
+            boot = expect("rsh> ")
+            shell = int(re.findall(r"\[SPAWN\] pid=(\d+)", boot)[-1])
+            with socket.socket(socket.AF_UNIX) as mon:
+                mon.connect(str(monitor))
+                monitor_reply(mon)
+                keyboard(mon, "start sleep 2500")
+                result = expect("rsh> ", 2)
+                child = int(re.search(r"started sleep \(pid (\d+)\)", result)[1])
+                keyboard(mon, "exec sleep 5000")
+                result = expect(f"[reap] pid={child}")
+                assert f"[EXEC] pid={shell}" in result and f"[reap] pid={shell}" not in result
+                result = expect("rsh> ", 3)
+                assert f"[reap] pid={shell}" in result and "rsh exited 0, restarting" in result
+        print(f"PASS {cpus} CPU early zombie resource reclamation with retained parent status", flush=True)
+
+
 def test_timers(work):
     for cpus in (1, 4):
         with guest(work, [], cpus) as (expect, monitor):
@@ -277,6 +296,7 @@ def test_persistent_namespaces(work):
 
 
 def test(work):
+    test_zombie_resources(work)
     test_timers(work)
     test_exec(work)
     test_persistent_namespaces(work)

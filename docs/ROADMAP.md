@@ -115,3 +115,10 @@ A dedicated low-priority BSP idle task keeps timer interrupts active when all
 user tasks block. QEMU verified immediate, foreground and background sleep
 with one and four CPUs. Clock calibration and asynchronous signals remain
 future work.
+
+Exited processes now release the inactive user image and kernel stack even
+when their parent defers `WAIT`. The local zombie record retains its PID and
+exit status until collected. The kernel adopts orphaned children, which report
+parent PID zero. `WAIT` validates the writable status mapping before consuming
+a record. QEMU verified early resource reclamation while the parent slept
+in a replacement image and subsequent init wait/respawn on one and four CPUs.

@@ -373,7 +373,7 @@ extern "C" fn syscall_dispatcher(
 	arg5: u64,
 ) -> u64 {
 	use capability::Rights;
-	crate::process::reap_orphans();
+	crate::process::reap_exited();
 	let descriptor = authorization_for(nr);
 	let deny = |errno| {
 		hal::serial_println!(
@@ -597,7 +597,8 @@ extern "C" fn syscall_dispatcher(
 		SYS_GETPPID => {
 			let id = task::scheduler::current_task_id();
 			if let Some(arc) = task::scheduler::current_task_arc() {
-				arc.lock().parent_id
+				let parent = arc.lock().parent_id;
+				crate::process::parent_id(id, parent)
 			} else {
 				0
 			}
@@ -616,7 +617,9 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EINVAL;
 			}
 			if !status_ptr.is_null()
-				&& (!status_ptr.is_aligned() || !is_user_accessible(status_ptr.cast(), 4))
+				&& (!status_ptr.is_aligned() || !is_user_accessible(status_ptr.cast(), 4)
+					|| !matches!(unsafe { memory::init_offset_page_table(memory::hhdm_offset()) }.translate(VirtAddr::new(arg4)),
+						TranslateResult::Mapped { flags, .. } if flags.contains(PageTableFlags::USER_ACCESSIBLE | PageTableFlags::WRITABLE)))
 			{
 				return ERRNO_EFAULT;
 			}
