@@ -203,6 +203,22 @@ def test_background_jobs(work):
     print("PASS background jobs, idle reaping, EOF and wait status", flush=True)
 
 
+def test_booted_diagnostics(work):
+    with guest(work, []) as (expect, monitor):
+        expect("rsh> ")
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.connect(str(monitor))
+            monitor_reply(mon)
+            keyboard(mon, "processcheck")
+            result = expect("rsh> ", 2)
+            assert "spawn descriptor cursor and process selftest complete" in result
+            keyboard(mon, "cat /bin/core | cat > /tmp/serix-selftest-copy")
+            expect("rsh> ", 3)
+            keyboard(mon, "selftest")
+            assert "[probe] selftest complete" in expect("rsh> ", 4)
+    print("PASS booted ISO processcheck and selftest", flush=True)
+
+
 def test_signals(work):
     spin = work / "spin"
     subprocess.run(["as", "--64", "-o", work / "spin.o"], check=True,
@@ -349,6 +365,7 @@ def test_persistent_namespaces(work):
 
 
 def test(work):
+    test_booted_diagnostics(work)
     test_signals(work)
     test_fork(work)
     test_zombie_resources(work)

@@ -160,7 +160,7 @@ extern "C" fn main(_: usize) -> ! {
 	}
 }
 
-/* Test-only fork probe: verify private data and explicitly inherited descriptors. */
+/* Verify private data and explicitly inherited descriptors. */
 fn verify_fork() {
 	use ulib::*;
 	let parent = serix_getpid();
@@ -194,4 +194,22 @@ fn verify_fork() {
 	file.close();
 	omitted.close();
 	println!("[fork] private VM, child status and shared descriptor cursor verified");
+}
+
+/* Exercise fork and spawn descriptor mapping from a booted interactive ISO. */
+fn processcheck() {
+	use ulib::*;
+	verify_fork();
+	let file = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+	assert_eq!(serix_seek(file.cap(), 1), 0);
+	let map = InheritFile::new(file.cap(), 8, 1);
+	assert_eq!(spawn_at_with_files(SEARCH_DIRS[0], "selftest", &["selftest", "inherit"], &[], [None; 3], &[map, map]), -22);
+	let child = spawn_at_with_files(SEARCH_DIRS[0], "selftest", &["selftest", "inherit"], &[], [None; 3], &[map]);
+	assert!(child > 0);
+	assert_eq!(serix_wait(child), (child, 0));
+	let mut byte = [0];
+	assert_eq!(read(file.cap(), &mut byte), 1);
+	assert_eq!(byte, [2]);
+	assert_eq!(file.close(), 0);
+	println!("[probe] spawn descriptor cursor and process selftest complete");
 }

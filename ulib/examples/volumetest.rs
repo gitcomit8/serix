@@ -1,4 +1,4 @@
-/* Installed only on disposable images by scripts/userland-smoke.py. */
+/* Native ABI diagnostic, also used on disposable images by userland-smoke.py. */
 #![no_std]
 #![no_main]
 
@@ -15,11 +15,24 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 entry!(main);
 
-extern "C" fn main(_: usize) -> ! {
+extern "C" fn main(rsp: usize) -> ! {
+	unsafe { capture_args(rsp) };
+	let interactive = arg(0) == Some(b"selftest");
+	if interactive && arg(1) == Some(b"inherit") {
+		let cap = CapabilityRef { slot: 8, generation: 1 };
+		let mut magic = [0; 3];
+		assert_eq!(read(cap, &mut magic), 3);
+		assert_eq!(&magic, b"ELF");
+		assert_eq!(write(cap, b"x"), -2);
+		assert_eq!(serix_seek(cap, 0), -2);
+		println!("[probe] inherited descriptor authority verified");
+		exit(0);
+	}
+	let data_test = !interactive || arg(1) == Some(b"data");
 	/* Every protected number must reject a stale token before touching pointers. */
 	for nr in [
 		4usize, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34,
-		35, 36, 90, 91, 92, 93, 94, 95, 96, 999,
+		35, 36, 37, 90, 91, 92, 93, 94, 95, 96, 999,
 	] {
 		let result: isize;
 		unsafe {
@@ -30,6 +43,7 @@ extern "C" fn main(_: usize) -> ! {
 	}
 	assert_eq!(serix_power(ROOT_CAP, PowerAction::Shutdown), -2);
 	assert_eq!(serix_power(ROOT_CAP, PowerAction::Reboot), -2);
+	assert_eq!(serix_signal(ROOT_CAP, 1, 9), -2);
 	assert!(serix_spawn("/system/services/policyd") < 0);
 	let native = opendir(ROOT_CAP, "/ubin").unwrap();
 	assert_eq!(spawn_at(native.0.cap(), "hello", &["hello"], &[]), -2);
@@ -72,39 +86,45 @@ extern "C" fn main(_: usize) -> ! {
 	assert!(write(ro, b"no") < 0);
 	assert!(serix_mount(ROOT_CAP, "/dev/sda1", "/", 0) < 0);
 	assert!(serix_policy_reload(ROOT_CAP, "/etc/serix/policy.toml") < 0);
-	let file = serix_open(ROOT_CAP, "/mnt/probe");
-	assert!(file > 0);
-	let rw = Handle::result(file).unwrap().cap();
-	assert_eq!(write(rw, b"updated"), 7);
-	assert_eq!(serix_seek(rw, 0), 0);
-	let mut buf = [0; 7];
-	assert_eq!(read(rw, &mut buf), 7);
-	assert_eq!(&buf, b"updated");
+	if data_test {
+		let path = if interactive { "/mnt/serix-selftest" } else { "/mnt/probe" };
+		let file = serix_open(ROOT_CAP, path);
+		assert!(file > 0);
+		let rw = Handle::result(file).unwrap().cap();
+		assert_eq!(write(rw, b"updated"), 7);
+		assert_eq!(serix_seek(rw, 0), 0);
+		let mut buf = [0; 7];
+		assert_eq!(read(rw, &mut buf), 7);
+		assert_eq!(&buf, b"updated");
+		println!("[probe] writable data verified");
+	}
+
 	let ram = opendir(ROOT_CAP, "/ramfs").unwrap();
-	let scratch = open_output(ram, "probe", false).unwrap();
+	let scratch = open_output(ram, "serix-selftest", false).unwrap();
 	assert_eq!(serix_seek(scratch.cap(), 4094), 0);
 	assert_eq!(write(scratch.cap(), b"cross"), 5);
 	assert_eq!(serix_seek(scratch.cap(), 1usize << 40), 0);
 	assert_eq!(write(scratch.cap(), b"over quota"), 0);
 	assert_eq!(scratch.close(), 0);
-	let scratch = open_at(ram, "probe").unwrap();
+	let scratch = open_at(ram, "serix-selftest").unwrap();
 	assert_eq!(serix_seek(scratch.cap(), 4090), 0);
 	let mut page_edge = [0xff; 9];
 	assert_eq!(read(scratch.cap(), &mut page_edge), 9);
 	assert_eq!(&page_edge, b"\0\0\0\0cross");
 	assert_eq!(read(scratch.cap(), &mut page_edge), 0);
 	assert_eq!(scratch.close(), 0);
-	let scratch = open_output(ram, "probe", false).unwrap();
+	let scratch = open_output(ram, "serix-selftest", false).unwrap();
 	assert_eq!(write(scratch.cap(), b"new"), 3);
 	assert_eq!(scratch.close(), 0);
-	let scratch = open_at(ram, "probe").unwrap();
+	let scratch = open_at(ram, "serix-selftest").unwrap();
 	assert_eq!(read(scratch.cap(), &mut page_edge), 3);
 	assert_eq!(&page_edge[..3], b"new");
 	assert_eq!(scratch.close(), 0);
 	assert_eq!(ram.0.close(), 0);
 	println!("[probe] bounded ramfs growth, zero fill and truncation verified");
 	let source = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
-	let copy = Handle::result(serix_open(ROOT_CAP, "/tmp/copy")).unwrap();
+	let copy_path = if interactive { "/tmp/serix-selftest-copy" } else { "/tmp/copy" };
+	let copy = Handle::result(serix_open(ROOT_CAP, copy_path)).unwrap();
 	let mut original = [0u8; 512];
 	let mut copied = [0u8; 512];
 	let mut total = 0;
@@ -118,6 +138,7 @@ extern "C" fn main(_: usize) -> ! {
 	}
 	assert!(total > 4096);
 	println!("[probe] pipeline bytes verified");
-	println!("[probe] read-only root, writable data and restricted admin verified");
+	println!("[probe] read-only root and restricted admin verified");
+	println!("[probe] selftest complete");
 	exit(0)
 }

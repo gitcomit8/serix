@@ -81,6 +81,7 @@ fn cmd_help() {
 	ulib::println!("  fork PROGRAM [ARGS]   Fork a private process, then exec");
 	ulib::println!("  start PROGRAM [ARGS], jobs, wait [PID] - Background children");
 	ulib::println!("  kill PID [9|15]       Terminate a runnable or timer-sleeping child");
+	ulib::println!("  processcheck         Verify fork and explicit descriptor inheritance");
 	ulib::println!("  help              - Display this help message");
 	ulib::println!("  echo [args...]    - Echo arguments to the screen");
 	ulib::println!("  shutdown / reboot - Power off or restart Serix");
