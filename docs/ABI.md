@@ -1,6 +1,6 @@
 # Serix Application Binary Interface (ABI)
 
-> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (39-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
+> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (40-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
 
 This document is the published ABI reference for building native Ring 3 applications for Serix on x86_64. Every contract below is grounded in the current repository documentation. Because the ABI is experimental and versioned with the kernel, build applications against the matching `ulib` crate and linker script (`user.ld`).
 
@@ -161,6 +161,7 @@ For protected calls, the arguments listed in the rightmost column **follow** `sl
 | 6 | `EXEC` | `SPAWN` | 48-byte path/argv/envp request; replaces the caller image on success |
 | 7 | `CLOCK_TICKS` | — | returns raw monotonic BSP timer ticks |
 | 8 | `SLEEP_TICKS` | — | relative ticks in RDI; returns `0` after the deadline |
+| 9 | `FORK` | `SPAWN` | pointer to grant array, count (max 16), flags zero; returns child PID in parent and 0 in child |
 | 10 | `OPEN` | `LOOKUP` | path pointer, length; returns handle token |
 | 11 | `CLOSE` | live capability | closes slot; returns `0` |
 | 12 | `READ` | `READ` | buffer pointer, length; returns bytes read |
@@ -299,7 +300,7 @@ Five aligned `u64` fields:
 
 ### Features not present in the current ABI
 
-- No Linux/POSIX syscall compatibility layer, signals, `fork`, `clone`, or threading. Native `EXEC` replaces an image using a delegated executable directory.
+- No Linux/POSIX syscall compatibility layer, signals, shared-address-space `clone`, or threading. Private native `FORK` is available. Native `EXEC` replaces an image using a delegated executable directory.
 - No dynamic linker, shared libraries, or TLS.
 - No multi-user accounts or POSIX permission bits; read-only is a mount property and native access control is capability-based.
 - No graphics or windowing userspace API.
@@ -326,3 +327,15 @@ Exited children release their image and descriptor resources after switching
 away, while retaining waitable child status. `GETPPID` returns zero after
 kernel adoption of an orphan, and `WAIT` rejects an unmapped or read-only
 status destination before collecting the child.
+
+### Private native fork
+
+`FORK` requires an executable-directory SPAWN capability and copies user
+pages eagerly, including the stack. Shared VMAs are rejected. The child
+returns zero at the original syscall instruction boundary; the parent receives
+the child PID. The child has a separate capability namespace and receives
+only explicitly listed inode grants, preserving each selected slot and
+generation and sharing its open-file cursor with the parent. Each 16-byte
+`ForkGrant` contains a packed source token and attenuated rights mask.
+Administrative, power and IPC rights are not accepted. `ulib::serix_fork`
+implements the request. `rsh fork PROGRAM [ARGS]` forks and execs in the child.

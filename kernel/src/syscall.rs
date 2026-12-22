@@ -196,7 +196,7 @@ fn valid_leaf(name: &str) -> bool {
  */
 pub fn init_syscalls() {
 	task::USER_FAULT_HOOK.call_once(|| |code| {
-		syscall_dispatcher(SYS_EXIT, code as u64, 0, 0, 0, 0);
+		syscall_dispatcher(SYS_EXIT, code as u64, 0, 0, 0, 0, core::ptr::null());
 		unreachable!()
 	});
 	/* Enable System Call Extensions (SCE) in EFER */
@@ -318,11 +318,22 @@ unsafe extern "C" fn syscall_entry() {
 		"mov rsi, rdi",          /* arg1 */
 		"mov rdi, rax",          /* syscall number */
 
-		/* 5. Call Dispatcher */
+		/* Pass the saved user register frame as the seventh dispatcher argument. */
+		"sub rsp, 16",
+		"lea rax, [rsp + 16]",
+		"mov [rsp], rax",
 		"call {syscall_handler}",
+		"add rsp, 16",
+		"jmp {return_to_user}",
+		syscall_handler = sym syscall_dispatcher,
+		return_to_user = sym syscall_return,
+	);
+}
 
-		/* RAX now holds the return value. We must NOT overwrite it when restoring. */
-
+/* Restore the syscall frame, also used by a newly forked process. */
+#[unsafe(naked)]
+unsafe extern "C" fn syscall_return() {
+	naked_asm!(
 		/* 6. Restore Context */
 		"pop r15",
 		"pop r14",
@@ -347,9 +358,17 @@ unsafe extern "C" fn syscall_entry() {
 		/* 7. Return to Userspace */
 		"pop rsp",
 		"sysretq",
-		syscall_handler = sym syscall_dispatcher,
 	);
 }
+
+/* A fork child returns from the same userspace syscall with zero. */
+#[unsafe(naked)]
+pub unsafe extern "C" fn fork_return() -> ! {
+	naked_asm!("xor eax, eax", "jmp {return_to_user}", return_to_user = sym syscall_return);
+}
+
+/* Exact word count for the register frame pushed by syscall_entry. */
+pub type SyscallFrame = [u64; 16];
 
 /*
  * syscall_dispatcher - High-level syscall handler
@@ -371,6 +390,7 @@ extern "C" fn syscall_dispatcher(
 	arg3: u64,
 	arg4: u64,
 	arg5: u64,
+	frame: *const SyscallFrame,
 ) -> u64 {
 	use capability::Rights;
 	crate::process::reap_exited();
@@ -691,6 +711,32 @@ extern "C" fn syscall_dispatcher(
 			}
 			crate::process::grant_child(arg3, inode, id, Rights(arg4 as u32)).unwrap_or_else(deny)
 		}
+		SYS_FORK => {
+			let (dir, rights, _) = authorized.unwrap();
+			if rights.contains(Rights::PLATFORM_ADMIN) || dir.metadata() != vfs::FileType::Directory {
+				return deny(ERRNO_EPERM);
+			}
+			if frame.is_null() || arg4 > 16 || arg5 != 0 { return ERRNO_EINVAL; }
+			let mut raw = [[0u64; 2]; 16];
+			if arg4 != 0 {
+				let bytes = unsafe { core::slice::from_raw_parts_mut(raw.as_mut_ptr().cast(), arg4 as usize * 16) };
+				if let Err(error) = copy_from_user(arg3, bytes) { return error; }
+			}
+			let allowed = Rights::READ | Rights::WRITE | Rights::SEEK | Rights::DUP | Rights::LOOKUP
+				| Rights::CREATE_OUTPUT | Rights::SPAWN | Rights::WAIT | Rights::PIPE | Rights::MMAP | Rights::MUNMAP;
+			let mut grants = alloc::vec::Vec::new();
+			for &[token, mask] in &raw[..arg4 as usize] {
+				if mask == 0 || mask > u32::MAX as u64 || !allowed.contains(Rights(mask as u32)) {
+					return deny(ERRNO_EINVAL);
+				}
+				grants.push((capability::CapabilityRef::from_syscall(token as u32 as usize, (token >> 32) as u32), Rights(mask as u32)));
+			}
+			match crate::process::fork_current(unsafe { &*frame }, &grants) {
+				Ok(pid) => pid,
+				Err(reason) => { hal::serial_println!("[FORK] failed: {}", reason); ERRNO_EINVAL }
+			}
+		}
+
 		SYS_SPAWN | SYS_EXEC => {
 			let (dir, rights, _) = authorized.unwrap();
 			let mut req = [0u64; 11];

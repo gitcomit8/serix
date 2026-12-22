@@ -521,8 +521,13 @@ Settled 2026-11-14. These constrain implementation; do not reopen them mid-step.
 
 ## 13. Non-goals
 
-Disk installation, bootloader installation, installed-system UEFI boot, networking, dynamic linking, `fork`, multi-user, package management. The live ISO and Limine remain the delivery mechanism.
+Disk installation, bootloader installation, installed-system UEFI boot, networking, dynamic linking, shared-address-space clone, multi-user, package management. The live ISO and Limine remain the delivery mechanism.
 
 Native `exec PROGRAM [ARGS]` in rsh uses the delegated executable directories
 and exported environment. It replaces the shell image in place. Init waits
 for the same PID and restarts rsh when the replacement exits.
+
+`fork PROGRAM [ARGS]` copies the shell image into a private child which then
+execs the named program. The shell retains its own image and waits for the
+child. The selected stdio, root lookup and executable directory grants are
+explicitly delegated.

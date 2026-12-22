@@ -78,6 +78,7 @@ fn cmd_help() {
 	ulib::println!("  pwd, cd DIR, ls [-i] [DIR], cat FILE");
 	ulib::println!("  run PROGRAM [ARGS]    Execute from delegated directories");
 	ulib::println!("  exec PROGRAM [ARGS]   Replace the shell process image");
+	ulib::println!("  fork PROGRAM [ARGS]   Fork a private process, then exec");
 	ulib::println!("  start PROGRAM [ARGS], jobs, wait [PID] - Background children");
 	ulib::println!("  help              - Display this help message");
 	ulib::println!("  echo [args...]    - Echo arguments to the screen");

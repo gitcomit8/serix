@@ -27,6 +27,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 6 | EXEC | SPAWN | 48-byte path/argv/envp request; replaces current image on success |
 | 7 | CLOCK_TICKS | — | raw monotonic BSP tick count |
 | 8 | SLEEP_TICKS | — | relative ticks in RDI; returns 0 after deadline |
+| 9 | FORK | SPAWN | grant array pointer, count (max 16), zero flags; child PID or 0 in child |
 | 10 | OPEN | LOOKUP | path pointer, length; token |
 | 11 | CLOSE | live capability | close file slot, 0 |
 | 12 | READ | READ | buffer pointer, length; bytes read |

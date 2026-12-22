@@ -203,6 +203,30 @@ def test_background_jobs(work):
     print("PASS background jobs, idle reaping, EOF and wait status", flush=True)
 
 
+def test_fork(work):
+    for cpus in (1, 4):
+        with guest(work, [], cpus) as (expect, monitor):
+            expect("rsh> ")
+            with socket.socket(socket.AF_UNIX) as mon:
+                mon.connect(str(monitor))
+                monitor_reply(mon)
+                commands = [
+                    ("fork hello Ayaan", "Hello, Ayaan! argc=2"), ("echo $?", "\n0\n"),
+                    ("fork false", "[reap]"), ("echo $?", "\n1\n"),
+                    ("fork missing", "not found"), ("echo $?", "\n127\n"),
+                    ("echo alive", "\nalive\n"),
+                ]
+                for n, (command, marker) in enumerate(commands, 2):
+                    keyboard(mon, command)
+                    result = expect("rsh> ", n)
+                    assert marker in result.split("rsh> ")[-2]
+                children = re.findall(r"\[FORK\] parent=(\d+) child=(\d+)", result)
+                assert len(children) == 3 and len({parent for parent, _ in children}) == 1
+                for _, pid in children:
+                    assert f"[reap] pid={pid}" in result
+        print(f"PASS {cpus} CPU fork, child exec, independent parent and wait status", flush=True)
+
+
 def test_zombie_resources(work):
     for cpus in (1, 4):
         with guest(work, [], cpus) as (expect, monitor):
@@ -296,6 +320,7 @@ def test_persistent_namespaces(work):
 
 
 def test(work):
+    test_fork(work)
     test_zombie_resources(work)
     test_timers(work)
     test_exec(work)

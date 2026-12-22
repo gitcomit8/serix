@@ -22,6 +22,7 @@ const SYS_WAIT: usize = 5;
 const SYS_EXEC: usize = 6;
 const SYS_CLOCK_TICKS: usize = 7;
 const SYS_SLEEP_TICKS: usize = 8;
+const SYS_FORK: usize = 9;
 
 const SYS_OPEN: usize = 10;
 const SYS_CLOSE: usize = 11;
@@ -731,6 +732,21 @@ impl InheritFile {
 			rights: rights as u64,
 		}
 	}
+}
+
+/* Explicit fork grant: retain the source token with attenuated rights in the child. */
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ForkGrant { token: u64, rights: u64 }
+impl ForkGrant {
+	pub fn new(cap: CapabilityRef, rights: u32) -> Self {
+		Self { token: ((cap.generation as u64) << 32) | cap.slot as u64, rights: rights as u64 }
+	}
+}
+
+pub fn serix_fork(authority: CapabilityRef, grants: &[ForkGrant]) -> i64 {
+	if grants.len() > 16 { return -22; }
+	unsafe { syscall5(SYS_FORK, authority.slot, authority.generation as usize, grants.as_ptr() as usize, grants.len(), 0) as i64 }
 }
 
 /* Replace this process with an executable from a delegated directory. */

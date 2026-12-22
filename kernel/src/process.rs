@@ -548,6 +548,45 @@ pub fn commit_exec(image: (PhysFrame, VirtAddr, VirtAddr)) -> ! {
 	unreachable!()
 }
 
+/* Fork an independent address space, preserving only explicitly selected file grants. */
+pub fn fork_current(frame: &crate::syscall::SyscallFrame, grants: &[(capability::CapabilityRef, capability::Rights)]) -> Result<u64, &'static str> {
+	let parent = task::scheduler::current_task_arc().ok_or("no parent")?;
+	let parent = &mut *parent.lock();
+	let source = parent.pml4_frame.ok_or("no user image")?;
+	if parent.vma_manager.maps.lock().values().any(|vma| vma.mapping_type == memory::vma::MappingType::Shared) {
+		return Err("shared mappings not supported by fork");
+	}
+	let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
+	let root = unsafe { memory::clone_user_page_table(source, &mut allocator.frame_alloc) }.ok_or("fork OOM")?;
+	drop(allocator);
+	let Some(kstack) = memory::kstack::alloc_kernel_stack(PROCESS_KSTACK_SIZE) else {
+		let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
+		unsafe { memory::destroy_user_page_table(root, &mut allocator.frame_alloc) };
+		return Err("fork kernel stack OOM");
+	};
+	let mut child = task::TaskCB::new("user_proc", crate::syscall::fork_return, kstack, parent.sched_class);
+	child.pml4_frame = Some(root);
+	child.parent_id = parent.id.0;
+	child.ustack = parent.ustack;
+	child.context.cr3 = root.start_address().as_u64();
+	child.context.rsp = kstack.as_u64() - core::mem::size_of_val(frame) as u64;
+	unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), child.context.rsp as *mut u64, frame.len()) };
+	unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) &mut child.context.fx, options(nostack)) };
+	*child.vma_manager.maps.lock() = parent.vma_manager.maps.lock().clone();
+	*child.cspace.lock() = parent.cspace.lock().fork_empty();
+	for &(reference, rights) in grants {
+		if let Err(error) = crate::fd::inherit_fork_file(parent, &child, reference, rights) {
+			reclaim_process(&mut child);
+			return Err(error);
+		}
+	}
+	let pid = child.id.0;
+	parent.children.push(pid);
+	hal::serial_println!("[FORK] parent={} child={}", parent.id.0, pid);
+	task::scheduler::enqueue_task(Arc::new(Mutex::new(child)));
+	Ok(pid)
+}
+
 pub fn spawn_inode(
 	inode: Arc<dyn vfs::INode>,
 	path: &str,

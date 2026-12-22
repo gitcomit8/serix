@@ -44,6 +44,7 @@ pub const SYS_WAIT: u64 = 5;
 pub const SYS_EXEC: u64 = 6;
 pub const SYS_CLOCK_TICKS: u64 = 7;
 pub const SYS_SLEEP_TICKS: u64 = 8;
+pub const SYS_FORK: u64 = 9;
 
 pub const SYS_OPEN: u64 = 10;
 pub const SYS_CLOSE: u64 = 11;
@@ -110,7 +111,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 	use crate::Rights;
 	match nr {
 		SYS_EXIT | SYS_YIELD | SYS_GETPID | SYS_GETPPID | SYS_CLOCK_TICKS | SYS_SLEEP_TICKS => SyscallAuthorization::Unprotected,
-		SYS_SPAWN | SYS_EXEC => SyscallAuthorization::Capability {
+		SYS_SPAWN | SYS_EXEC | SYS_FORK => SyscallAuthorization::Capability {
 			rights: Rights::SPAWN,
 		},
 		SYS_WAIT => SyscallAuthorization::Capability {
@@ -234,6 +235,7 @@ mod tests {
 			(4, Rights::SPAWN),
 			(5, Rights::WAIT),
 			(6, Rights::SPAWN),
+			(9, Rights::SPAWN),
 			(10, Rights::LOOKUP),
 			(11, Rights(0)),
 			(12, Rights::READ),

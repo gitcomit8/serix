@@ -344,3 +344,26 @@ pub fn inherit_files(child: &task::TaskCB, files: &[InheritedFile]) -> Result<()
 	}
 	Ok(())
 }
+
+/* Install an independently derived fork descriptor with the same slot and cursor. */
+pub fn inherit_fork_file(
+	parent: &task::TaskCB,
+	child: &task::TaskCB,
+	reference: capability::CapabilityRef,
+	rights: Rights,
+) -> Result<(), &'static str> {
+	let id = parent.cspace.lock().resolve(reference).map_err(|_| "stale fork grant")?;
+	let file = get(parent.id.0, reference.slot() as u64).ok_or("missing fork file")?;
+	if file.cap_id != Some(id) { return Err("fork file identity"); }
+	let mut space = child.cspace.lock();
+	let store = global_cap_store().lock();
+	let record = store.delegate_checked(id, rights, 0, apic::timer::ticks()).map_err(|_| "fork rights")?;
+	if space.install_fork(reference, record.id).is_none() {
+		store.remove(record.id);
+		return Err("duplicate fork grant");
+	}
+	FD_TABLE.lock().insert((child.id.0, reference.slot() as u64), Arc::new(OpenFile {
+		inode: file.inode.clone(), offset: file.offset.clone(), cap_id: Some(record.id),
+	}));
+	Ok(())
+}

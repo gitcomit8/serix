@@ -76,6 +76,7 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 		}
 		"run" if !args.is_empty() => run(&args[0], &args[1..], state),
 		"exec" => exec(args, state),
+		"fork" => fork(args, state),
 		"export" | "unset" => {
 			if args.is_empty() && command == "export" {
 				for entry in state.environment() {
@@ -140,6 +141,21 @@ fn launch(
 	}
 	println!("not found");
 	Err(127)
+}
+
+/* Fork a private image with only the grants required for a subsequent exec. */
+fn fork(args: &[String], state: &ShellState) -> i32 {
+	if args.is_empty() { println!("usage: fork PROGRAM [ARGS]"); return 2; }
+	let grants = [
+		ForkGrant::new(STDIN_CAP, 1), ForkGrant::new(STDOUT_CAP, 2), ForkGrant::new(STDERR_CAP, 2),
+		ForkGrant::new(ROOT_CAP, 1 << 6), ForkGrant::new(SEARCH_DIRS[0], EXEC_RIGHTS),
+		ForkGrant::new(SEARCH_DIRS[1], EXEC_RIGHTS),
+	];
+	let pid = serix_fork(SEARCH_DIRS[0], &grants);
+	if pid == 0 { exit(exec(args, state)); }
+	if pid < 0 { println!("fork failed ({})", pid); return 1; }
+	let (child, status) = serix_wait(pid);
+	if child == pid { status >> 8 } else { 1 }
 }
 
 /* Replace the shell image on successful native exec. */

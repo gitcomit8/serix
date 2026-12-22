@@ -64,6 +64,10 @@ extern "C" fn main(_: usize) -> ! {
 			.init(core::ptr::addr_of_mut!(STORAGE).cast(), 262144);
 	}
 
+	if option_env!("SERIX_TEST_FORK").is_some() {
+		verify_fork();
+	}
+
 	if option_env!("SERIX_TEST_GRANTS").is_some() {
 		let cap = ulib::CapabilityRef {
 			slot: 8,
@@ -154,4 +158,40 @@ extern "C" fn main(_: usize) -> ! {
 		};
 		state.set_variable("?".into(), alloc::format!("{}", state.status));
 	}
+}
+
+/* Test-only fork probe: verify private data and explicitly inherited descriptors. */
+fn verify_fork() {
+	use ulib::*;
+	let parent = serix_getpid();
+	let file = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+	let omitted = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+	let mut byte = [0u8; 1];
+	assert_eq!(read(file.cap(), &mut byte), 1);
+	assert_eq!(byte, [0x7f]);
+	let mut private = 7u64;
+	let grants = [ForkGrant::new(STDOUT_CAP, 2), ForkGrant::new(file.cap(), 1)];
+	assert!(serix_fork(SEARCH_DIRS[0], &[grants[1], grants[1]]) < 0);
+	let child = serix_fork(SEARCH_DIRS[0], &grants);
+	if child == 0 {
+		assert_eq!(serix_getppid(), parent);
+		unsafe { core::ptr::write_volatile(&mut private, 99) };
+		let mut magic = [0u8; 3];
+		assert_eq!(read(file.cap(), &mut magic), 3);
+		assert_eq!(&magic, b"ELF");
+		assert_eq!(write(file.cap(), b"x"), -2);
+		assert_eq!(read(omitted.cap(), &mut byte) as isize, -9);
+		println!("[fork] child inherited only selected rights");
+		exit(0);
+	}
+	assert!(child > 0);
+	assert_eq!(serix_wait(child), (child, 0));
+	assert_eq!(unsafe { core::ptr::read_volatile(&private) }, 7);
+	assert_eq!(read(file.cap(), &mut byte), 1);
+	assert_eq!(byte, [2]);
+	assert_eq!(read(omitted.cap(), &mut byte), 1);
+	assert_eq!(byte, [0x7f]);
+	file.close();
+	omitted.close();
+	println!("[fork] private VM, child status and shared descriptor cursor verified");
 }

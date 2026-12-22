@@ -122,3 +122,9 @@ exit status until collected. The kernel adopts orphaned children, which report
 parent PID zero. `WAIT` validates the writable status mapping before consuming
 a record. QEMU verified early resource reclamation while the parent slept
 in a replacement image and subsequent init wait/respawn on one and four CPUs.
+
+Native `FORK` now creates an independent, eagerly copied address space with
+explicitly attenuated inode grants and preserved descriptor cursors. QEMU
+verified fork/exec and wait status, private memory, omitted grants, shared
+cursors and failed duplicate-grant rollback on one and four CPUs. Shared
+address-space clone and TLS still require VM ownership and thread lifecycle.

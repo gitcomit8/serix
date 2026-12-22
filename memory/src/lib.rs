@@ -189,6 +189,38 @@ pub unsafe fn create_mapper(pml4_frame: PhysFrame, offset: VirtAddr) -> OffsetPa
 	OffsetPageTable::new(table, offset)
 }
 
+/* Clone the lower half into independently owned frames. No user mappings are shared. */
+pub unsafe fn clone_user_page_table(source: PhysFrame, allocator: &mut StaticBootFrameAllocator) -> Option<PhysFrame> {
+	use x86_64::structures::paging::PageTableFlags;
+	unsafe fn copy_table(source: PhysFrame, target: PhysFrame, level: usize, count: usize, allocator: &mut StaticBootFrameAllocator) -> Option<()> {
+		let src = unsafe { &*(hhdm_offset() + source.start_address().as_u64()).as_ptr::<PageTable>() };
+		let dst = unsafe { &mut *(hhdm_offset() + target.start_address().as_u64()).as_mut_ptr::<PageTable>() };
+		for index in 0..count {
+			let entry = &src[index];
+			if !entry.flags().contains(PageTableFlags::PRESENT) { continue; }
+			let old = entry.frame().ok()?;
+			let new = allocator.allocate_frame()?;
+			let new_ptr = (hhdm_offset() + new.start_address().as_u64()).as_mut_ptr::<u8>();
+			if level == 1 {
+				let old_ptr = (hhdm_offset() + old.start_address().as_u64()).as_ptr::<u8>();
+				unsafe { core::ptr::copy_nonoverlapping(old_ptr, new_ptr, PAGE_SIZE) };
+				dst[index].set_frame(new, entry.flags());
+			} else {
+				unsafe { new_ptr.write_bytes(0, PAGE_SIZE) };
+				dst[index].set_frame(new, entry.flags());
+				unsafe { copy_table(old, new, level - 1, 512, allocator)? };
+			}
+		}
+		Some(())
+	}
+	let target = unsafe { create_user_page_table(allocator, hhdm_offset())? };
+	if unsafe { copy_table(source, target, 4, 256, allocator) }.is_none() {
+		unsafe { destroy_user_page_table(target, allocator) };
+		return None;
+	}
+	Some(target)
+}
+
 /* destroy_user_page_table - Reclaim an inactive, exclusively owned user address space.
  * The upper half belongs to the shared kernel and is never traversed.
  * All user mappings currently own individual 4 KiB frames; shared frame
