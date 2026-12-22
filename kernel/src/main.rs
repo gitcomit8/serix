@@ -250,7 +250,8 @@ pub extern "C" fn _start() -> ! {
 		usb_controllers, usb_keyboards, ps2
 	);
 
-	/* Diagnostics complete — re-enable preemptive scheduling before idling. */
+	/* Diagnostics complete — install the runnable idle context before scheduling. */
+	init::scheduler::spawn_idle();
 	apic::timer::resume_scheduling();
 
 	/* Idle loop — timer interrupts drive preemptive scheduling */

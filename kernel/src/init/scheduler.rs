@@ -60,6 +60,20 @@ pub fn init_scheduler() {
 	crate::kshell::spawn_kshell().expect("recovery shell");
 }
 
+/* Schedule a low-priority kernel task so blocking the last user task is safe. */
+pub fn spawn_idle() {
+	let stack = memory::kstack::alloc_kernel_stack(64 * 1024).expect("idle stack");
+	let idle = task::TaskCB::new("idle", idle_task, stack, task::SchedClass::Batch);
+	task::scheduler::enqueue_task(Arc::new(spin::Mutex::new(idle)));
+}
+
+unsafe extern "C" fn idle_task() -> ! {
+	loop {
+		crate::process::reap_orphans();
+		x86_64::instructions::interrupts::enable_and_hlt();
+	}
+}
+
 /* boot_payload - Probe private read-only mounts, dropping rejected roots. */
 fn boot_payload() -> Result<u64, &'static str> {
 	use fs::FsDriver;

@@ -571,6 +571,27 @@ extern "C" fn syscall_dispatcher(
 			}
 		}
 
+		SYS_CLOCK_TICKS => apic::timer::monotonic_ticks(),
+
+		SYS_SLEEP_TICKS => {
+			let Some(deadline) = apic::timer::monotonic_ticks().checked_add(arg1) else {
+				return ERRNO_EINVAL;
+			};
+			while apic::timer::monotonic_ticks() < deadline {
+				match task::scheduler::sleep_current_until(deadline) {
+					Ok(true) => (),
+					Ok(false) => {
+						/* Every other local task is blocked. Keep this task
+						 * current and let hardware interrupts advance time. */
+						x86_64::instructions::interrupts::enable_and_hlt();
+						x86_64::instructions::interrupts::disable();
+					}
+					Err(_) => return (-12i64) as u64,
+				}
+			}
+			0
+		}
+
 		SYS_GETPID => task::scheduler::current_task_id(),
 
 		SYS_GETPPID => {

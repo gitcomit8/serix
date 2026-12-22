@@ -177,7 +177,7 @@ payload: ext4d policyd init rsh
 	cp target/x86_64-unknown-none/release/policyd $(PAYLOAD_STAGE)/root/system/services/policyd
 	cp $(RSH_BIN) $(PAYLOAD_STAGE)/root/usr/bin/rsh
 	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/system/bin/core
-	set -e; for name in ls cat echo env wc true false; do \
+	set -e; for name in ls cat echo env wc true false sleep ticks; do \
 		ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/ubin/$$name; \
 		ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/bin/$$name; \
 	done

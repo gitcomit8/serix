@@ -203,6 +203,26 @@ def test_background_jobs(work):
     print("PASS background jobs, idle reaping, EOF and wait status", flush=True)
 
 
+def test_timers(work):
+    for cpus in (1, 4):
+        with guest(work, [], cpus) as (expect, monitor):
+            expect("rsh> ")
+            with socket.socket(socket.AF_UNIX) as mon:
+                mon.connect(str(monitor))
+                monitor_reply(mon)
+                commands = [
+                    ("sleep 0", "[reap]"), ("echo $?", "\n0\n"),
+                    ("start sleep 3000", "started sleep"), ("jobs", "running"),
+                    ("echo awake", "\nawake\n"), ("wait", "[reap]"),
+                    ("echo $?", "\n0\n"), ("sleep 100", "[reap]"),
+                    ("echo $?", "\n0\n"), ("ticks", "[reap]"),
+                ]
+                for n, (command, marker) in enumerate(commands, 2):
+                    keyboard(mon, command)
+                    assert marker in expect("rsh> ", n).split("rsh> ")[-2]
+        print(f"PASS {cpus} CPU clock, foreground and background timer sleep", flush=True)
+
+
 def test_exec(work):
     for cpus in (1, 4):
         with guest(work, [], cpus) as (expect, monitor):
@@ -257,6 +277,7 @@ def test_persistent_namespaces(work):
 
 
 def test(work):
+    test_timers(work)
     test_exec(work)
     test_persistent_namespaces(work)
     test_background_jobs(work)
@@ -326,8 +347,8 @@ def test(work):
                     assert len(inos) == 4 and len(set(inos)) == 1, output
                     core_inode = inos[0]
                 if command == "ls -i /ubin":
-                    inos = re.findall(r"^(\d+) (?:core|ls|cat|echo|env|wc|true|false|hello)$", output, re.M)
-                    assert len(inos) == 9 and set(inos) == {core_inode}, output
+                    inos = re.findall(r"^(\d+) (?:core|ls|cat|echo|env|wc|true|false|hello|sleep|ticks)$", output, re.M)
+                    assert len(inos) == 11 and set(inos) == {core_inode}, output
                 if command == "ls -i /system/bin":
                     assert re.findall(r"^(\d+) core$", output, re.M) == [core_inode], output
     print("PASS normal boot, shell commands and respawn", flush=True)

@@ -122,6 +122,16 @@ extern "C" fn main(rsp: usize) -> ! {
 				output(b"\n");
 			}
 		}
+		"ticks" => println!("{}", serix_clock_ticks()),
+		"sleep" => {
+			let Some(ticks) = argument(1).and_then(|value| value.parse::<u64>().ok()) else {
+				println!("usage: sleep TICKS");
+				exit(2);
+			};
+			let start = serix_clock_ticks();
+			if argc() != 2 || serix_sleep_ticks(ticks) != 0
+				|| serix_clock_ticks().saturating_sub(start) < ticks { exit(1); }
+		}
 		"true" => exit(0),
 		"false" => exit(1),
 		"ls" => {
@@ -137,7 +147,7 @@ extern "C" fn main(rsp: usize) -> ! {
 			stream(open_input(argument(1)), name == "wc");
 		}
 		_ => {
-			println!("core: invoke as ls, cat, echo, env, wc, true or false");
+			println!("core: invoke as ls, cat, echo, env, wc, ticks, sleep, true or false");
 			exit(2);
 		}
 	}

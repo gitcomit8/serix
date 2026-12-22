@@ -1,6 +1,6 @@
 # Serix Application Binary Interface (ABI)
 
-> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (37-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
+> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (39-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
 
 This document is the published ABI reference for building native Ring 3 applications for Serix on x86_64. Every contract below is grounded in the current repository documentation. Because the ABI is experimental and versioned with the kernel, build applications against the matching `ulib` crate and linker script (`user.ld`).
 
@@ -159,6 +159,8 @@ For protected calls, the arguments listed in the rightmost column **follow** `sl
 | 4 | `SPAWN` | `SPAWN` | request pointer, request size (`48`, `72`, or `88`); returns child PID |
 | 5 | `WAIT` | `WAIT` | PID (`-1` for any), status pointer (or null), options (`0` blocking, `1` nonblocking); returns child PID or `0` |
 | 6 | `EXEC` | `SPAWN` | 48-byte path/argv/envp request; replaces the caller image on success |
+| 7 | `CLOCK_TICKS` | — | returns raw monotonic BSP timer ticks |
+| 8 | `SLEEP_TICKS` | — | relative ticks in RDI; returns `0` after the deadline |
 | 10 | `OPEN` | `LOOKUP` | path pointer, length; returns handle token |
 | 11 | `CLOSE` | live capability | closes slot; returns `0` |
 | 12 | `READ` | `READ` | buffer pointer, length; returns bytes read |
@@ -314,3 +316,8 @@ retains PID, parent, children, capability slots and open-file descriptions,
 while rebuilding the user image and argument stack and resetting registers,
 x87/SSE state and VMA metadata. On failure the previous image continues.
 `ulib::exec_at` returns a negative errno on failure and never returns on success.
+
+`CLOCK_TICKS` counts BSP timer interrupts independently of the number of APs.
+`SLEEP_TICKS` blocks the caller until that counter reaches its deadline.
+The tick duration is currently uncalibrated, so these calls expose ticks
+rather than seconds or nanoseconds.

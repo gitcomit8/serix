@@ -513,7 +513,8 @@ Settled 2026-11-14. These constrain implementation; do not reopen them mid-step.
 - No signals. A hung program cannot be interrupted; recovery is `reboot` from `kshell`.
 - No users or permission bits. Read-only means mounted read-only; every process can read everything mounted.
 - Provisioned data disks expose persistent `/home` and disk-backed `/tmp` as aliases of `/mnt/home` and `/mnt/tmp`. Without those directories, `/tmp` remains volatile and `/home` is empty. `/root` resets on reboot.
-- No networking, no clock beyond timer ticks.
+- No networking. The native clock reports uncalibrated BSP ticks; `ticks`
+  prints the count, and `sleep TICKS` waits on the scheduler timer queue.
 - One console; `rsh` and `kshell` must not both read the keyboard.
 - The payload is fixed at build time; changing a utility means rebuilding the ISO.
 - `kshell` remains in the kernel as a fallback and bypasses capability checks by construction.

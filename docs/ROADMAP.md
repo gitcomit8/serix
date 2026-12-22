@@ -109,3 +109,9 @@ General-purpose OS requirements include robust VM and process/thread lifecycle (
 ## Development workflow
 
 Current maintainer instruction is to use only `dev` until further notice. Update documentation alongside code and validate changes with the appropriate [contribution](../CONTRIBUTING.md) and [testing](../README.md#build-and-run) procedures. Published releases and their histories are recorded in [CHANGELOG.md](../CHANGELOG.md).
+
+Native monotonic BSP ticks and scheduler-backed relative sleeps are available.
+A dedicated low-priority BSP idle task keeps timer interrupts active when all
+user tasks block. QEMU verified immediate, foreground and background sleep
+with one and four CPUs. Clock calibration and asynchronous signals remain
+future work.

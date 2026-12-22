@@ -20,6 +20,8 @@ const SYS_GETPPID: usize = 3;
 const SYS_SPAWN: usize = 4;
 const SYS_WAIT: usize = 5;
 const SYS_EXEC: usize = 6;
+const SYS_CLOCK_TICKS: usize = 7;
+const SYS_SLEEP_TICKS: usize = 8;
 
 const SYS_OPEN: usize = 10;
 const SYS_CLOSE: usize = 11;
@@ -489,6 +491,15 @@ pub fn file_read(parent_cap: CapabilityRef, path: &str, buf: &mut [u8]) -> isize
 }
 
 /* serix_getpid - Return the calling task's ID */
+pub fn serix_clock_ticks() -> u64 {
+	unsafe { syscall0(SYS_CLOCK_TICKS) as u64 }
+}
+
+/* Sleep for at least the requested number of uncalibrated BSP ticks. */
+pub fn serix_sleep_ticks(ticks: u64) -> i64 {
+	unsafe { syscall1(SYS_SLEEP_TICKS, ticks as usize) as i64 }
+}
+
 pub fn serix_getpid() -> u64 {
 	unsafe { syscall0(SYS_GETPID) as u64 }
 }

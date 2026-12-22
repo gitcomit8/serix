@@ -12,6 +12,8 @@
  *   4  SPAWN       Create a new process from an ELF path on the VFS
  *   5  WAIT        Wait for a child process to exit
  *   6  EXEC        Replace the current process image
+ *   7  CLOCK_TICKS Read the monotonic BSP tick count
+ *   8  SLEEP_TICKS Block for a relative number of ticks
  *
  * File I/O group (10–19):
  *   10 OPEN        Open a VFS path, return an fd
@@ -40,6 +42,8 @@ pub const SYS_GETPPID: u64 = 3;
 pub const SYS_SPAWN: u64 = 4;
 pub const SYS_WAIT: u64 = 5;
 pub const SYS_EXEC: u64 = 6;
+pub const SYS_CLOCK_TICKS: u64 = 7;
+pub const SYS_SLEEP_TICKS: u64 = 8;
 
 pub const SYS_OPEN: u64 = 10;
 pub const SYS_CLOSE: u64 = 11;
@@ -105,7 +109,7 @@ pub enum SyscallAuthorization {
 pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 	use crate::Rights;
 	match nr {
-		SYS_EXIT | SYS_YIELD | SYS_GETPID | SYS_GETPPID => SyscallAuthorization::Unprotected,
+		SYS_EXIT | SYS_YIELD | SYS_GETPID | SYS_GETPPID | SYS_CLOCK_TICKS | SYS_SLEEP_TICKS => SyscallAuthorization::Unprotected,
 		SYS_SPAWN | SYS_EXEC => SyscallAuthorization::Capability {
 			rights: Rights::SPAWN,
 		},
@@ -229,6 +233,7 @@ mod tests {
 		let expected = [
 			(4, Rights::SPAWN),
 			(5, Rights::WAIT),
+			(6, Rights::SPAWN),
 			(10, Rights::LOOKUP),
 			(11, Rights(0)),
 			(12, Rights::READ),
@@ -263,7 +268,7 @@ mod tests {
 		for nr in 0..=100 {
 			let descriptor = authorization_for(nr);
 			let Some(&(_, rights)) = expected.iter().find(|&&(n, _)| n == nr) else {
-				assert_eq!(descriptor, if nr < 4 { Unprotected } else { Unknown });
+				assert_eq!(descriptor, if nr < 4 || matches!(nr, 7 | 8) { Unprotected } else { Unknown });
 				continue;
 			};
 			let inode = CapabilityType::Inode { ptr: 42 };
