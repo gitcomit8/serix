@@ -356,7 +356,7 @@ def test_exec(work):
 def test_persistent_namespaces(work):
     disk = work / "fhs-data.img"
     subprocess.run(["make", "data", f"DATA_IMG={disk}"], check=True)
-    with guest(work, [disk], power_cycle=True) as (expect, monitor):
+    with guest(work, [disk], power_cycle=True, snapshot=False) as (expect, monitor):
         boot = expect("rsh> ")
         assert "/mnt/home -> /home" in boot and "/mnt/tmp -> /tmp" in boot
         with socket.socket(socket.AF_UNIX) as mon:
@@ -378,7 +378,13 @@ def test_persistent_namespaces(work):
             keyboard(mon, "cat /home/ayaan/probe")
             assert "\npersisted\n" in expect("rsh> ", 9).split("rsh> ")[-2]
             keyboard(mon, "shutdown")
-    print("PASS persistent home and disk-backed tmp mounts across reboot", flush=True)
+    part = work / "fhs-part.img"
+    with disk.open("rb") as image:
+        image.seek(2048 * 512)
+        part.write_bytes(image.read(126976 * 512))
+    result = subprocess.run(["e2fsck", "-fn", str(part)], capture_output=True, text=True)
+    assert result.returncode == 0, (result.stdout + result.stderr)[-500:]
+    print("PASS persistent home and disk-backed tmp mounts across reboot, e2fsck clean", flush=True)
 
 
 def test_data_provisioning(work):
