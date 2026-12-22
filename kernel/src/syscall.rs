@@ -86,6 +86,40 @@ fn copy_from_user(src: u64, dst: &mut [u8]) -> Result<(), u64> {
 	Ok(())
 }
 
+/* Validate every mapped page before an operation consumes data or changes state. */
+fn validate_user_range(address: u64, len: usize, write: bool) -> Result<(), u64> {
+	if len == 0 { return Ok(()); }
+	if !is_user_accessible(address as *const u8, len) { return Err(ERRNO_EFAULT); }
+	let mapper = unsafe { memory::init_offset_page_table(memory::hhdm_offset()) };
+	let mut required = PageTableFlags::USER_ACCESSIBLE;
+	if write { required |= PageTableFlags::WRITABLE; }
+	let mut done = 0;
+	while done < len {
+		let va = address + done as u64;
+		if !matches!(mapper.translate(VirtAddr::new(va)), TranslateResult::Mapped { flags, .. } if flags.contains(required)) {
+			return Err(ERRNO_EFAULT);
+		}
+		done += (4096 - va as usize % 4096).min(len - done);
+	}
+	Ok(())
+}
+
+/* Copy from a kernel-owned buffer without borrowing userspace across a yield. */
+fn copy_to_user(address: u64, src: &[u8]) -> Result<(), u64> {
+	validate_user_range(address, src.len(), true)?;
+	let mapper = unsafe { memory::init_offset_page_table(memory::hhdm_offset()) };
+	let mut done = 0;
+	while done < src.len() {
+		let va = address + done as u64;
+		let chunk = (4096 - va as usize % 4096).min(src.len() - done);
+		let TranslateResult::Mapped { frame, offset, .. } = mapper.translate(VirtAddr::new(va)) else { return Err(ERRNO_EFAULT); };
+		let target = (memory::hhdm_offset() + (frame.start_address() + offset).as_u64()).as_mut_ptr::<u8>();
+		unsafe { core::ptr::copy_nonoverlapping(src[done..].as_ptr(), target, chunk); }
+		done += chunk;
+	}
+	Ok(())
+}
+
 /*
  * copy_user_string - Copy one user string into a kernel-owned String
  * @ptr:  User virtual address of the bytes
@@ -470,66 +504,60 @@ extern "C" fn syscall_dispatcher(
 	}
 	match nr {
 		SYS_READ => {
-			/* Read system call: cap_slot, cap_gen, buffer pointer, length */
-
-			let ptr = arg3 as *mut u8;
 			let len = arg4 as usize;
-
-			if len == 0 {
-				return 0;
+			if len == 0 { return 0; }
+			if let Err(error) = validate_user_range(arg3, len, true) { return error; }
+			let file = opened.unwrap();
+			if file.inode.is_keyboard() {
+				return keyboard::pop_key().map_or(ERRNO_EAGAIN, |key| {
+					copy_to_user(arg3, &[key]).map_or_else(|error| error, |_| 1)
+				});
 			}
-			if !is_user_accessible(ptr, len) {
-				return ERRNO_EFAULT;
+			let mut buf = [0u8; 4096];
+			if file.inode.is_pipe() {
+				let chunk = len.min(buf.len());
+				let n = file.inode.read(0, &mut buf[..chunk]);
+				if n > chunk { return ERRNO_EINVAL; }
+				return copy_to_user(arg3, &buf[..n]).map_or_else(|error| error, |_| n as u64);
 			}
-
-			/* Only the bootstrap stdin token can poll the keyboard directly. */
-			if opened.as_ref().is_some_and(|f| f.inode.is_keyboard()) {
-				if let Some(k) = keyboard::pop_key() {
-					unsafe { *ptr = k };
-					return 1;
+			let mut offset = file.lock_offset();
+			let mut done = 0usize;
+			while done < len {
+				let chunk = (len - done).min(buf.len());
+				let n = file.inode.read(*offset, &mut buf[..chunk]);
+				if n > chunk { return ERRNO_EINVAL; }
+				if let Err(error) = copy_to_user(arg3 + done as u64, &buf[..n]) {
+					return if done == 0 { error } else { done as u64 };
 				}
-				return ERRNO_EAGAIN;
+				*offset += n;
+				done += n;
+				if n < chunk { break; }
 			}
-
-			if let Some(file) = opened {
-				let buf = unsafe { core::slice::from_raw_parts_mut(ptr, len) };
-				if file.inode.is_pipe() { return file.inode.read(0, buf) as u64; }
-				let mut off = file.offset.lock();
-				let n = file.inode.read(*off, buf);
-				*off += n;
-				n as u64
-			} else {
-				ERRNO_EBADF
-			}
+			done as u64
 		}
 		SYS_WRITE => {
-			/* Write system call: cap_slot, cap_gen, buffer pointer, length */
-
-			let ptr = arg3 as *const u8;
 			let len = arg4 as usize;
-
-			if !is_user_accessible(ptr, len) {
-				return ERRNO_EFAULT;
-			}
-
-			if let Some(file) = opened {
-				/* A node from a read-only mount refuses writes; answer EROFS
-				 * rather than reporting a successful zero-byte write. */
-				if file.inode.is_read_only() {
-					return ERRNO_EROFS;
+			if len == 0 { return 0; }
+			if let Err(error) = validate_user_range(arg3, len, false) { return error; }
+			let file = opened.unwrap();
+			if file.inode.is_read_only() { return ERRNO_EROFS; }
+			let mut buf = [0u8; 4096];
+			let pipe = file.inode.is_pipe();
+			let mut offset = if pipe { None } else { Some(file.lock_offset()) };
+			let mut done = 0usize;
+			while done < len {
+				let chunk = (len - done).min(buf.len());
+				if let Err(error) = copy_from_user(arg3 + done as u64, &mut buf[..chunk]) {
+					return if done == 0 { error } else { done as u64 };
 				}
-				let buf = unsafe { core::slice::from_raw_parts(ptr, len) };
-				if file.inode.is_pipe() {
-					let n = file.inode.write(0, buf);
-					return if n == usize::MAX { ERRNO_EPIPE } else { n as u64 };
-				}
-				let mut off = file.offset.lock();
-				let n = file.inode.write(*off, buf);
-				*off += n;
-				n as u64
-			} else {
-				ERRNO_EBADF
+				let n = file.inode.write(offset.as_deref().copied().unwrap_or(0), &buf[..chunk]);
+				if pipe && n == usize::MAX { return if done == 0 { ERRNO_EPIPE } else { done as u64 }; }
+				if n > chunk { return ERRNO_EINVAL; }
+				if let Some(offset) = &mut offset { **offset += n; }
+				done += n;
+				if n < chunk { break; }
 			}
+			done as u64
 		}
 
 		SYS_EXIT => {
@@ -1114,21 +1142,14 @@ extern "C" fn syscall_dispatcher(
 			 */
 			let port_id = port.unwrap();
 			let msg_type = arg3;
-			let ptr = arg4 as *const u8;
 			let len = arg5 as usize;
 
 			if len > ipc::MAX_MSG_SIZE {
 				return ERRNO_EINVAL;
 			}
 
-			if !is_user_accessible(ptr, len) {
-				return ERRNO_EFAULT;
-			}
-
 			let mut data = [0u8; ipc::MAX_MSG_SIZE];
-			unsafe {
-				core::ptr::copy_nonoverlapping(ptr, data.as_mut_ptr(), len);
-			}
+			if let Err(error) = copy_from_user(arg4, &mut data[..len]) { return error; }
 
 			let msg = ipc::Message {
 				sender_id: task::scheduler::current_task_id(),
@@ -1158,17 +1179,13 @@ extern "C" fn syscall_dispatcher(
 			 * Returns: Message ID in RAX, or EAGAIN if empty
 			 */
 			let port_id = port.unwrap();
-			let out_ptr = arg3 as *mut u8;
 
+			if let Err(error) = validate_user_range(arg3, ipc::MAX_MSG_SIZE, true) { return error; }
 			if let Some(port) = ipc::IPC_GLOBAL.get_port(port_id) {
 				if let Some(msg) = port.receive() {
 					let len = msg.len as usize;
-					if !is_user_accessible(out_ptr, len) {
-						return ERRNO_EFAULT;
-					}
-					unsafe {
-						core::ptr::copy_nonoverlapping(msg.data.as_ptr(), out_ptr, len);
-					}
+					if len > ipc::MAX_MSG_SIZE { return ERRNO_EINVAL; }
+					if let Err(error) = copy_to_user(arg3, &msg.data[..len]) { return error; }
 					msg.id
 				} else {
 					ERRNO_EAGAIN
@@ -1189,7 +1206,6 @@ extern "C" fn syscall_dispatcher(
 			 * into the user-supplied buffer. Blocks until a message arrives.
 			 */
 			let port_id = port.unwrap();
-			let out_ptr = arg3 as *mut u8;
 			let msg_size = core::mem::size_of::<ipc::Message>();
 
 			let port = match ipc::IPC_GLOBAL.get_port(port_id) {
@@ -1197,25 +1213,19 @@ extern "C" fn syscall_dispatcher(
 				None => return ERRNO_ENOENT,
 			};
 
-			if !is_user_accessible(out_ptr, msg_size) {
+			if validate_user_range(arg3, msg_size, true).is_err() {
 				return ERRNO_EFAULT;
 			}
 
 			let msg = port.receive_blocking();
 
-			unsafe {
-				core::ptr::copy_nonoverlapping(
-					&msg as *const ipc::Message as *const u8,
-					out_ptr,
-					msg_size,
-				);
-			}
-			0
+			let bytes = unsafe { core::slice::from_raw_parts((&msg as *const ipc::Message).cast(), msg_size) };
+			copy_to_user(arg3, bytes).map_or_else(|error| error, |_| 0)
 		}
 		SYS_CREATE_PORT | SYS_CREATE_NOTIFICATION_PORT => {
 			/* Return the newly installed slot and generation, never the store key. */
 			let output = arg3 as *mut u64;
-			if !is_user_accessible(output.cast(), 16) || !output.is_aligned() {
+			if validate_user_range(arg3, 16, true).is_err() || !output.is_aligned() {
 				return ERRNO_EFAULT;
 			}
 			static NEXT: core::sync::atomic::AtomicU64 =
@@ -1305,10 +1315,10 @@ extern "C" fn syscall_dispatcher(
 
 			let pipefd_ptr = arg3 as *mut u64;
 			let capfd_ptr = arg4 as *mut u64;
-			if !is_user_accessible(pipefd_ptr as *const u8, 16) {
+			if validate_user_range(arg3, 16, true).is_err() || !pipefd_ptr.is_aligned() {
 				return ERRNO_EFAULT;
 			}
-			if !is_user_accessible(capfd_ptr as *const u8, 16) {
+			if validate_user_range(arg4, 16, true).is_err() || !capfd_ptr.is_aligned() {
 				return ERRNO_EFAULT;
 			}
 			let task_id = task::scheduler::current_task_id();
@@ -1340,10 +1350,9 @@ extern "C" fn syscall_dispatcher(
 			 * Returns total bytes written, or 0 when all entries have been read.
 			 */
 
-			let buf_ptr = arg3 as *mut u8;
-			let buf_len = arg4 as usize;
+			let buf_len = (arg4 as usize).min(4096);
 
-			if buf_len == 0 || !is_user_accessible(buf_ptr, buf_len) {
+			if buf_len == 0 || validate_user_range(arg3, buf_len, true).is_err() {
 				return ERRNO_EFAULT;
 			}
 
@@ -1354,12 +1363,13 @@ extern "C" fn syscall_dispatcher(
 				None => return ERRNO_ENOTDIR,
 			};
 
-			let start_index = *file.offset.lock();
+			let mut cursor = file.lock_offset();
+			let start_index = *cursor;
 			if start_index >= entries.len() {
 				return 0; /* EOF */
 			}
 
-			let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len) };
+			let mut buf = [0u8; 4096];
 			let mut written = 0usize;
 			let mut index = start_index;
 
@@ -1406,7 +1416,8 @@ extern "C" fn syscall_dispatcher(
 				index += 1;
 			}
 
-			*file.offset.lock() = index;
+			if let Err(error) = copy_to_user(arg3, &buf[..written]) { return error; }
+			*cursor = index;
 			written as u64
 		}
 
@@ -1460,22 +1471,12 @@ extern "C" fn syscall_dispatcher(
 			 * Returns: 0 on success, errno on failure
 			 */
 
-			let path_ptr = arg3 as *const u8;
-			let path_len = arg4 as usize;
-
-			if !is_user_accessible(path_ptr, path_len) {
-				return ERRNO_EFAULT;
-			}
-			let path_slice = unsafe { core::slice::from_raw_parts(path_ptr, path_len) };
-			let dev_path = match core::str::from_utf8(path_slice) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
-			};
+			let dev_path = match copy_user_string(arg3, arg4 as usize) { Ok(path) => path, Err(error) => return error };
 
 			let block_size = arg5 as usize;
 
 			/* Look up the block device by path */
-			let block_dev = match fs::lookup_block_device(dev_path) {
+			let block_dev = match fs::lookup_block_device(&dev_path) {
 				Some(dev) => dev,
 				None => return ERRNO_ENOTBLK,
 			};
@@ -1621,9 +1622,8 @@ extern "C" fn syscall_dispatcher(
 			if copy_user_string(arg3, arg4 as usize).as_deref() != Ok("/etc/serix/policy.toml") {
 				return deny(ERRNO_EPERM);
 			}
-			let buf_ptr = arg5 as *mut u8;
 			const CAPACITY: usize = 4096;
-			if !is_user_accessible(buf_ptr, CAPACITY) {
+			if validate_user_range(arg5, CAPACITY, true).is_err() {
 				return ERRNO_EFAULT;
 			}
 			/* Get file size */
@@ -1643,9 +1643,7 @@ extern "C" fn syscall_dispatcher(
 				if n == 0 {
 					break;
 				}
-				unsafe {
-					core::ptr::copy_nonoverlapping(chunk.as_ptr(), buf_ptr.add(offset), n);
-				}
+				if let Err(error) = copy_to_user(arg5 + offset as u64, &chunk[..n]) { return error; }
 				offset += n;
 			}
 
@@ -1661,33 +1659,13 @@ extern "C" fn syscall_dispatcher(
 			 * Returns: 0 on success, errno on failure
 			 */
 
-			let req_ptr = arg3 as *const MountRequest;
-			let req_len = arg4 as usize;
-			if req_len != core::mem::size_of::<MountRequest>()
-				|| !is_user_accessible(req_ptr as *const u8, req_len)
-			{
-				return ERRNO_EFAULT;
-			}
-			let req = unsafe { core::ptr::read(req_ptr) };
-
-			if !is_user_accessible(req.dev_ptr as *const u8, req.dev_len as usize)
-				|| !is_user_accessible(req.target_ptr as *const u8, req.target_len as usize)
-			{
-				return ERRNO_EFAULT;
-			}
-
-			let dev_path = match core::str::from_utf8(unsafe {
-				core::slice::from_raw_parts(req.dev_ptr as *const u8, req.dev_len as usize)
-			}) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
-			};
-			let target = match core::str::from_utf8(unsafe {
-				core::slice::from_raw_parts(req.target_ptr as *const u8, req.target_len as usize)
-			}) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
-			};
+			if arg4 as usize != core::mem::size_of::<MountRequest>() { return ERRNO_EINVAL; }
+			let mut raw = [0u64; 5];
+			let bytes = unsafe { core::slice::from_raw_parts_mut(raw.as_mut_ptr().cast(), core::mem::size_of_val(&raw)) };
+			if let Err(error) = copy_from_user(arg3, bytes) { return error; }
+			let [dev_ptr, dev_len, target_ptr, target_len, flags] = raw;
+			let dev_path = match copy_user_string(dev_ptr, dev_len as usize) { Ok(path) => path, Err(error) => return error };
+			let target = match copy_user_string(target_ptr, target_len as usize) { Ok(path) => path, Err(error) => return error };
 
 			/* Mount points are absolute; a relative target would be ambiguous
 			 * because the kernel has no cwd. */
@@ -1695,29 +1673,29 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EINVAL;
 			}
 
-			if req.flags & !(MOUNT_FLAG_READ_ONLY | MOUNT_FLAG_BIND) != 0 {
+			if flags & !(MOUNT_FLAG_READ_ONLY | MOUNT_FLAG_BIND) != 0 {
 				return ERRNO_EINVAL;
 			}
-			let bind = req.flags & MOUNT_FLAG_BIND != 0;
+			let bind = flags & MOUNT_FLAG_BIND != 0;
 			let root = if bind {
 				if !dev_path.starts_with('/') || dev_path.contains('\0') {
 					return ERRNO_EINVAL;
 				}
-				let Some(root) = vfs::lookup_path(dev_path) else { return ERRNO_ENOENT; };
+				let Some(root) = vfs::lookup_path(&dev_path) else { return ERRNO_ENOENT; };
 				if root.metadata() != vfs::FileType::Directory {
 					return ERRNO_ENOTDIR;
 				}
 				root
 			} else {
-				let Some(block_dev) = fs::lookup_block_device(dev_path) else { return ERRNO_ENOTBLK; };
+				let Some(block_dev) = fs::lookup_block_device(&dev_path) else { return ERRNO_ENOTBLK; };
 				let Some(root) = fs::probe_and_mount(block_dev) else {
 					hal::serial_println!("[SYS_MOUNT] {}: no filesystem detected", dev_path);
 					return ERRNO_EINVAL;
 				};
 				root
 			};
-			let read_only = req.flags & MOUNT_FLAG_READ_ONLY != 0 || root.is_read_only();
-			vfs::mount_with_flags(target, root, read_only);
+			let read_only = flags & MOUNT_FLAG_READ_ONLY != 0 || root.is_read_only();
+			vfs::mount_with_flags(&target, root, read_only);
 			hal::serial_println!(
 				"[SYS_MOUNT] {} -> {}{}",
 				dev_path,
@@ -1748,16 +1726,7 @@ extern "C" fn syscall_dispatcher(
 			 * Returns: 0 on success, errno on failure
 			 */
 
-			let ptr = arg3 as *const u8;
-			let len = arg4 as usize;
-			if !is_user_accessible(ptr, len) {
-				return ERRNO_EFAULT;
-			}
-			let target =
-				match core::str::from_utf8(unsafe { core::slice::from_raw_parts(ptr, len) }) {
-					Ok(s) => s,
-					Err(_) => return ERRNO_EINVAL,
-				};
+			let target = match copy_user_string(arg3, arg4 as usize) { Ok(path) => path, Err(error) => return error };
 
 			/* Unmounting the root would leave the process table without a
 			 * filesystem; replacement is the supported way to change it. */
@@ -1765,7 +1734,7 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EBUSY;
 			}
 
-			match vfs::umount(target) {
+			match vfs::umount(&target) {
 				Ok(()) => {
 					hal::serial_println!("[SYS_UMOUNT] {}", target);
 					0
@@ -1788,22 +1757,10 @@ extern "C" fn syscall_dispatcher(
 			 *
 			 * Returns: 0 on success, errno on failure
 			 */
-			let path_ptr = arg3 as *const u8;
-			let path_len = arg4 as usize;
-
-			if !is_user_accessible(path_ptr, path_len) {
-				return ERRNO_EFAULT;
-			}
-
-			let path_str = match core::str::from_utf8(unsafe {
-				core::slice::from_raw_parts(path_ptr, path_len)
-			}) {
-				Ok(s) => s,
-				Err(_) => return ERRNO_EINVAL,
-			};
+			let path_str = match copy_user_string(arg3, arg4 as usize) { Ok(path) => path, Err(error) => return error };
 
 			/* Read and parse the config file */
-			let inode = match vfs::lookup_path(path_str) {
+			let inode = match vfs::lookup_path(&path_str) {
 				Some(node) => node,
 				None => return ERRNO_ENOENT,
 			};

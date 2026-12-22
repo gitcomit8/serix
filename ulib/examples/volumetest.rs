@@ -65,6 +65,15 @@ extern "C" fn main(rsp: usize) -> ! {
 	assert!(opendir(ROOT_CAP, "/bin//../usr/./bin/").is_ok());
 	assert!(opendir(dir.0.cap(), "ls").is_err());
 	let elf = open_at(dir, "ls").unwrap();
+	/* A live readable descriptor must still reject an unmapped output pointer. */
+	let result: isize;
+	let cap = elf.cap();
+	unsafe {
+		core::arch::asm!("syscall", inlateout("rax") 12usize => result,
+			in("rdi") cap.slot, in("rsi") cap.generation as usize, in("rdx") 0x1000usize,
+			in("r10") 1usize, out("rcx") _, out("r11") _);
+	}
+	assert_eq!(result, -14);
 	let alias = elf.dup().unwrap();
 	assert_eq!(read(elf.cap(), &mut data[..1]), 1);
 	assert_eq!(read(alias.cap(), &mut data[..3]), 3);

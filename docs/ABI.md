@@ -349,3 +349,10 @@ interrupt; a timer sleeper is woken first. The native wait status contains
 `128 + signal` in the exit-code byte. IPC/pipe-blocked children currently
 return EBUSY, since their kernel wait continuations cannot yet be cancelled.
 Signal handlers, masks and cross-CPU signal delivery remain pending.
+
+The kernel validates mapped, user-accessible pages before consuming I/O and
+checks write permission for destinations. Read/write, directory enumeration
+and IPC copies use bounded kernel buffers so a blocked syscall does not retain
+a userspace slice. Shared descriptor cursors yield to the owning task while
+waiting for filesystem I/O. QEMU verified invalid mapped-buffer rejection,
+shared cursor inheritance, pipeline bytes and ext4 I/O on one and four CPUs.

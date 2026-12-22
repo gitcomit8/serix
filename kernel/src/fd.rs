@@ -35,6 +35,17 @@ pub struct OpenFile {
 	pub cap_id: Option<capability::types::CapabilityId>,
 }
 
+impl OpenFile {
+	/* A shared cursor may be held across blocking filesystem IPC. Yield
+	 * while waiting so its owner can resume on this same CPU. */
+	pub fn lock_offset(&self) -> spin::MutexGuard<'_, usize> {
+		loop {
+			if let Some(offset) = self.offset.try_lock() { return offset; }
+			task::task_yield();
+		}
+	}
+}
+
 /*
  * FD_TABLE - Global file descriptor table keyed by (task_id, fd)
  */
@@ -121,7 +132,7 @@ pub fn close(tid: u64, slot: u64) -> bool {
 
 pub fn seek(tid: u64, slot: u64, offset: usize) -> bool {
 	get(tid, slot).is_some_and(|f| {
-		*f.offset.lock() = offset;
+		*f.lock_offset() = offset;
 		true
 	})
 }
