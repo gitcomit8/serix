@@ -1,6 +1,6 @@
 # Serix Application Binary Interface (ABI)
 
-> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (41-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
+> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (42-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
 
 This document is the published ABI reference for building native Ring 3 applications for Serix on x86_64. Every contract below is grounded in the current repository documentation. Because the ABI is experimental and versioned with the kernel, build applications against the matching `ulib` crate and linker script (`user.ld`).
 
@@ -186,6 +186,7 @@ For protected calls, the arguments listed in the rightmost column **follow** `sl
 | 35 | `NOTIFY` | `NOTIFY` (port) | event bitmask; returns `0` |
 | 36 | `GRANT` | `DELEGATE` | child PID, reduced rights mask; returns child token |
 | 37 | `SIGNAL` | `SIGNAL` | child PID, signal number (9 or 15); returns 0 on accepted request |
+| 38 | `CLONE` | `SPAWN` | 48-byte entry/argument/stack/grant request; returns child task ID |
 | 90 | `MMAP` | `MMAP` | flags, file offset, length; returns address (experimental) |
 | 91 | `MUNMAP` | `MUNMAP` | address in VMA; returns `0` (experimental) |
 | 92 | `FILE_READ` | `READ` | path pointer, length, output buffer (`4096` bytes); policy file bytes |
@@ -301,7 +302,7 @@ Five aligned `u64` fields:
 
 ### Features not present in the current ABI
 
-- No Linux/POSIX syscall compatibility layer, catchable signals, shared-address-space `clone`, or threading. Default termination signals 9 and 15 are available for local runnable and timer-sleeping children. Private native `FORK` is available. Native `EXEC` replaces an image using a delegated executable directory.
+- No Linux/POSIX syscall compatibility layer, catchable signals, TLS or general SMP thread migration. Native `CLONE` supports local shared-address-space tasks. Default termination signals 9 and 15 are available for local runnable and timer-sleeping children. Private native `FORK` is available. Native `EXEC` replaces an image using a delegated executable directory.
 - No dynamic linker, shared libraries, or TLS.
 - No multi-user accounts or POSIX permission bits; read-only is a mount property and native access control is capability-based.
 - No graphics or windowing userspace API.
@@ -356,3 +357,23 @@ and IPC copies use bounded kernel buffers so a blocked syscall does not retain
 a userspace slice. Shared descriptor cursors yield to the owning task while
 waiting for filesystem I/O. QEMU verified invalid mapped-buffer rejection,
 shared cursor inheritance, pipeline bytes and ext4 I/O on one and four CPUs.
+
+### Native shared-address-space tasks
+
+`CLONE` starts a local child task using the caller's stable user address
+space, with a separate kernel stack, explicitly supplied writable user stack,
+and independent capability namespace. The 48-byte request is six `u64`
+words: executable entry, argument in RDI, aligned stack base, stack length
+(at least 4096 bytes), grant array pointer, grant count (max 16). Grant records
+use the same format as `FORK`. The user entry is an `extern "C" fn(usize) -> !`
+which must terminate using `EXIT`; its stack is owned by the caller until
+`WAIT` collects the task. The API refuses overlapping live stack ranges,
+non-executable entry pages and non-writable stack mappings.
+
+`GETPID` returns the scheduler task ID, and `WAIT` joins the direct child.
+Clone tasks run in the same trust domain because their user memory is shared.
+They have independent explicitly granted handles, including shared open-file
+cursors when selected. The final task releases the address space after
+switching away. Clone currently requires no existing VMAs and rejects
+`EXEC`, `FORK`, `MMAP` and `MUNMAP` while other tasks share the root. TLS,
+thread-group identity/exit and concurrent VM mutation remain pending.

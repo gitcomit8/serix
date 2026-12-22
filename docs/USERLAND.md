@@ -521,7 +521,7 @@ Settled 2026-11-14. These constrain implementation; do not reopen them mid-step.
 
 ## 13. Non-goals
 
-Disk installation, bootloader installation, installed-system UEFI boot, networking, dynamic linking, shared-address-space clone, multi-user, package management. The live ISO and Limine remain the delivery mechanism.
+Disk installation, bootloader installation, installed-system UEFI boot, networking, dynamic linking, TLS, multi-user, package management. The live ISO and Limine remain the delivery mechanism.
 
 Native `exec PROGRAM [ARGS]` in rsh uses the delegated executable directories
 and exported environment. It replaces the shell image in place. Init waits
@@ -531,3 +531,9 @@ for the same PID and restarts rsh when the replacement exits.
 execs the named program. The shell retains its own image and waits for the
 child. The selected stdio, root lookup and executable directory grants are
 explicitly delegated.
+
+`threadcheck` starts native shared-address-space tasks with distinct user
+stacks and explicitly selected descriptor capabilities. It checks that
+shared memory survives clone and join, that overlapping stacks and exec
+while shared are refused, and that a thread can outlive its parent task.
+The user address space is freed after its last owner exits.

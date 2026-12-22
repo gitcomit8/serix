@@ -32,7 +32,7 @@ extern "C" fn main(rsp: usize) -> ! {
 	/* Every protected number must reject a stale token before touching pointers. */
 	for nr in [
 		4usize, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34,
-		35, 36, 37, 90, 91, 92, 93, 94, 95, 96, 999,
+		35, 36, 37, 38, 90, 91, 92, 93, 94, 95, 96, 999,
 	] {
 		let result: isize;
 		unsafe {

@@ -238,7 +238,7 @@ pub fn signal_child(parent: u64, pid: u64, signal: u8) -> bool {
 	let mut rq = get_per_cpu_run_queue(current_cpu_id()).lock();
 	let matches_child = |task: &Arc<Mutex<TaskCB>>| {
 		let task = task.lock();
-		task.id.0 == pid && task.parent_id == parent && task.pml4_frame.is_some()
+		task.id.0 == pid && task.parent_id == parent && task.address_space.is_some()
 	};
 	if let Some(index) = rq.sleepers.iter().position(|(_, task)| matches_child(task)) {
 		let (_, task) = rq.sleepers.swap_remove(index);
@@ -473,7 +473,7 @@ pub fn find_zombie_child(parent_id: u64, child_pid: i64) -> Option<Arc<Mutex<Tas
 /* Find an inactive local zombie that still owns its user image. */
 pub fn zombie_with_resources() -> Option<Arc<Mutex<TaskCB>>> {
 	let rq = get_per_cpu_run_queue(current_cpu_id()).lock();
-	rq.zombies.iter().find(|task| task.lock().pml4_frame.is_some()).cloned()
+	rq.zombies.iter().find(|task| task.lock().address_space.is_some()).cloned()
 }
 
 /* take_orphan_zombie - Remove a dead task whose parent no longer waits.

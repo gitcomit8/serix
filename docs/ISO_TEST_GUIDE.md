@@ -238,7 +238,23 @@ return to a responsive prompt with no hang or fault. Exact frame reclamation
 counts are internal serial diagnostics; a responsive shell is the manual
 acceptance check. The automated matrix additionally checks frame-count drift.
 
-## 8. RAM filesystem
+## 8. Shared-address-space clone and threads
+
+```text
+threadcheck
+echo $?
+```
+
+The diagnostic creates and joins two threads using separate stack lifetimes,
+checks shared memory and the explicitly selected read-only capability, rejects
+a conflicting stack and exec while the root is shared, then verifies that
+a cloned task can continue after its parent exits. The expected markers are
+`shared memory and selected read capability verified` twice, `orphan retained
+its shared address space` and `clone and join selftest complete`. The status
+is zero. The present model uses local scheduler tasks with explicit grants;
+TLS and general thread-group semantics remain pending.
+
+## 9. RAM filesystem
 
 ```text
 ls /ramfs
@@ -256,7 +272,7 @@ the kernel metadata allocator. It is not necessary to fill the filesystem
 with large files to test the quota boundary. After reboot, `ls /ramfs` must
 show none of the test files from the previous session.
 
-## 9. Persistent home and disk-backed temporary files
+## 10. Persistent home and disk-backed temporary files
 
 This section requires the optional writable data disk provisioned with the
 FHS directories. Confirm they are present before performing writes.
@@ -317,7 +333,7 @@ volume, `/home` is an empty read-only placeholder, `/tmp` is volatile, and
 `/mnt` has no writable data filesystem. In that configuration test volatile
 `/tmp` instead of the persistence steps and run plain `selftest` from section 5.
 
-## 10. Power and final acceptance
+## 11. Power and final acceptance
 
 ```text
 clear
@@ -340,6 +356,7 @@ in the other firmware mode, if available.
 | `561d5b4`, `bcb36ee`, `d4ca1f1`, `dd75803`, `53846c1`, `616f7e7`, `21662a8`, `3d69578` | FHS directories, hardlinks, persistent namespaces and native capability checks |
 | `887f224`, `2a7958f`, `4f5e5d9`, `1a04e15` | Service relocation, ext4 operations, persistent home/tmp and RAM filesystem |
 | `bd6e2fc`, `77bd847`, `3ce406d`, `df7c03b`, `3281636` | Native exec, ticks/sleep, exit/wait, fork, private memory and child termination |
+| `e83b108`, `6537698` and the native clone increment | Booted diagnostics, validated I/O, shared memory and thread join |
 
 Documentation-only and merge commits in the range are covered by the behavior
 of their included changes. The normal booted ISO cannot deliberately remove
@@ -348,6 +365,6 @@ Recovery from a deliberately damaged payload, actual user exception recovery,
 malformed IPC responses, exact frame counts, full-disk failures and forced
 interrupt-route masking require the automated disposable fixtures. The manual
 checks above exercise the corresponding normal workflows and diagnostic gates.
-Shared-address-space clone, general threading/TLS, dynamic libraries, package
+General thread-group identity, TLS, concurrent VMA mutation, dynamic libraries, package
 transactions, a complete multi-user policy system and installed-root migration
 are still development work, so there are no acceptance commands for them yet.

@@ -52,6 +52,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 35 | NOTIFY | NOTIFY (port) | event bitmask; 0 |
 | 36 | GRANT | DELEGATE | child PID, reduced rights mask; child token |
 | 37 | SIGNAL | SIGNAL | child PID, 9 or 15; accepts termination request |
+| 38 | CLONE | SPAWN | 48-byte entry/argument/stack/grant request; returns child task ID |
 | 90 | MMAP | MMAP | flags, file offset, length; address (experimental) |
 | 91 | MUNMAP | MUNMAP | address in VMA; 0 (experimental) |
 | 92 | FILE_READ | READ | path pointer, length, output buffer (4096 bytes); policy file bytes |

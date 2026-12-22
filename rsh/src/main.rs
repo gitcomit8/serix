@@ -213,3 +213,66 @@ fn processcheck() {
 	assert_eq!(file.close(), 0);
 	println!("[probe] spawn descriptor cursor and process selftest complete");
 }
+
+/* Explicitly managed user stack and atomic shared data for the clone diagnostic. */
+#[repr(align(16))]
+struct AlignedThreadStack([u8; 16384]);
+static mut THREAD_STACK: AlignedThreadStack = AlignedThreadStack([0; 16384]);
+static THREAD_RESULT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+extern "C" fn thread_probe(token: usize) -> ! {
+	use core::sync::atomic::Ordering;
+	use ulib::*;
+	assert_eq!(serix_sleep_ticks(100), 0);
+	if token == 0 {
+		assert_eq!(serix_getppid(), 0);
+		println!("[thread] orphan retained its shared address space");
+		exit(0);
+	}
+	let cap = CapabilityRef { slot: token as u32 as usize, generation: (token >> 32) as u32 };
+	let mut magic = [0; 3];
+	assert_eq!(read(cap, &mut magic), 3);
+	assert_eq!(&magic, b"ELF");
+	assert_eq!(write(cap, b"x"), -2);
+	THREAD_RESULT.store(42, Ordering::Release);
+	println!("[thread] shared memory and selected read capability verified");
+	exit(0)
+}
+
+/* Verify clone entry, stack exclusivity, shared memory, join and final-owner exit. */
+fn threadcheck() {
+	use core::sync::atomic::Ordering;
+	use ulib::*;
+	let stack = unsafe { core::ptr::addr_of_mut!(THREAD_STACK.0).cast::<u8>() };
+	let file = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+	let cap = file.cap();
+	let token = ((cap.generation as usize) << 32) | cap.slot;
+	let grants = [ForkGrant::new(STDOUT_CAP, 2), ForkGrant::new(cap, 1)];
+	for _ in 0..2 {
+		THREAD_RESULT.store(0, Ordering::Release);
+		assert_eq!(serix_seek(cap, 0), 0);
+		let mut byte = [0];
+		assert_eq!(read(cap, &mut byte), 1);
+		assert_eq!(byte, [0x7f]);
+		let child = unsafe { serix_clone_thread(SEARCH_DIRS[0], thread_probe, token, stack, 16384, &grants) };
+		assert!(child > 0);
+		assert!(unsafe { serix_clone_thread(SEARCH_DIRS[0], thread_probe, token, stack, 16384, &grants) } < 0);
+		assert_eq!(exec_at(SEARCH_DIRS[0], "true", &["true"], &[]), -16);
+		assert_eq!(serix_wait(child), (child, 0));
+		assert_eq!(THREAD_RESULT.load(Ordering::Acquire), 42);
+		assert_eq!(read(cap, &mut byte), 1);
+		assert_eq!(byte, [2]);
+	}
+	file.close();
+	let grants = [ForkGrant::new(STDOUT_CAP, 2), ForkGrant::new(SEARCH_DIRS[0], EXEC_RIGHTS)];
+	let lead = serix_fork(SEARCH_DIRS[0], &grants);
+	if lead == 0 {
+		let child = unsafe { serix_clone_thread(SEARCH_DIRS[0], thread_probe, 0, stack, 16384, &[ForkGrant::new(STDOUT_CAP, 2)]) };
+		assert!(child > 0);
+		exit(0);
+	}
+	assert!(lead > 0);
+	assert_eq!(serix_wait(lead), (lead, 0));
+	assert_eq!(serix_sleep_ticks(200), 0);
+	println!("[thread] clone and join selftest complete");
+}

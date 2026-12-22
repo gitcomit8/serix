@@ -135,3 +135,12 @@ woken before termination. New processes start at the parent virtual runtime
 to avoid starving the parent behind a fresh CPU-bound child. QEMU verified
 termination via signals 15 and 9 and denial of unrelated PID requests on one
 and four CPUs. Pipe/IPC cancellation, handlers and masks remain pending.
+
+Native `CLONE` now creates a local shared-address-space task with a distinct
+caller-provided user stack, private kernel stack and explicitly attenuated
+capabilities. User address spaces are reference-counted across tasks, and
+blocking syscall buffers are staged in kernel memory. QEMU verified shared
+memory, child join, stack conflict refusal, exec refusal while shared,
+selected descriptor rights and lifetime after the parent exits on one and
+four CPUs. TLS, general thread groups, migration and concurrent VMA mutation
+remain follow-up work.

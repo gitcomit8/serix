@@ -687,7 +687,7 @@ pub fn spawn_kshell() -> Result<u64, &'static str> {
 		parent_id: 0,
 		exit_status: None,
 		pending_signal: None,
-		pml4_frame: None,
+		address_space: None,
 		children: alloc::vec::Vec::new(),
 		waiting_for_child: false,
 		cspace: alloc::sync::Arc::new(spin::Mutex::new(capability::cspace::CapabilitySpace::new())),
@@ -696,7 +696,6 @@ pub fn spawn_kshell() -> Result<u64, &'static str> {
 		blocked_on: None,
 		direct_msg_ptr: core::sync::atomic::AtomicUsize::new(0),
 		direct_msg_valid: core::sync::atomic::AtomicBool::new(false),
-		vma_manager: task::VmaManager::new(),
 	};
 
 	task::scheduler::enqueue_task(alloc::sync::Arc::new(spin::Mutex::new(tcb)));

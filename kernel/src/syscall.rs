@@ -120,6 +120,25 @@ fn copy_to_user(address: u64, src: &[u8]) -> Result<(), u64> {
 	Ok(())
 }
 
+/* Decode an explicit selection of attenuated inode grants for fork or clone. */
+fn copy_process_grants(ptr: u64, count: u64) -> Result<alloc::vec::Vec<(capability::CapabilityRef, capability::Rights)>, u64> {
+	use capability::Rights;
+	if count > 16 { return Err(ERRNO_EINVAL); }
+	let mut raw = [[0u64; 2]; 16];
+	if count != 0 {
+		let bytes = unsafe { core::slice::from_raw_parts_mut(raw.as_mut_ptr().cast(), count as usize * 16) };
+		copy_from_user(ptr, bytes)?;
+	}
+	let allowed = Rights::READ | Rights::WRITE | Rights::SEEK | Rights::DUP | Rights::LOOKUP
+		| Rights::CREATE_OUTPUT | Rights::SPAWN | Rights::WAIT | Rights::PIPE | Rights::MMAP | Rights::MUNMAP;
+	let mut grants = alloc::vec::Vec::new();
+	for &[token, mask] in &raw[..count as usize] {
+		if mask == 0 || mask > u32::MAX as u64 || !allowed.contains(Rights(mask as u32)) { return Err(ERRNO_EINVAL); }
+		grants.push((capability::CapabilityRef::from_syscall(token as u32 as usize, (token >> 32) as u32), Rights(mask as u32)));
+	}
+	Ok(grants)
+}
+
 /*
  * copy_user_string - Copy one user string into a kernel-owned String
  * @ptr:  User virtual address of the bytes
@@ -765,23 +784,31 @@ extern "C" fn syscall_dispatcher(
 				return deny(ERRNO_EPERM);
 			}
 			if frame.is_null() || arg4 > 16 || arg5 != 0 { return ERRNO_EINVAL; }
-			let mut raw = [[0u64; 2]; 16];
-			if arg4 != 0 {
-				let bytes = unsafe { core::slice::from_raw_parts_mut(raw.as_mut_ptr().cast(), arg4 as usize * 16) };
-				if let Err(error) = copy_from_user(arg3, bytes) { return error; }
-			}
-			let allowed = Rights::READ | Rights::WRITE | Rights::SEEK | Rights::DUP | Rights::LOOKUP
-				| Rights::CREATE_OUTPUT | Rights::SPAWN | Rights::WAIT | Rights::PIPE | Rights::MMAP | Rights::MUNMAP;
-			let mut grants = alloc::vec::Vec::new();
-			for &[token, mask] in &raw[..arg4 as usize] {
-				if mask == 0 || mask > u32::MAX as u64 || !allowed.contains(Rights(mask as u32)) {
-					return deny(ERRNO_EINVAL);
-				}
-				grants.push((capability::CapabilityRef::from_syscall(token as u32 as usize, (token >> 32) as u32), Rights(mask as u32)));
-			}
+			let grants = match copy_process_grants(arg3, arg4) { Ok(grants) => grants, Err(error) => return deny(error) };
+
 			match crate::process::fork_current(unsafe { &*frame }, &grants) {
 				Ok(pid) => pid,
 				Err(reason) => { hal::serial_println!("[FORK] failed: {}", reason); ERRNO_EINVAL }
+			}
+		}
+
+		SYS_CLONE => {
+			let (dir, rights, _) = authorized.unwrap();
+			if rights.contains(Rights::PLATFORM_ADMIN) || dir.metadata() != vfs::FileType::Directory { return deny(ERRNO_EPERM); }
+			let mut request = [0u64; 6];
+			if arg4 as usize != core::mem::size_of_val(&request) { return ERRNO_EINVAL; }
+			let bytes = unsafe { core::slice::from_raw_parts_mut(request.as_mut_ptr().cast(), core::mem::size_of_val(&request)) };
+			if let Err(error) = copy_from_user(arg3, bytes) { return error; }
+			let [entry, arg, base, len, grant_ptr, count] = request;
+			let Some(top) = base.checked_add(len) else { return ERRNO_EINVAL; };
+			if len < 4096 || base % 16 != 0 || top % 16 != 0 || entry == 0 || entry >= USER_SPACE_END { return ERRNO_EINVAL; }
+			if let Err(error) = validate_user_range(base, len as usize, true) { return error; }
+			let mapper = unsafe { memory::init_offset_page_table(memory::hhdm_offset()) };
+			if !matches!(mapper.translate(VirtAddr::new(entry)), TranslateResult::Mapped { flags, .. } if flags.contains(PageTableFlags::USER_ACCESSIBLE) && !flags.contains(PageTableFlags::NO_EXECUTE)) { return ERRNO_EFAULT; }
+			let grants = match copy_process_grants(grant_ptr, count) { Ok(grants) => grants, Err(error) => return deny(error) };
+			match crate::process::clone_current(VirtAddr::new(entry), arg, base..top, &grants) {
+				Ok(pid) => pid,
+				Err(reason) => { hal::serial_println!("[CLONE] failed: {}", reason); ERRNO_EINVAL }
 			}
 		}
 
@@ -841,6 +868,7 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EINVAL;
 			}
 			if nr == SYS_EXEC {
+				if task::scheduler::current_task_arc().is_some_and(|task| task.lock().address_space.as_ref().is_some_and(|space| Arc::strong_count(space) > 1)) { return ERRNO_EBUSY; }
 				let Some(inode) = dir.lookup(&path) else { return ERRNO_ENOENT; };
 				let argv: alloc::vec::Vec<_> = args.iter().map(String::as_str).collect();
 				let envp: alloc::vec::Vec<_> = envs.iter().map(String::as_str).collect();
@@ -1529,7 +1557,12 @@ extern "C" fn syscall_dispatcher(
 				Some(t) => t,
 				None => return ERRNO_EPERM,
 			};
-			let vma_mgr = task.lock().vma_manager.clone();
+			let vma_mgr = {
+				let task = task.lock();
+				let Some(space) = task.address_space.as_ref() else { return ERRNO_EPERM; };
+				if Arc::strong_count(space) > 1 { return ERRNO_EBUSY; }
+				space.vmas.clone()
+			};
 
 			let start = match memory::vma::allocate_vma_region(&vma_mgr, length) {
 				Some(addr) => addr,
@@ -1598,7 +1631,12 @@ extern "C" fn syscall_dispatcher(
 				Some(t) => t,
 				None => return ERRNO_EINVAL,
 			};
-			let vma_mgr = task.lock().vma_manager.clone();
+			let vma_mgr = {
+				let task = task.lock();
+				let Some(space) = task.address_space.as_ref() else { return ERRNO_EPERM; };
+				if Arc::strong_count(space) > 1 { return ERRNO_EBUSY; }
+				space.vmas.clone()
+			};
 
 			let Ok(addr) = x86_64::VirtAddr::try_new(arg3) else {
 				return ERRNO_EINVAL;

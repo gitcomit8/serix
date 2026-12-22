@@ -18,7 +18,7 @@ pub mod yield_now;
 
 use crate::async_task::AsyncTask;
 use crate::context_switch::context_switch;
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -345,6 +345,39 @@ impl Default for CPUContext {
 	}
 }
 
+/* One user address space can have several local scheduler tasks. Each task
+ * owns its kernel stack and capability namespace independently. */
+pub struct UserAddressSpace {
+	pub root: PhysFrame,
+	pub vmas: VmaManager,
+	stacks: Mutex<BTreeMap<u64, core::ops::Range<u64>>>,
+}
+
+impl UserAddressSpace {
+	pub fn new(root: PhysFrame, tid: u64, stack: core::ops::Range<u64>) -> Self {
+		let mut stacks = BTreeMap::new();
+		stacks.insert(tid, stack);
+		Self { root, vmas: VmaManager::new(), stacks: Mutex::new(stacks) }
+	}
+
+	pub fn stack(&self, tid: u64) -> Option<core::ops::Range<u64>> {
+		self.stacks.lock().get(&tid).cloned()
+	}
+
+	pub fn register_stack(&self, tid: u64, range: core::ops::Range<u64>) -> bool {
+		let mut stacks = self.stacks.lock();
+		if stacks.values().any(|stack| range.start < stack.end && stack.start < range.end) {
+			return false;
+		}
+		stacks.insert(tid, range);
+		true
+	}
+
+	pub fn unregister_stack(&self, tid: u64) {
+		self.stacks.lock().remove(&tid);
+	}
+}
+
 /*
  * struct TaskCB - Task Control Block
  * @id: Unique task identifier
@@ -356,7 +389,7 @@ impl Default for CPUContext {
  * @name: Task name (static string)
  * @parent_id: ID of creating task (0 = kernel/boot task)
  * @exit_status: Exit code set by SYS_EXIT; None while alive
- * @pml4_frame: User address space PML4 frame (None for kernel tasks)
+ * @address_space: Reference-counted user address space (None for kernel tasks)
  * @children: Task IDs of spawned child processes
  * @waiting_for_child: True when task is blocked in SYS_WAIT4
  * @cspace: Per-task capability space (slot → CapabilityId + generation)
@@ -372,7 +405,7 @@ pub struct TaskCB {
 	pub parent_id: u64,
 	pub exit_status: Option<i32>,
 	pub pending_signal: Option<u8>,
-	pub pml4_frame: Option<PhysFrame>,
+	pub address_space: Option<Arc<UserAddressSpace>>,
 	pub children: Vec<u64>,
 	pub waiting_for_child: bool,
 	pub cspace: Arc<spin::Mutex<capability::cspace::CapabilitySpace>>,
@@ -389,8 +422,6 @@ pub struct TaskCB {
 	/* direct_msg_valid: Atomic flag — set when direct_msg_ptr is non-zero.
 	 * Read with Acquire, written with Release. */
 	pub direct_msg_valid: AtomicBool,
-	/* Per-task VMA manager for mmap/munmap. Replaces the old global VMA manager. */
-	pub vma_manager: memory::vma::VmaManager,
 }
 
 /*
@@ -451,7 +482,7 @@ impl TaskCB {
 			parent_id: 0,
 			exit_status: None,
 			pending_signal: None,
-			pml4_frame: None,
+			address_space: None,
 			children: Vec::new(),
 			waiting_for_child: false,
 			cspace: Arc::new(spin::Mutex::new(capability::cspace::CapabilitySpace::new())),
@@ -460,7 +491,6 @@ impl TaskCB {
 			blocked_on: None,
 			direct_msg_ptr: AtomicUsize::new(0),
 			direct_msg_valid: AtomicBool::new(false),
-			vma_manager: memory::vma::VmaManager::new(),
 		}
 	}
 
@@ -481,7 +511,7 @@ impl TaskCB {
 			parent_id: 0,
 			exit_status: None,
 			pending_signal: None,
-			pml4_frame: None,
+			address_space: None,
 			children: Vec::new(),
 			waiting_for_child: false,
 			cspace: Arc::new(spin::Mutex::new(capability::cspace::CapabilitySpace::new())),
@@ -490,7 +520,6 @@ impl TaskCB {
 			blocked_on: None,
 			direct_msg_ptr: AtomicUsize::new(0),
 			direct_msg_valid: AtomicBool::new(false),
-			vma_manager: memory::vma::VmaManager::new(),
 		}
 	}
 

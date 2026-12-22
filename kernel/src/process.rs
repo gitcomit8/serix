@@ -23,6 +23,7 @@ use x86_64::structures::paging::{
 
 /* User stack size; the argument block must fit inside it (see build_arg_block) */
 const USER_STACK_SIZE: u64 = 16384;
+const USER_STACK_TOP: u64 = 0x0000_7FFF_FFFF_F000;
 const PROCESS_KSTACK_SIZE: usize = 1024 * 1024;
 
 /* Children of exited parents are reaped by the local CPU after exit. */
@@ -73,11 +74,14 @@ pub fn reclaim_process(task: &mut task::TaskCB) {
 	}
 	drop(store);
 	drop(space);
-	task.vma_manager.maps.lock().clear();
 	task.children.clear();
-	if let Some(root) = task.pml4_frame.take() {
+	if let Some(space) = task.address_space.take() {
+		space.unregister_stack(task.id.0);
+		let root = Arc::try_unwrap(space).ok().map(|space| space.root);
 		let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
-		unsafe { memory::destroy_user_page_table(root, &mut allocator.frame_alloc) };
+		if let Some(root) = root {
+			unsafe { memory::destroy_user_page_table(root, &mut allocator.frame_alloc) };
+		}
 		let free = allocator.frame_alloc.free_count();
 		drop(allocator);
 		unsafe { memory::kstack::recycle_kernel_stack(task.kstack, PROCESS_KSTACK_SIZE) };
@@ -109,7 +113,7 @@ pub unsafe extern "C" fn user_entry_trampoline() -> ! {
 		"push 0x2B",  /* CS  — user code RPL 3 */
 		"push r12",   /* RIP — user entry point */
 		"xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx",
-		"xor esi, esi", "xor edi, edi", "xor ebp, ebp",
+		"xor esi, esi", "mov rdi, r14", "xor ebp, ebp",
 		"xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d",
 		"xor r12d, r12d", "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d",
 		"iretq",
@@ -215,7 +219,7 @@ pub unsafe fn allocate_user_stack(
 	allocator: &mut memory::heap::StaticBootFrameAllocator,
 	phys_offset: VirtAddr,
 ) -> Result<VirtAddr, &'static str> {
-	let stack_top = VirtAddr::new(0x0000_7FFF_FFFF_F000);
+	let stack_top = VirtAddr::new(USER_STACK_TOP);
 	let stack_bottom = stack_top - USER_STACK_SIZE;
 
 	let start_page = Page::<Size4KiB>::containing_address(stack_bottom);
@@ -529,17 +533,18 @@ pub fn commit_exec(image: (PhysFrame, VirtAddr, VirtAddr)) -> ! {
 	let current = task::scheduler::current_task_arc().expect("exec current task");
 	let (old, ctx, pid) = {
 		let mut task = current.lock();
-		let old = task.pml4_frame.replace(root).expect("exec user address space");
+		let new = Arc::new(task::UserAddressSpace::new(root, task.id.0, USER_STACK_TOP - USER_STACK_SIZE..USER_STACK_TOP));
+		let old = task.address_space.replace(new).expect("exec user address space");
 		task.ustack = Some(stack);
-		task.vma_manager.maps.lock().clear();
 		task.context = initial_context(root, entry, stack, task.kstack);
 		(old, &task.context as *const task::CPUContext, task.id.0)
 	};
 	/* The executing stack and kernel mappings remain shared. Reclaim the old
 	 * image only after switching away from its page table. */
 	unsafe { Cr3::write(root, Cr3Flags::empty()) };
+	let old_root = Arc::try_unwrap(old).ok().expect("exec requires exclusive address space").root;
 	let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
-	unsafe { memory::destroy_user_page_table(old, &mut allocator.frame_alloc) };
+	unsafe { memory::destroy_user_page_table(old_root, &mut allocator.frame_alloc) };
 	drop(allocator);
 	drop(current);
 	hal::serial_println!("[EXEC] pid={} entry={:#x}", pid, entry.as_u64());
@@ -552,12 +557,12 @@ pub fn commit_exec(image: (PhysFrame, VirtAddr, VirtAddr)) -> ! {
 pub fn fork_current(frame: &crate::syscall::SyscallFrame, grants: &[(capability::CapabilityRef, capability::Rights)]) -> Result<u64, &'static str> {
 	let parent = task::scheduler::current_task_arc().ok_or("no parent")?;
 	let parent = &mut *parent.lock();
-	let source = parent.pml4_frame.ok_or("no user image")?;
-	if parent.vma_manager.maps.lock().values().any(|vma| vma.mapping_type == memory::vma::MappingType::Shared) {
+	let source = parent.address_space.as_ref().ok_or("no user image")?;
+	if Arc::strong_count(source) != 1 || source.vmas.maps.lock().values().any(|vma| vma.mapping_type == memory::vma::MappingType::Shared) {
 		return Err("shared mappings not supported by fork");
 	}
 	let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
-	let root = unsafe { memory::clone_user_page_table(source, &mut allocator.frame_alloc) }.ok_or("fork OOM")?;
+	let root = unsafe { memory::clone_user_page_table(source.root, &mut allocator.frame_alloc) }.ok_or("fork OOM")?;
 	drop(allocator);
 	let Some(kstack) = memory::kstack::alloc_kernel_stack(PROCESS_KSTACK_SIZE) else {
 		let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
@@ -565,7 +570,9 @@ pub fn fork_current(frame: &crate::syscall::SyscallFrame, grants: &[(capability:
 		return Err("fork kernel stack OOM");
 	};
 	let mut child = task::TaskCB::new("user_proc", crate::syscall::fork_return, kstack, parent.sched_class);
-	child.pml4_frame = Some(root);
+	let space = task::UserAddressSpace::new(root, child.id.0, source.stack(parent.id.0).expect("fork user stack"));
+	*space.vmas.maps.lock() = source.vmas.maps.lock().clone();
+	child.address_space = Some(Arc::new(space));
 	child.parent_id = parent.id.0;
 	child.virtual_runtime = parent.virtual_runtime;
 	child.ustack = parent.ustack;
@@ -573,7 +580,6 @@ pub fn fork_current(frame: &crate::syscall::SyscallFrame, grants: &[(capability:
 	child.context.rsp = kstack.as_u64() - core::mem::size_of_val(frame) as u64;
 	unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), child.context.rsp as *mut u64, frame.len()) };
 	unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) &mut child.context.fx, options(nostack)) };
-	*child.vma_manager.maps.lock() = parent.vma_manager.maps.lock().clone();
 	*child.cspace.lock() = parent.cspace.lock().fork_empty();
 	for &(reference, rights) in grants {
 		if let Err(error) = crate::fd::inherit_fork_file(parent, &child, reference, rights) {
@@ -584,6 +590,45 @@ pub fn fork_current(frame: &crate::syscall::SyscallFrame, grants: &[(capability:
 	let pid = child.id.0;
 	parent.children.push(pid);
 	hal::serial_println!("[FORK] parent={} child={}", parent.id.0, pid);
+	task::scheduler::enqueue_task(Arc::new(Mutex::new(child)));
+	Ok(pid)
+}
+
+/* Start a local task sharing the parent's user image, with its own stack and grants. */
+pub fn clone_current(entry: VirtAddr, arg: u64, stack: core::ops::Range<u64>, grants: &[(capability::CapabilityRef, capability::Rights)]) -> Result<u64, &'static str> {
+	let parent = task::scheduler::current_task_arc().ok_or("no parent")?;
+	let parent = &mut *parent.lock();
+	let space = parent.address_space.as_ref().ok_or("no user image")?;
+	/* Demand-paged mappings and mutable VMAs cannot yet be shared safely. */
+	if space.vmas.count() != 0 { return Err("clone requires a stable user image"); }
+	let kstack = memory::kstack::alloc_kernel_stack(PROCESS_KSTACK_SIZE).ok_or("clone kernel stack OOM")?;
+	let mut child = task::TaskCB::new("user_thread", user_entry_trampoline, kstack, parent.sched_class);
+	let pid = child.id.0;
+	child.address_space = Some(space.clone());
+	child.parent_id = parent.id.0;
+	child.virtual_runtime = parent.virtual_runtime;
+	let rsp = VirtAddr::new(stack.end - 8);
+	child.ustack = Some(rsp);
+	child.context = initial_context(space.root, entry, rsp, kstack);
+	child.context.r14 = arg;
+	*child.cspace.lock() = parent.cspace.lock().fork_empty();
+	if !space.register_stack(pid, stack) {
+		reclaim_process(&mut child);
+		return Err("clone stack overlaps a live task");
+	}
+	for &(reference, rights) in grants {
+		if let Err(error) = crate::fd::inherit_fork_file(parent, &child, reference, rights) {
+			reclaim_process(&mut child);
+			return Err(error);
+		}
+	}
+	let mapper = unsafe { memory::create_mapper(space.root, memory::hhdm_offset()) };
+	if let Err(error) = unsafe { write_stack_bytes(&mapper, memory::hhdm_offset(), rsp, &[0; 8]) } {
+		reclaim_process(&mut child);
+		return Err(error);
+	}
+	parent.children.push(pid);
+	hal::serial_println!("[CLONE] parent={} child={} cr3={:#x}", parent.id.0, pid, space.root.start_address().as_u64());
 	task::scheduler::enqueue_task(Arc::new(Mutex::new(child)));
 	Ok(pid)
 }
@@ -625,7 +670,7 @@ pub fn spawn_inode(
 		parent_id,
 		exit_status: None,
 		pending_signal: None,
-		pml4_frame: Some(pml4_frame),
+		address_space: Some(Arc::new(task::UserAddressSpace::new(pml4_frame, child_id, USER_STACK_TOP - USER_STACK_SIZE..USER_STACK_TOP))),
 		children: alloc::vec::Vec::new(),
 		waiting_for_child: false,
 		cspace: alloc::sync::Arc::new(spin::Mutex::new(capability::cspace::CapabilitySpace::new())),
@@ -634,7 +679,6 @@ pub fn spawn_inode(
 		blocked_on: None,
 		direct_msg_ptr: core::sync::atomic::AtomicUsize::new(0),
 		direct_msg_valid: core::sync::atomic::AtomicBool::new(false),
-		vma_manager: task::VmaManager::new(),
 	};
 
 	/* 9. Initialise stdio fds — must come before any capability grants

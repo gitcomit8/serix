@@ -87,6 +87,7 @@ pub const SYS_CREATE_NOTIFICATION_PORT: u64 = 34;
 pub const SYS_GRANT: u64 = 36;
 pub const SYS_NOTIFY: u64 = 35;
 pub const SYS_SIGNAL: u64 = 37;
+pub const SYS_CLONE: u64 = 38;
 
 /* ------------------------------------------------------------------ */
 /*  Capability authorization metadata                                  */
@@ -112,7 +113,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 	use crate::Rights;
 	match nr {
 		SYS_EXIT | SYS_YIELD | SYS_GETPID | SYS_GETPPID | SYS_CLOCK_TICKS | SYS_SLEEP_TICKS => SyscallAuthorization::Unprotected,
-		SYS_SPAWN | SYS_EXEC | SYS_FORK => SyscallAuthorization::Capability {
+		SYS_SPAWN | SYS_EXEC | SYS_FORK | SYS_CLONE => SyscallAuthorization::Capability {
 			rights: Rights::SPAWN,
 		},
 		SYS_SIGNAL => SyscallAuthorization::Capability { rights: Rights::SIGNAL },
@@ -262,6 +263,7 @@ mod tests {
 			(35, Rights::NOTIFY),
 			(36, Rights::DELEGATE),
 			(37, Rights::SIGNAL),
+			(38, Rights::SPAWN),
 			(90, Rights::MMAP),
 			(91, Rights::MUNMAP),
 			(92, Rights::READ),

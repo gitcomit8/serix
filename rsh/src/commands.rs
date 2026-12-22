@@ -13,6 +13,7 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 		"wait" => state.jobs.wait(args),
 		"kill" => kill(args),
 		"processcheck" if args.is_empty() => { crate::processcheck(); 0 }
+		"threadcheck" if args.is_empty() => { crate::threadcheck(); 0 }
 		"jobs" => {
 			println!("usage: jobs");
 			2

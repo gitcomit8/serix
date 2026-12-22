@@ -37,6 +37,7 @@ const SYS_READDIR: usize = 24;
 const SYS_OPEN_OUTPUT: usize = 25;
 const SYS_GRANT: usize = 36;
 const SYS_SIGNAL: usize = 37;
+const SYS_CLONE: usize = 38;
 const SYS_GETDENTS: usize = 18;
 
 const SYS_MKDIR: usize = 20;
@@ -753,6 +754,22 @@ impl ForkGrant {
 pub fn serix_fork(authority: CapabilityRef, grants: &[ForkGrant]) -> i64 {
 	if grants.len() > 16 { return -22; }
 	unsafe { syscall5(SYS_FORK, authority.slot, authority.generation as usize, grants.as_ptr() as usize, grants.len(), 0) as i64 }
+}
+
+/* Start a task in the caller's stable address space with explicit grants.
+ * The caller owns the writable, 16-byte-aligned stack until the child is joined.
+ * Entry must not return; use exit to terminate the calling task. */
+pub unsafe fn serix_clone_thread(
+	authority: CapabilityRef,
+	entry: extern "C" fn(usize) -> !,
+	arg: usize,
+	stack_base: *mut u8,
+	stack_len: usize,
+	grants: &[ForkGrant],
+) -> i64 {
+	if grants.len() > 16 { return -22; }
+	let request = [entry as usize, arg, stack_base as usize, stack_len, grants.as_ptr() as usize, grants.len()];
+	unsafe { syscall4(SYS_CLONE, authority.slot, authority.generation as usize, request.as_ptr() as usize, core::mem::size_of_val(&request)) as i64 }
 }
 
 /* Replace this process with an executable from a delegated directory. */

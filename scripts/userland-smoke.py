@@ -203,6 +203,23 @@ def test_background_jobs(work):
     print("PASS background jobs, idle reaping, EOF and wait status", flush=True)
 
 
+def test_threads(work):
+    for cpus in (1, 4):
+        with guest(work, [], cpus) as (expect, monitor):
+            expect("rsh> ")
+            with socket.socket(socket.AF_UNIX) as mon:
+                mon.connect(str(monitor))
+                monitor_reply(mon)
+                keyboard(mon, "threadcheck")
+                result = expect("rsh> ", 2)
+                assert "[thread] clone and join selftest complete" in result
+                assert "[thread] orphan retained its shared address space" in result
+                assert result.count("[thread] shared memory and selected read capability verified") == 2
+                keyboard(mon, "echo $?")
+                assert "\n0\n" in expect("rsh> ", 3).split("rsh> ")[-2]
+        print(f"PASS {cpus} CPU shared-address-space clone and join", flush=True)
+
+
 def test_booted_diagnostics(work):
     with guest(work, []) as (expect, monitor):
         expect("rsh> ")
@@ -365,6 +382,7 @@ def test_persistent_namespaces(work):
 
 
 def test(work):
+    test_threads(work)
     test_booted_diagnostics(work)
     test_signals(work)
     test_fork(work)
