@@ -356,9 +356,25 @@ def test_exec(work):
 def test_persistent_namespaces(work):
     disk = work / "fhs-data.img"
     subprocess.run(["make", "data", f"DATA_IMG={disk}"], check=True)
+    # Seed stale volatile state, including a nested directory, for the boot purge.
+    part = work / "fhs-part.img"
+    with disk.open("rb") as image:
+        image.seek(2048 * 512)
+        part.write_bytes(image.read(126976 * 512))
+    seed = work / "stale-inner"
+    seed.write_text("stale\n")
+    script = work / "seed.fs"
+    script.write_text(f"mkdir /tmp/stale-dir\nwrite {seed} /tmp/stale-dir/inner\n")
+    subprocess.run(["debugfs", "-w", "-f", str(script), str(part)], check=True, capture_output=True)
+    ls = subprocess.run(["debugfs", "-R", "ls -l /tmp", str(part)], capture_output=True, text=True).stdout
+    assert "stale-dir" in ls, f"seed failed: {ls!r}"
+    with disk.open("r+b") as image:
+        image.seek(2048 * 512)
+        image.write(part.read_bytes())
     with guest(work, [disk], power_cycle=True, snapshot=False) as (expect, monitor):
         boot = expect("rsh> ")
         assert "/mnt/home -> /home" in boot and "/mnt/tmp -> /tmp" in boot
+        assert "[init] purged 2 stale /tmp entries" in boot, boot[-2000:]
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))
             monitor_reply(mon)
@@ -377,14 +393,15 @@ def test_persistent_namespaces(work):
             expect("rsh> ", 8)
             keyboard(mon, "cat /home/ayaan/probe")
             assert "\npersisted\n" in expect("rsh> ", 9).split("rsh> ")[-2]
+            keyboard(mon, "ls /tmp")
+            assert "probe" not in expect("rsh> ", 10).split("rsh> ")[-2]
             keyboard(mon, "shutdown")
-    part = work / "fhs-part.img"
     with disk.open("rb") as image:
         image.seek(2048 * 512)
         part.write_bytes(image.read(126976 * 512))
     result = subprocess.run(["e2fsck", "-fn", str(part)], capture_output=True, text=True)
     assert result.returncode == 0, (result.stdout + result.stderr)[-500:]
-    print("PASS persistent home and disk-backed tmp mounts across reboot, e2fsck clean", flush=True)
+    print("PASS persistent home across reboot, disk-backed tmp purged recursively, e2fsck clean", flush=True)
 
 
 def test_data_provisioning(work):

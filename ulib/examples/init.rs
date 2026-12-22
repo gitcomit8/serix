@@ -70,6 +70,60 @@ fn provision_home() -> bool {
 	true
 }
 
+/* Clear stale volatile state so a disk-backed tmp starts empty. */
+fn purge_tmp() -> usize {
+	purge_dir(ROOT_CAP, "/mnt/tmp", 0)
+}
+
+/* purge_dir - Recursively remove every entry in one directory. Directories are
+ * always opened from the admin root capability so each handle carries the
+ * metadata right unlink and rmdir require. Entries are collected before
+ * deletion because the directory cursor indexes the freshly computed listing
+ * and deletions shift later entries. */
+fn purge_dir(parent: CapabilityRef, path: &str, depth: usize) -> usize {
+	if depth > 8 {
+		return 0;
+	}
+	let Ok(dir) = opendir(parent, path) else { return 0; };
+	let mut buf = [0u8; 512];
+	let mut names: alloc::vec::Vec<(u8, alloc::string::String)> = alloc::vec::Vec::new();
+	loop {
+		let n = readdir(dir, &mut buf);
+		if n <= 0 {
+			break;
+		}
+		let mut rest = &buf[..n as usize];
+		while !rest.is_empty() {
+			if rest.len() < 20 {
+				break;
+			}
+			let len = u16::from_le_bytes(rest[16..18].try_into().unwrap()) as usize;
+			if !(20..=rest.len()).contains(&len) {
+				break;
+			}
+			let d_type = rest[18];
+			let raw = rest[19..len].split(|b| *b == 0).next().unwrap_or(&[]);
+			if let Ok(child) = core::str::from_utf8(raw) {
+				names.push((d_type, alloc::string::String::from(child)));
+			}
+			rest = &rest[len..];
+		}
+	}
+	let mut removed = 0;
+	for (d_type, child) in names {
+		if d_type == 4 {
+			removed += purge_dir(parent, &format!("{}/{}", path, child), depth + 1);
+			if serix_rmdir(dir.0.cap(), &child) == 0 {
+				removed += 1;
+			}
+		} else if serix_unlink(dir.0.cap(), &child) == 0 {
+			removed += 1;
+		}
+	}
+	dir.0.close();
+	removed
+}
+
 /* main - Switch roots, apply policy and supervise the interactive shell. */
 extern "C" fn main(rsp: usize) -> ! {
 	unsafe { capture_args(rsp) };
@@ -111,6 +165,14 @@ extern "C" fn main(rsp: usize) -> ! {
 	} else {
 		let home_ready = !provision || provision_home();
 		let tmp_ready = !provision || ensure_dir("/mnt", "tmp");
+		if tmp_ready {
+			/* /tmp is volatile by contract; the disk-backed bind mount must
+			 * not carry stale state from a previous session. */
+			let removed = purge_tmp();
+			if removed > 0 {
+				println!("[init] purged {} stale /tmp entries", removed);
+			}
+		}
 		for (source, target, ready) in [("/mnt/home", "/home", home_ready), ("/mnt/tmp", "/tmp", tmp_ready)] {
 			if !ready || serix_mount(ROOT_CAP, source, target, MOUNT_BIND) != 0 {
 				println!("[init] persistent {} unavailable", target);

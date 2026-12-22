@@ -169,12 +169,16 @@ directory names.
   `/volumes/<label>/`. Volume identity, collision handling, write policy and
   handling of unsupported or damaged filesystems need further design.
 - Encryption is deferred.
-- `/tmp` is disk-backed on an installed system. `/ramfs` is RAM-backed and
-  allocates memory as files grow, subject to a limit derived from installed
-  usable RAM. The accepted default limit is usable installed RAM divided by
-  eight (12.5%), configurable by an administrator. Memory is allocated on
-  demand, and allocations remain constrained by actual available memory.
-  Quota accounting and pressure behavior still need implementation design.
+- `/tmp` is disk-backed on an installed system but volatile by contract:
+  init purges its contents recursively at every boot before the bind mount,
+  so a data volume never carries stale temporary state into a session.
+  `/ramfs` is RAM-backed and allocates memory as files grow, subject to a
+  limit derived from installed usable RAM. The accepted default limit is
+  usable installed RAM divided by eight (12.5%); administrator
+  configurability is deferred to the installed-system work, where the
+  policy layer exists. Memory is allocated on demand, and allocations remain
+  constrained by actual available memory. Quota accounting and pressure
+  behavior still need implementation design.
 - Native permissions are entirely capability-based, with elevated users
   exercising administrative control. The POSIX environment is the place for
   legacy Unix paths and compatibility permissions.
@@ -226,6 +230,17 @@ administrators the metadata right required by mkdir/rmdir. QEMU verified
 empty-volume provisioning, reboot idempotence, conflict preservation and
 host `e2fsck -fn` cleanliness on disposable 64 MiB images
 (`scripts/userland-smoke.py --provision-only`).
+
+Disk-backed `/tmp` is now purged at every boot. Init removes all entries,
+recursively and unconditionally, after mounting `/mnt` and before the
+`/tmp` bind mount, printing `[init] purged N stale /tmp entries` when it
+removed anything; `/home` is untouched. QEMU verified stale nested entries
+are gone after reboot while `/home` contents persist, with host `e2fsck -fn`
+clean. The purge exposed a latent ext4 unlink defect: freeing the final
+link cleared the bitmap bits but left the inode-table entry with a live
+link count and extents, which `e2fsck` reports as unattached inodes and
+bitmap differences. `free_inode` now zeroes the freed inode's table slot,
+which also fixes the rmdir and create-rollback paths that share it.
 
 `/ramfs` now mounts at boot and allocates file data in physical frames on
 demand, with a shared quota of one eighth of the usable Limine memory map

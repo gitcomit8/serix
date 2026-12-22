@@ -289,6 +289,12 @@ bind mount, leaving the volume untouched. `scripts/userland-smoke.py
 conflict cases against a disposable 64 MiB image and finishes with a host
 `e2fsck -fn` pass.
 
+Disk-backed `/tmp` is volatile by contract: every boot, init recursively
+purges its entries after mounting `/mnt` and before the `/tmp` bind mount,
+printing `[init] purged N stale /tmp entries` when it removed anything. The
+purge is unconditional, including nested directories, and never touches
+`/home`.
+
 ```text
 ls /mnt
 ls /home
@@ -329,21 +335,23 @@ complete`, returns zero, and changes the dedicated file from `initial` to
 reboot
 ```
 
-After the new prompt appears, check persistence and volatility.
+After the new prompt appears, check persistence and volatility. The boot log
+above the prompt shows `[init] purged N stale /tmp entries` because the
+previous session wrote `/tmp/iso-guide-temp`.
 
 ```text
 cat /home/ayaan/iso-guide-persist
 cat /mnt/iso-guide-ext4
-cat /tmp/iso-guide-temp
+ls /tmp
 ls /ramfs
 ```
 
-Expect `persisted`, `short` and `temporary`. `/ramfs` is empty. On the current
-live-data arrangement `/tmp` is disk-backed and survives reboot; automatic
-purging of disk-backed temporary files is pending. Without a provisioned data
-volume, `/home` is an empty read-only placeholder, `/tmp` is volatile, and
-`/mnt` has no writable data filesystem. In that configuration test volatile
-`/tmp` instead of the persistence steps and run plain `selftest` from section 5.
+Expect `persisted` and `short`; `/tmp` and `/ramfs` are both empty: the
+disk-backed `/tmp` was purged at boot and `/ramfs` never survives a reboot.
+Without a provisioned data volume, `/home` is an empty read-only placeholder,
+`/tmp` is volatile, and `/mnt` has no writable data filesystem. In that
+configuration test volatile `/tmp` instead of the persistence steps and run
+plain `selftest` from section 5.
 
 ## 11. Power and final acceptance
 
