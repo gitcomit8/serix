@@ -208,8 +208,15 @@ QEMU verified normal boot, service lookup, denied shell launch and recovery
 when the relocated ext4d executable is missing. Rebuild the payload together
 with the kernel because the bootstrap contract has changed.
 
-Next increments establish persistent home namespaces and implement the installed writable-volume and
-RAM filesystem contracts. Native process-image replacement, dynamic linking
+A freshly created `make data` fixture provisions `/home/ayaan`,
+`/home/{bin,config,cache,data}/ayaan`, and `/tmp` on ext4. Init mounts the
+data volume at `/mnt` and bind-mounts its `home` and `tmp` directories.
+Existing data images without these directories retain the previous live
+behavior. Ayaan is the initial fixture account name; account authentication
+and per-user grants are still pending. QEMU verified writes through both
+mounts and persistent home contents after reboot.
+
+Next increments complete the installed writable-volume and RAM filesystem contracts. Native process-image replacement, dynamic linking
 and persistent capabilities remain prerequisites for the complete application
 installation model.
 

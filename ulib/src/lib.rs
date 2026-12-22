@@ -509,6 +509,7 @@ pub fn serix_spawn(path: &str) -> i64 {
 
 /* Mount flags accepted by serix_mount() */
 pub const MOUNT_RDONLY: u64 = 1;
+pub const MOUNT_BIND: u64 = 2;
 
 /*
  * MountRequest - Arguments passed by pointer to SYS_MOUNT
@@ -527,9 +528,9 @@ pub struct MountRequest {
 /*
  * serix_mount - Mount the filesystem on a block device at a mount point
  * @cap:     Capability carrying PLATFORM_ADMIN
- * @dev:     Device path, e.g. "/dev/sda1"
+ * @dev:     Device path, or existing directory for MOUNT_BIND
  * @target:  Absolute mount point, e.g. "/mnt"
- * @flags:   MOUNT_RDONLY or 0
+ * @flags:   MOUNT_RDONLY, MOUNT_BIND, or 0
  *
  * Return: 0 on success, negative errno on failure
  */

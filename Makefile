@@ -144,11 +144,13 @@ disk:
 .PHONY: data
 data:
 	@if [ ! -e "$(DATA_IMG)" ]; then \
-		set -e; tmp="$(DATA_IMG).tmp"; \
+		set -e; tmp="$(DATA_IMG).tmp"; stage=$$(mktemp -d); \
+		trap 'rm -rf "$$stage"' EXIT; \
+		for path in home/ayaan home/bin/ayaan home/config/ayaan home/cache/ayaan home/data/ayaan tmp; do mkdir -p "$$stage/$$path"; done; \
 		truncate -s 64M "$$tmp"; \
 		printf 'label: gpt\nstart=2048, size=126976, type=linux, name="serix-data"\n' | sfdisk --quiet "$$tmp"; \
 		mke2fs -q -F -t ext4 -b 1024 -O ^has_journal,^64bit,^metadata_csum,^dir_index \
-		  -E offset=1048576 "$$tmp" 63488; \
+		  -E offset=1048576 -d "$$stage" "$$tmp" 63488; \
 		mv "$$tmp" "$(DATA_IMG)"; \
 	fi
 
@@ -168,7 +170,7 @@ payload: ext4d policyd init rsh
 	         $(PAYLOAD_STAGE)/root/system/services $(PAYLOAD_STAGE)/root/mnt $(PAYLOAD_STAGE)/root/bin \
 	         $(PAYLOAD_STAGE)/root/usr/bin $(PAYLOAD_STAGE)/root/ubin \
 	         $(PAYLOAD_STAGE)/root/system/bin $(PAYLOAD_STAGE)/root/etc/serix \
-	         $(PAYLOAD_STAGE)/root/tmp
+	         $(PAYLOAD_STAGE)/root/tmp $(PAYLOAD_STAGE)/root/home
 	cp payload/bootstrap/SERIX.MRK $(PAYLOAD_STAGE)/boot/
 	cp $(EXT4D_BIN) $(PAYLOAD_STAGE)/boot/system/services/ext4d
 	cp $(INIT_BIN) $(PAYLOAD_STAGE)/boot/system/services/init

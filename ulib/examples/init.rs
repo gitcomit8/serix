@@ -86,6 +86,12 @@ extern "C" fn main(rsp: usize) -> ! {
 	println!("[init] policy applied ({} rules)", rules);
 	if !has_data || !data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0) {
 		println!("[init] no data disk, continuing");
+	} else {
+		for (source, target) in [("/mnt/home", "/home"), ("/mnt/tmp", "/tmp")] {
+			if serix_mount(ROOT_CAP, source, target, MOUNT_BIND) != 0 {
+				println!("[init] persistent {} unavailable", target);
+			}
+		}
 	}
 	if option_env!("SERIX_TEST_GRANTS").is_some() {
 		let mut pair = [0; 2];

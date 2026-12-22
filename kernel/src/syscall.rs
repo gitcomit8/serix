@@ -18,6 +18,7 @@ use x86_64::structures::paging::{Page, PageTableFlags, Size4KiB, Translate};
 
 /* Mount flags */
 pub const MOUNT_FLAG_READ_ONLY: u64 = 1;
+pub const MOUNT_FLAG_BIND: u64 = 2;
 
 /*
  * UserArg - One argument or environment string
@@ -1586,22 +1587,28 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EINVAL;
 			}
 
-			let block_dev = match fs::lookup_block_device(dev_path) {
-				Some(dev) => dev,
-				None => return ERRNO_ENOTBLK,
-			};
-
-			/* Probe the driver registry; a device the kernel cannot read is
-			 * reported as invalid rather than mounted as an empty tree. */
-			let root = match fs::probe_and_mount(block_dev) {
-				Some(root) => root,
-				None => {
-					hal::serial_println!("[SYS_MOUNT] {}: no filesystem detected", dev_path);
+			if req.flags & !(MOUNT_FLAG_READ_ONLY | MOUNT_FLAG_BIND) != 0 {
+				return ERRNO_EINVAL;
+			}
+			let bind = req.flags & MOUNT_FLAG_BIND != 0;
+			let root = if bind {
+				if !dev_path.starts_with('/') || dev_path.contains('\0') {
 					return ERRNO_EINVAL;
 				}
+				let Some(root) = vfs::lookup_path(dev_path) else { return ERRNO_ENOENT; };
+				if root.metadata() != vfs::FileType::Directory {
+					return ERRNO_ENOTDIR;
+				}
+				root
+			} else {
+				let Some(block_dev) = fs::lookup_block_device(dev_path) else { return ERRNO_ENOTBLK; };
+				let Some(root) = fs::probe_and_mount(block_dev) else {
+					hal::serial_println!("[SYS_MOUNT] {}: no filesystem detected", dev_path);
+					return ERRNO_EINVAL;
+				};
+				root
 			};
-
-			let read_only = req.flags & MOUNT_FLAG_READ_ONLY != 0;
+			let read_only = req.flags & MOUNT_FLAG_READ_ONLY != 0 || root.is_read_only();
 			vfs::mount_with_flags(target, root, read_only);
 			hal::serial_println!(
 				"[SYS_MOUNT] {} -> {}{}",

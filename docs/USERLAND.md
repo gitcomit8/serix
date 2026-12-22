@@ -152,7 +152,8 @@ The current live ISO uses the layout below. The proposed installed hierarchy is 
 ├── proc/                 pseudo-filesystem, read-only
 │   └── serix/
 │       └── cap-audit
-├── tmp/                  RAM, writable, cleared on boot
+├── home/                 optional data ext4, otherwise empty read-only placeholder
+├── tmp/                  data ext4 if provisioned, otherwise RAM
 ├── root/                 RAM, writable, cleared on boot
 └── mnt/                  optional ext4 data disk (empty when absent)
 ```
@@ -163,7 +164,8 @@ The current live ISO uses the layout below. The proposed installed hierarchy is 
 | `/` (mount point itself) | payload ext4 root | no | live |
 | `/dev` | `RamDir` mounted by kernel | yes | exists |
 | `/proc/serix/cap-audit` | audit ring pseudo-file | no | exists |
-| `/tmp` | `RamDir` mounted by kernel | yes | live |
+| `/home` | data ext4 if provisioned, otherwise read-only payload | conditional | persistent with data disk |
+| `/tmp` | data ext4 if provisioned, otherwise `RamDir` | yes | conditional |
 | `/root` | `RamDir` mounted by kernel | yes | live |
 | `/mnt` | data ext4, mounted by init | yes | optional, live |
 | `/dev/null`, `/dev/console` | special inodes | n/a | missing |
@@ -508,7 +510,7 @@ Settled 2026-11-14. These constrain implementation; do not reopen them mid-step.
 
 - No signals. A hung program cannot be interrupted; recovery is `reboot` from `kshell`.
 - No users or permission bits. Read-only means mounted read-only; every process can read everything mounted.
-- No persistence outside `/mnt`; `/tmp` and `/root` reset on reboot.
+- Provisioned data disks expose persistent `/home` and disk-backed `/tmp` as aliases of `/mnt/home` and `/mnt/tmp`. Without those directories, `/tmp` remains volatile and `/home` is empty. `/root` resets on reboot.
 - No networking, no clock beyond timer ticks.
 - One console; `rsh` and `kshell` must not both read the keyboard.
 - The payload is fixed at build time; changing a utility means rebuilding the ISO.

@@ -69,7 +69,7 @@ The 72-byte spawn request appends three 64-bit parent tokens for stdin/stdout/st
 
 `ipc_types::Message` is `#[repr(C)]` with three `u64` fields (`sender_id`, `id`, `len`) followed by 128 data bytes. Blocking receive copies the full structure (152 bytes). Nonblocking receive copies the payload and returns the message ID. Send enqueues or returns a queue-full error; it does not wait for the receiver to process the message. Kernel-only IPC paths are trusted internal operations. Port creation uses CONTROL authority. Notification ports aggregate event masks. Kernel `ext4d` and policy messages have their own operation layouts in `fs/src/ext4/ipc.rs` and `kernel/src/les_bridge.rs`.
 
-`MountRequest` contains five aligned `u64` fields: `dev_ptr`, `dev_len`, `target_ptr`, `target_len`, `flags`. `MS_RDONLY=1` selects a read-only mount. Mount returns 0 on success using existing admin authority; a new mount-capability return ABI is pending. Init uses this to replace `/` and preserve independent RAM mounts.
+`MountRequest` contains five aligned `u64` fields: `dev_ptr`, `dev_len`, `target_ptr`, `target_len`, `flags`. `MS_RDONLY=1` selects a read-only mount. `MOUNT_BIND=2` selects an existing directory as the source, retaining any read-only restriction on the source. Mount returns 0 on success using existing admin authority; a new mount-capability return ABI is pending. Init uses this to replace `/` and preserve independent RAM mounts.
 
 Power requires a separate POWER right. Shutdown currently implements QEMU Q35 S5 only. Reset uses a compatible byte I/O FADT reset register. Read-only mounts, scoped grants and rejection of ordinary children attempting admin calls are covered by the smoke probe.
 

@@ -203,7 +203,36 @@ def test_background_jobs(work):
     print("PASS background jobs, idle reaping, EOF and wait status", flush=True)
 
 
+def test_persistent_namespaces(work):
+    disk = work / "fhs-data.img"
+    subprocess.run(["make", "data", f"DATA_IMG={disk}"], check=True)
+    with guest(work, [disk], power_cycle=True) as (expect, monitor):
+        boot = expect("rsh> ")
+        assert "/mnt/home -> /home" in boot and "/mnt/tmp -> /tmp" in boot
+        with socket.socket(socket.AF_UNIX) as mon:
+            mon.connect(str(monitor))
+            monitor_reply(mon)
+            commands = [
+                ("ls /home", "\nayaan\n"),
+                ("ls /home/config", "\nayaan\n"),
+                ("echo persisted > /home/ayaan/probe", "[reap]"),
+                ("cat /mnt/home/ayaan/probe", "\npersisted\n"),
+                ("echo disk > /tmp/probe", "[reap]"),
+                ("cat /mnt/tmp/probe", "\ndisk\n"),
+            ]
+            for n, (command, marker) in enumerate(commands, 2):
+                keyboard(mon, command)
+                assert marker in expect("rsh> ", n).split("rsh> ")[-2]
+            keyboard(mon, "reboot")
+            expect("rsh> ", 8)
+            keyboard(mon, "cat /home/ayaan/probe")
+            assert "\npersisted\n" in expect("rsh> ", 9).split("rsh> ")[-2]
+            keyboard(mon, "shutdown")
+    print("PASS persistent home and disk-backed tmp mounts across reboot", flush=True)
+
+
 def test(work):
+    test_persistent_namespaces(work)
     test_background_jobs(work)
     test_console_power(work)
     for cpus in (1, 4):
