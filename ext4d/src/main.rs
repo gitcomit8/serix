@@ -235,31 +235,25 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			let bsz = state.sb.block_size();
 			let blk_idx = (offset / bsz) as u32;
 			let blk_off = offset % bsz;
-			let phys = extent::get_block(state.dev, &state.sb, &inode.block, blk_idx)
-				.unwrap_or_else(|| {
-					let p = bitmap_alloc::alloc_block(state.dev, &mut state.sb, &mut state.bgdt)
-						.unwrap_or(0);
-					let zeros = alloc::vec![0u8; bsz];
-					let spb = state.sb.sectors_per_block();
-					let sec = state.sb.block_to_sector(p as u64);
-					let mut o = 0usize;
-					for s in 0..spb as usize {
-						let mut sb = [0u8; 512];
-						sb.copy_from_slice(&zeros[o..o + 512]);
-						state.dev.write_block(sec + s as u64, &sb);
-						o += 512;
+			let phys = match extent::get_block(state.dev, &state.sb, &inode.block, blk_idx) {
+				Some(block) => block,
+				None => {
+					let Some(block) = bitmap_alloc::alloc_block(state.dev, &mut state.sb, &mut state.bgdt) else { return; };
+					let sec = state.sb.block_to_sector(block as u64);
+					for sector in 0..state.sb.sectors_per_block() as u64 {
+						if !state.dev.write_block(sec + sector, &[0; 512]) {
+							bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block);
+							return;
+						}
 					}
-					extent::set_block(
-						state.dev,
-						&mut state.sb,
-						&mut state.bgdt,
-						&mut inode.block,
-						blk_idx,
-						p,
-					);
+					if !extent::set_block(state.dev, &mut state.sb, &mut state.bgdt, &mut inode.block, blk_idx, block) {
+						bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block);
+						return;
+					}
 					inode.blocks += state.sb.sectors_per_block() as u32;
-					p
-				});
+					block
+				}
+			};
 			/* Read-modify-write the target block */
 			let mut blk_buf = alloc::vec![0u8; bsz];
 			let spb = state.sb.sectors_per_block();

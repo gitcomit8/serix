@@ -48,7 +48,11 @@ fn send_and_recv(req: Message) -> Message {
 		}
 	}
 	if let Some(port) = IPC_GLOBAL.get_port(proto::EXT4_REQ_PORT) {
-		let _ = port.send_kernel(req);
+		if port.send_kernel(req).is_err() {
+			return Message::default();
+		}
+	} else {
+		return Message::default();
 	}
 	IPC_GLOBAL
 		.get_port(KERNEL_REPLY_PORT)
@@ -88,13 +92,18 @@ impl INode for Ext4FileStub {
 	fn read(&self, offset: usize, buf: &mut [u8]) -> usize {
 		let mut done = 0usize;
 		while done < buf.len() {
+			let Some(position) = offset.checked_add(done).and_then(|n| u32::try_from(n).ok()) else {
+				break;
+			};
 			let max = (buf.len() - done).min(proto::MAX_DATA) as u16;
 			let mut d = [0u8; 8];
-			d[0..4].copy_from_slice(&((offset + done) as u32).to_le_bytes());
+			d[0..4].copy_from_slice(&position.to_le_bytes());
 			d[4..6].copy_from_slice(&max.to_le_bytes());
 			let resp = send_and_recv(mk_req(self.volume | proto::MSG_READ, self.ino, &d));
 			let actual = u16::from_le_bytes([resp.data[0], resp.data[1]]) as usize;
-			if actual == 0 {
+			if resp.id != proto::MSG_READ | 0x8000_0000
+				|| actual == 0 || actual > max as usize || resp.len < (2 + actual) as u64
+			{
 				break;
 			}
 			buf[done..done + actual].copy_from_slice(&resp.data[2..2 + actual]);
@@ -106,16 +115,24 @@ impl INode for Ext4FileStub {
 	fn write(&self, offset: usize, buf: &[u8]) -> usize {
 		let mut done = 0usize;
 		while done < buf.len() {
-			let chunk = (buf.len() - done).min(proto::MAX_DATA);
+			let Some(position) = offset.checked_add(done).and_then(|n| u32::try_from(n).ok()) else {
+				break;
+			};
+			let chunk = (buf.len() - done).min(proto::MAX_DATA).min((u32::MAX - position) as usize);
+			if chunk == 0 {
+				break;
+			}
 			let mut d = [0u8; 6 + proto::MAX_DATA];
-			d[0..4].copy_from_slice(&((offset + done) as u32).to_le_bytes());
+			d[0..4].copy_from_slice(&position.to_le_bytes());
 			d[4..6].copy_from_slice(&(chunk as u16).to_le_bytes());
 			d[6..6 + chunk].copy_from_slice(&buf[done..done + chunk]);
 			let resp = send_and_recv(mk_req(self.volume | proto::MSG_WRITE, self.ino, &d));
 			let written =
 				u32::from_le_bytes([resp.data[0], resp.data[1], resp.data[2], resp.data[3]])
 					as usize;
-			if written == 0 {
+			if resp.id != proto::MSG_WRITE | 0x8000_0000 || resp.len < 4
+				|| written == 0 || written > chunk
+			{
 				break;
 			}
 			done += written;
@@ -179,14 +196,19 @@ impl INode for Ext4DirStub {
 			let mut d = [0u8; 2];
 			d[0..2].copy_from_slice(&skip.to_le_bytes());
 			let resp = send_and_recv(mk_req(self.volume | proto::MSG_READDIR, self.ino, &d));
+			if resp.id != proto::MSG_READDIR | 0x8000_0000 || resp.len == 0
+				|| resp.len > ipc::MAX_MSG_SIZE as u64
+			{
+				return None;
+			}
 			let count = resp.data[0] as usize;
 			if count == 0 {
 				break;
 			}
 			let mut off = 1usize;
 			for _ in 0..count {
-				if off + 6 > ipc::MAX_MSG_SIZE {
-					break;
+				if off + 6 > resp.len as usize {
+					return None;
 				}
 				let _ino = u32::from_le_bytes([
 					resp.data[off],
@@ -197,8 +219,8 @@ impl INode for Ext4DirStub {
 				let ft = resp.data[off + 4];
 				let nlen = resp.data[off + 5] as usize;
 				off += 6;
-				if off + nlen > ipc::MAX_MSG_SIZE {
-					break;
+				if off + nlen > resp.len as usize {
+					return None;
 				}
 				let name =
 					String::from(core::str::from_utf8(&resp.data[off..off + nlen]).unwrap_or("?"));
@@ -209,7 +231,7 @@ impl INode for Ext4DirStub {
 				};
 				entries.push((name, ftype));
 				off += nlen;
-				skip += 1;
+				skip = skip.checked_add(1)?;
 			}
 		}
 		Some(entries)
@@ -252,7 +274,7 @@ impl INode for Ext4DirStub {
 		d[0] = nlen as u8;
 		d[1..1 + nlen].copy_from_slice(&nb[..nlen]);
 		let resp = send_and_recv(mk_req(self.volume | proto::MSG_UNLINK, self.ino, &d));
-		if resp.data[0] == 0 {
+		if resp.id == proto::MSG_UNLINK | 0x8000_0000 && resp.data[0] == 0 {
 			Ok(())
 		} else {
 			Err("unlink failed")
@@ -266,7 +288,7 @@ impl INode for Ext4DirStub {
 		d[0] = nlen as u8;
 		d[1..1 + nlen].copy_from_slice(&nb[..nlen]);
 		let resp = send_and_recv(mk_req(self.volume | proto::MSG_RMDIR, self.ino, &d));
-		if resp.data[0] == 0 {
+		if resp.id == proto::MSG_RMDIR | 0x8000_0000 && resp.data[0] == 0 {
 			Ok(())
 		} else {
 			Err("rmdir failed")

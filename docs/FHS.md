@@ -212,3 +212,9 @@ Next increments establish persistent home namespaces and implement the installed
 RAM filesystem contracts. Native process-image replacement, dynamic linking
 and persistent capabilities remain prerequisites for the complete application
 installation model.
+
+The ext4 write path now stops on allocation failure instead of treating block
+zero as a successful allocation. The kernel proxy bounds offsets to the
+32-bit wire protocol and checks reply lengths and operation IDs for transfers
+and directory enumeration. QEMU verified file creation, reading, append,
+listing and truncation on the writable data disk.
