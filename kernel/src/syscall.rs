@@ -174,7 +174,7 @@ pub const ERRNO_ENOTDIR: u64 = u64::MAX - 19; /* Not a directory (errno 20) */
 pub const ERRNO_EPIPE: u64 = u64::MAX - 31; /* Broken pipe (errno 32) */
 pub const ERRNO_EPERM: u64 = u64::MAX - 1; /* Operation not permitted (errno 1) */
 pub const ERRNO_ENOTBLK: u64 = u64::MAX - 15; /* Not a block device (errno 16) */
-pub const ERRNO_EBUSY: u64 = u64::MAX - 17; /* Device or resource busy (errno 16) */
+pub const ERRNO_EBUSY: u64 = u64::MAX - 15; /* Device or resource busy (errno 16) */
 pub const ERRNO_EROFS: u64 = u64::MAX - 31; /* Read-only filesystem (errno 30) */
 
 /* Userspace memory validation constants */
@@ -334,6 +334,9 @@ unsafe extern "C" fn syscall_entry() {
 #[unsafe(naked)]
 unsafe extern "C" fn syscall_return() {
 	naked_asm!(
+		/* Deliver pending termination on the safe user-return boundary. */
+		"mov rdi, rax",
+		"call {check_signal}",
 		/* 6. Restore Context */
 		"pop r15",
 		"pop r14",
@@ -358,7 +361,16 @@ unsafe extern "C" fn syscall_return() {
 		/* 7. Return to Userspace */
 		"pop rsp",
 		"sysretq",
+		check_signal = sym check_signal_return,
 	);
+}
+
+extern "C" fn check_signal_return(result: u64) -> u64 {
+	if let Some(signal) = task::scheduler::take_current_signal() {
+		syscall_dispatcher(SYS_EXIT, (128 + signal) as u64, 0, 0, 0, 0, core::ptr::null());
+		unreachable!();
+	}
+	result
 }
 
 /* A fork child returns from the same userspace syscall with zero. */
@@ -597,7 +609,7 @@ extern "C" fn syscall_dispatcher(
 			let Some(deadline) = apic::timer::monotonic_ticks().checked_add(arg1) else {
 				return ERRNO_EINVAL;
 			};
-			while apic::timer::monotonic_ticks() < deadline {
+			while apic::timer::monotonic_ticks() < deadline && !task::scheduler::current_has_signal() {
 				match task::scheduler::sleep_current_until(deadline) {
 					Ok(true) => (),
 					Ok(false) => {
@@ -702,6 +714,14 @@ extern "C" fn syscall_dispatcher(
 					task::block_current_and_switch();
 				});
 			}
+		}
+
+		SYS_SIGNAL => {
+			if !matches!(arg4, 9 | 15) || arg3 == 0 { return ERRNO_EINVAL; }
+			let parent = task::scheduler::current_task_id();
+			let child = task::scheduler::current_task_arc().is_some_and(|task| task.lock().children.contains(&arg3));
+			if !child { return ERRNO_ECHILD; }
+			if task::scheduler::signal_child(parent, arg3, arg4 as u8) { 0 } else { ERRNO_EBUSY }
 		}
 
 		SYS_GRANT => {

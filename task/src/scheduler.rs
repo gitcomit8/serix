@@ -233,6 +233,35 @@ pub fn wake_sleepers(cpu: u8, now: u64) {
 	}
 }
 
+/* Request default termination of a local ready or timer-blocked child. */
+pub fn signal_child(parent: u64, pid: u64, signal: u8) -> bool {
+	let mut rq = get_per_cpu_run_queue(current_cpu_id()).lock();
+	let matches_child = |task: &Arc<Mutex<TaskCB>>| {
+		let task = task.lock();
+		task.id.0 == pid && task.parent_id == parent && task.pml4_frame.is_some()
+	};
+	if let Some(index) = rq.sleepers.iter().position(|(_, task)| matches_child(task)) {
+		let (_, task) = rq.sleepers.swap_remove(index);
+		task.lock().pending_signal = Some(signal);
+		rq.enqueue(task);
+		return true;
+	}
+	if let Some(task) = rq.queue.iter().find(|task| matches_child(task)) {
+		task.lock().pending_signal = Some(signal);
+		return true;
+	}
+	false
+}
+
+/* Take a pending signal only at a safe boundary in the target task. */
+pub fn take_current_signal() -> Option<u8> {
+	current_task_arc()?.lock().pending_signal.take()
+}
+
+pub fn current_has_signal() -> bool {
+	current_task_arc().is_some_and(|task| task.lock().pending_signal.is_some())
+}
+
 static CPU_ID_READER: Once<fn() -> u8> = Once::new();
 
 /* register_cpu_id_reader - Install the kernel's logical CPU lookup before enabling IRQs. */

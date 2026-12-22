@@ -567,6 +567,7 @@ pub fn fork_current(frame: &crate::syscall::SyscallFrame, grants: &[(capability:
 	let mut child = task::TaskCB::new("user_proc", crate::syscall::fork_return, kstack, parent.sched_class);
 	child.pml4_frame = Some(root);
 	child.parent_id = parent.id.0;
+	child.virtual_runtime = parent.virtual_runtime;
 	child.ustack = parent.ustack;
 	child.context.cr3 = root.start_address().as_u64();
 	child.context.rsp = kstack.as_u64() - core::mem::size_of_val(frame) as u64;
@@ -623,6 +624,7 @@ pub fn spawn_inode(
 		name: "user_proc",
 		parent_id,
 		exit_status: None,
+		pending_signal: None,
 		pml4_frame: Some(pml4_frame),
 		children: alloc::vec::Vec::new(),
 		waiting_for_child: false,
@@ -653,9 +655,9 @@ pub fn spawn_inode(
 		if init {
 			tcb.name = "init";
 			rights =
-				rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL | Rights::PIPE;
+				rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL | Rights::PIPE | Rights::SIGNAL;
 		} else if path == "/usr/bin/rsh" {
-			rights = rights | Rights::WAIT | Rights::POWER | Rights::PIPE;
+			rights = rights | Rights::WAIT | Rights::POWER | Rights::PIPE | Rights::SIGNAL;
 		} else if path == "/system/services/ext4d" {
 			grant_bootstrap_ipc(&mut tcb, EXT4_REQ_PORT, Rights::RECV)?;
 			grant_bootstrap_ipc(&mut tcb, EXT4_REPLY_BASE, Rights::SEND)?;
@@ -701,7 +703,9 @@ pub fn spawn_inode(
 	/* 11. Register child in parent's children list */
 	if parent_id != 0 {
 		if let Some(parent_arc) = task::scheduler::find_task_by_id(parent_id) {
-			parent_arc.lock().children.push(child_id);
+			let mut parent = parent_arc.lock();
+			tcb.virtual_runtime = parent.virtual_runtime;
+			parent.children.push(child_id);
 		}
 	}
 

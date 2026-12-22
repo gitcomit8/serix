@@ -86,6 +86,7 @@ pub const SYS_CREATE_PORT: u64 = 33;
 pub const SYS_CREATE_NOTIFICATION_PORT: u64 = 34;
 pub const SYS_GRANT: u64 = 36;
 pub const SYS_NOTIFY: u64 = 35;
+pub const SYS_SIGNAL: u64 = 37;
 
 /* ------------------------------------------------------------------ */
 /*  Capability authorization metadata                                  */
@@ -114,6 +115,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 		SYS_SPAWN | SYS_EXEC | SYS_FORK => SyscallAuthorization::Capability {
 			rights: Rights::SPAWN,
 		},
+		SYS_SIGNAL => SyscallAuthorization::Capability { rights: Rights::SIGNAL },
 		SYS_WAIT => SyscallAuthorization::Capability {
 			rights: Rights::WAIT,
 		},
@@ -259,6 +261,7 @@ mod tests {
 			(34, Rights::CONTROL),
 			(35, Rights::NOTIFY),
 			(36, Rights::DELEGATE),
+			(37, Rights::SIGNAL),
 			(90, Rights::MMAP),
 			(91, Rights::MUNMAP),
 			(92, Rights::READ),

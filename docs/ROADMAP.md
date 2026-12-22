@@ -128,3 +128,10 @@ explicitly attenuated inode grants and preserved descriptor cursors. QEMU
 verified fork/exec and wait status, private memory, omitted grants, shared
 cursors and failed duplicate-grant rollback on one and four CPUs. Shared
 address-space clone and TLS still require VM ownership and thread lifecycle.
+
+Child-directed termination signals now require SIGNAL authority and are
+delivered at user-return or user-mode timer boundaries. Timer sleepers are
+woken before termination. New processes start at the parent virtual runtime
+to avoid starving the parent behind a fresh CPU-bound child. QEMU verified
+termination via signals 15 and 9 and denial of unrelated PID requests on one
+and four CPUs. Pipe/IPC cancellation, handlers and masks remain pending.

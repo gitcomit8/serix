@@ -209,6 +209,7 @@ impl Rights {
 	pub const POWER: Self = Self(1 << 18);
 	pub const PIPE: Self = Self(1 << 19);
 	pub const CREATE_OUTPUT: Self = Self(1 << 20);
+	pub const SIGNAL: Self = Self(1 << 21);
 
 	/* Check if this rights set contains all bits in `other` */
 	pub fn contains(self, other: Self) -> bool {

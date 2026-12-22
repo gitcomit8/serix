@@ -76,7 +76,7 @@ extern "x86-interrupt" fn timer_interrupt(_stack_frame: InterruptStackFrame) {
  */
 
 pub extern "x86-interrupt" fn timer_interrupt_handler(
-	_stack_frame: InterruptStackFrame
+	stack_frame: InterruptStackFrame
 ) {
 	let ticks = TICK_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
 	let cpu = task::scheduler::current_cpu_id();
@@ -104,6 +104,13 @@ pub extern "x86-interrupt" fn timer_interrupt_handler(
      */
 	unsafe {
 		send_eoi();
+	}
+
+	/* Never terminate a task while its kernel continuation may hold resources. */
+	if scheduling && stack_frame.code_segment.rpl() == x86_64::PrivilegeLevel::Ring3 {
+		if let Some(signal) = task::scheduler::take_current_signal() {
+			if let Some(exit) = task::USER_FAULT_HOOK.get() { exit(128 + signal as i32); }
+		}
 	}
 
 	if should_schedule {

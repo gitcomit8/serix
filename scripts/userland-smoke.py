@@ -203,6 +203,35 @@ def test_background_jobs(work):
     print("PASS background jobs, idle reaping, EOF and wait status", flush=True)
 
 
+def test_signals(work):
+    spin = work / "spin"
+    subprocess.run(["as", "--64", "-o", work / "spin.o"], check=True,
+                   input=b".global _start\n_start: jmp _start\n")
+    subprocess.run(["ld", "-Ttext=0x200000", "-o", spin, work / "spin.o"], check=True)
+    iso = image_with_module(work, replace_file(work, "/usr/bin/spin", spin, root=True))
+    for cpus in (1, 4):
+        with guest(work, [], cpus, iso=iso) as (expect, monitor):
+            expect("rsh> ")
+            with socket.socket(socket.AF_UNIX) as mon:
+                mon.connect(str(monitor))
+                monitor_reply(mon)
+                count = 1
+                for name, signal, status in [("sleep 10000", 15, 143), ("spin", 9, 137)]:
+                    keyboard(mon, "start " + name)
+                    count += 1
+                    result = expect("rsh> ", count)
+                    pid = re.findall(r"started \S+ \(pid (\d+)\)", result)[-1]
+                    keyboard(mon, f"kill {pid} {signal}")
+                    count += 1
+                    expect("rsh> ", count)
+                    keyboard(mon, f"wait {pid}")
+                    count += 1
+                    assert f"{pid} exited {status}" in expect("rsh> ", count).split("rsh> ")[-2]
+                keyboard(mon, "kill 1 9")
+                assert "kill failed" in expect("rsh> ", count + 1).split("rsh> ")[-2]
+        print(f"PASS {cpus} CPU termination of timer-sleeping and CPU-bound children", flush=True)
+
+
 def test_fork(work):
     for cpus in (1, 4):
         with guest(work, [], cpus) as (expect, monitor):
@@ -320,6 +349,7 @@ def test_persistent_namespaces(work):
 
 
 def test(work):
+    test_signals(work)
     test_fork(work)
     test_zombie_resources(work)
     test_timers(work)

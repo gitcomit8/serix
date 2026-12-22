@@ -1,6 +1,6 @@
 # Serix Application Binary Interface (ABI)
 
-> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (40-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
+> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (41-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
 
 This document is the published ABI reference for building native Ring 3 applications for Serix on x86_64. Every contract below is grounded in the current repository documentation. Because the ABI is experimental and versioned with the kernel, build applications against the matching `ulib` crate and linker script (`user.ld`).
 
@@ -185,6 +185,7 @@ For protected calls, the arguments listed in the rightmost column **follow** `sl
 | 34 | `CREATE_NOTIFICATION_PORT` | `CONTROL` | output pair pointer, mask; returns port ID |
 | 35 | `NOTIFY` | `NOTIFY` (port) | event bitmask; returns `0` |
 | 36 | `GRANT` | `DELEGATE` | child PID, reduced rights mask; returns child token |
+| 37 | `SIGNAL` | `SIGNAL` | child PID, signal number (9 or 15); returns 0 on accepted request |
 | 90 | `MMAP` | `MMAP` | flags, file offset, length; returns address (experimental) |
 | 91 | `MUNMAP` | `MUNMAP` | address in VMA; returns `0` (experimental) |
 | 92 | `FILE_READ` | `READ` | path pointer, length, output buffer (`4096` bytes); policy file bytes |
@@ -300,7 +301,7 @@ Five aligned `u64` fields:
 
 ### Features not present in the current ABI
 
-- No Linux/POSIX syscall compatibility layer, signals, shared-address-space `clone`, or threading. Private native `FORK` is available. Native `EXEC` replaces an image using a delegated executable directory.
+- No Linux/POSIX syscall compatibility layer, catchable signals, shared-address-space `clone`, or threading. Default termination signals 9 and 15 are available for local runnable and timer-sleeping children. Private native `FORK` is available. Native `EXEC` replaces an image using a delegated executable directory.
 - No dynamic linker, shared libraries, or TLS.
 - No multi-user accounts or POSIX permission bits; read-only is a mount property and native access control is capability-based.
 - No graphics or windowing userspace API.
@@ -339,3 +340,12 @@ generation and sharing its open-file cursor with the parent. Each 16-byte
 `ForkGrant` contains a packed source token and attenuated rights mask.
 Administrative, power and IPC rights are not accepted. `ulib::serix_fork`
 implements the request. `rsh fork PROGRAM [ARGS]` forks and execs in the child.
+
+### Child termination signals
+
+`SIGNAL` requires explicit SIGNAL authority and a direct child PID. A
+runnable child is terminated at its next safe userspace return or timer
+interrupt; a timer sleeper is woken first. The native wait status contains
+`128 + signal` in the exit-code byte. IPC/pipe-blocked children currently
+return EBUSY, since their kernel wait continuations cannot yet be cancelled.
+Signal handlers, masks and cross-CPU signal delivery remain pending.

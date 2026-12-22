@@ -11,6 +11,7 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 			0
 		}
 		"wait" => state.jobs.wait(args),
+		"kill" => kill(args),
 		"jobs" => {
 			println!("usage: jobs");
 			2
@@ -141,6 +142,22 @@ fn launch(
 	}
 	println!("not found");
 	Err(127)
+}
+
+/* Signal a child using the shell's explicit process authority. */
+fn kill(args: &[String]) -> i32 {
+	let Some(pid) = args.first().and_then(|value| value.parse::<u64>().ok()) else {
+		println!("usage: kill PID [9|15]"); return 2;
+	};
+	let signal = match args.get(1).map(String::as_str) {
+		None | Some("15") => 15,
+		Some("9") => 9,
+		_ => { println!("usage: kill PID [9|15]"); return 2; }
+	};
+	if args.len() > 2 { return 2; }
+	let result = serix_signal(ROOT_CAP, pid, signal);
+	if result != 0 { println!("kill failed ({})", result); return 1; }
+	0
 }
 
 /* Fork a private image with only the grants required for a subsequent exec. */

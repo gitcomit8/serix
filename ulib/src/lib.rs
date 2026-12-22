@@ -36,6 +36,7 @@ const SYS_OPENDIR: usize = 19;
 const SYS_READDIR: usize = 24;
 const SYS_OPEN_OUTPUT: usize = 25;
 const SYS_GRANT: usize = 36;
+const SYS_SIGNAL: usize = 37;
 const SYS_GETDENTS: usize = 18;
 
 const SYS_MKDIR: usize = 20;
@@ -492,6 +493,11 @@ pub fn file_read(parent_cap: CapabilityRef, path: &str, buf: &mut [u8]) -> isize
 }
 
 /* serix_getpid - Return the calling task's ID */
+/* Request default termination for a locally runnable or timer-sleeping child. */
+pub fn serix_signal(cap: CapabilityRef, pid: u64, signal: u8) -> i64 {
+	unsafe { syscall4(SYS_SIGNAL, cap.slot, cap.generation as usize, pid as usize, signal as usize) as i64 }
+}
+
 pub fn serix_clock_ticks() -> u64 {
 	unsafe { syscall0(SYS_CLOCK_TICKS) as u64 }
 }

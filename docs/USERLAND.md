@@ -510,7 +510,7 @@ Settled 2026-11-14. These constrain implementation; do not reopen them mid-step.
 
 ## 12. Accepted limitations for v0
 
-- No signals. A hung program cannot be interrupted; recovery is `reboot` from `kshell`.
+- `kill PID [9|15]` requests default termination of a direct runnable or timer-sleeping child. Pipe/IPC wait cancellation and catchable signals are still pending.
 - No users or permission bits. Read-only means mounted read-only; every process can read everything mounted.
 - Provisioned data disks expose persistent `/home` and disk-backed `/tmp` as aliases of `/mnt/home` and `/mnt/tmp`. Without those directories, `/tmp` remains volatile and `/home` is empty. `/root` resets on reboot.
 - No networking. The native clock reports uncalibrated BSP ticks; `ticks`
