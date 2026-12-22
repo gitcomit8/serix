@@ -35,7 +35,7 @@ flowchart TB
 
 ## Boot and services
 
-Limine delivers the kernel, framebuffer, memory map, HHDM offset, MP information and the 96 MiB GPT system module. The kernel exposes `/dev/live`, validates the ext2 bootstrap marker and launches `/sbin/init`. Init starts `ext4d`, waits for its reply, mounts `/dev/live2` read-only at `/`, starts `policyd`, applies `/etc/serix/policy.toml`, optionally mounts a separate ext4 data partition at `/mnt`, and supervises `/usr/bin/rsh`. Init restarts rsh after exit or a user exception. Bootstrap failure takes a bounded retry path to Ring 0 `kshell`. A daemon failure during startup or loss of ext4d at runtime is diagnosed and init exits into recovery. General daemon restart and service dependency recovery remain future work.
+Limine delivers the kernel, framebuffer, memory map, HHDM offset, MP information and the 96 MiB GPT system module. The kernel exposes `/dev/live`, validates the ext2 bootstrap marker and launches `/system/services/init`. Init starts `ext4d`, waits for its reply, mounts `/dev/live2` read-only at `/`, starts `policyd`, applies `/etc/serix/policy.toml`, optionally mounts a separate ext4 data partition at `/mnt`, and supervises `/usr/bin/rsh`. Init restarts rsh after exit or a user exception. Bootstrap failure takes a bounded retry path to Ring 0 `kshell`. A daemon failure during startup or loss of ext4d at runtime is diagnosed and init exits into recovery. General daemon restart and service dependency recovery remain future work.
 
 The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define the exact sequence, disk layout, and acceptance evidence.
 

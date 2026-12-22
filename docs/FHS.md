@@ -196,13 +196,19 @@ directory names.
 The development live image now packages the common coreutils ELF at
 `/system/bin/core` and exposes user-facing commands in `/ubin` using real ext4
 hardlinks. Init delegates `/ubin` as its first executable search directory and
-`/usr/bin` as the second while boot services continue to use their existing
-paths. The older `/bin` entries remain transitional live-image hardlinks, with
+`/usr/bin` as the second while boot services reside in `/system/services` on their respective
+payload partitions. The older `/bin` entries remain transitional live-image hardlinks, with
 init able to fall back to that directory when an older payload lacks `/ubin`.
 Ordinary file lookup grants no executable-directory spawn authority. QEMU verified that native command entries share the core inode and that a disposable payload without `/ubin` boots and launches a command through the legacy search directory. The full userland regression matrix passed, including the new native executable-directory authority check.
 
-Next increments relocate system services in the boot contract, establish
-persistent home namespaces and implement the installed writable-volume and
+The boot contract uses `/system/services/init` and `/system/services/ext4d`
+on the bootstrap partition and `/system/services/policyd` on the read-only
+root. Init retains exclusive administrative spawn authority for the services.
+QEMU verified normal boot, service lookup, denied shell launch and recovery
+when the relocated ext4d executable is missing. Rebuild the payload together
+with the kernel because the bootstrap contract has changed.
+
+Next increments establish persistent home namespaces and implement the installed writable-volume and
 RAM filesystem contracts. Native process-image replacement, dynamic linking
 and persistent capabilities remain prerequisites for the complete application
 installation model.

@@ -216,7 +216,7 @@ def test(work):
         commands = [
             ("ls -i /bin", " core"), ("ls -i /ubin", " hello"),
             ("ls -i /system/bin", " core"), ("ls /usr/bin", "\nrsh\n"),
-            ("ls /", "\nsbin\n"), ("ls /tmp", "ls /tmp"), ("echo $?", "\n0\n"),
+            ("ls /", "\nsystem\n"), ("ls /system/services", "\npolicyd\n"), ("ls /tmp", "ls /tmp"), ("echo $?", "\n0\n"),
             ("ls /root", "ls /root"), ("echo $?", "\n0\n"),
             ("ls /mnt", "ls /mnt"), ("run hello Ayaan", "Hello, Ayaan! argc=2"),
             ("run hello Ayaan again", "Hello, Ayaan! argc=3"),
@@ -229,7 +229,7 @@ def test(work):
                 ("ls", "\ncore\n"), ("ls", "\ncore\n"), ("cd ../usr/bin", "cd ../usr/bin"),
                 ("pwd", "\n/usr/bin\n"), ("ls", "\nhello\n"), ("run ls /bin", "\ncore\n"),
                 ("cd ../../..", "outside root"), ("pwd", "\n/usr/bin\n"),
-                ("run /sbin/policyd", "permission denied"), ("echo $?", "\n126\n"),
+                ("run /system/services/policyd", "permission denied"), ("echo $?", "\n126\n"),
                 ("run ../hello", "permission denied"), ("cd /", "cd /"),
                 ("set name Ayaan", "set name"), ("echo $name", "\nAyaan\n"),
                 ("env | wc", "\n1 1 6\n"),
@@ -283,8 +283,8 @@ def test(work):
         print("PASS", check, flush=True)
     for path, replacement, reason in [
         (None, None, "no ext2 partition"), ("/SERIX.MRK", None, "no ext2 partition"),
-        ("/sbin/init", "payload/bootstrap/SERIX.MRK", "invalid /sbin/init"),
-        ("/sbin/ext4d", None, "invalid /sbin/ext4d"),
+        ("/system/services/init", "payload/bootstrap/SERIX.MRK", "invalid /system/services/init"),
+        ("/system/services/ext4d", None, "invalid /system/services/ext4d"),
     ]:
         module = replace_file(work, path, replacement) if path else None
         with guest(work, [DATA, PAYLOAD], iso=image_with_module(work, module)) as (expect, _):
@@ -326,7 +326,7 @@ def test(work):
         counts = [int(n) for n in re.findall(r"\[reap\] pid=\d+ free_frames=(\d+)", text)]
         assert len(counts) >= 3 and max(counts) - min(counts) <= 4, counts
     print("PASS user fault and respawn", flush=True)
-    with guest(work, [], iso=image_with_module(work, replace_file(work, "/sbin/ext4d", crash))) as (expect, _):
+    with guest(work, [], iso=image_with_module(work, replace_file(work, "/system/services/ext4d", crash))) as (expect, _):
         assert "ext4d unavailable" in expect("recovery kshell ready")
         expect("[reap]", 2)
     print("PASS daemon failure before readiness", flush=True)

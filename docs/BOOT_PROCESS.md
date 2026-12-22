@@ -38,7 +38,7 @@ The v0.0.9 fix corrected LAPIC LVT timer mask/unmask register offset (`0x320`) a
 
 ## Payload discovery and process entry
 
-`kernel/src/init/scheduler.rs::boot_payload()` checks the Limine module partitions for an ext2 volume with `/SERIX.MRK` and valid ELF magic at `/sbin/init` and `/sbin/ext4d`. Rejected candidates are dropped. A failed spawn restores the previous root. Three attempts are made before recovery. Other compatible GPT ext4 partitions are passed to init as optional data candidates.
+`kernel/src/init/scheduler.rs::boot_payload()` checks the Limine module partitions for an ext2 volume with `/SERIX.MRK` and valid ELF magic at `/system/services/init` and `/system/services/ext4d`. Rejected candidates are dropped. A failed spawn restores the previous root. Three attempts are made before recovery. Other compatible GPT ext4 partitions are passed to init as optional data candidates.
 
 `kernel/src/process.rs` reads the complete ELF, creates an isolated PML4, maps PT_LOAD segments and a 16 KiB user stack, copies `argc`, `argv`, and `envp`, creates a 1 MiB kernel stack and a `TaskCB`, installs capabilities and enqueues the task. The first scheduling entry uses `user_entry_trampoline` and `iretq`. Later syscalls enter with `SYSCALL` and return with `SYSRET`. User faults are routed to process exit. Kernel faults invoke fatal diagnostics.
 
@@ -46,9 +46,9 @@ The v0.0.9 fix corrected LAPIC LVT timer mask/unmask register offset (`0x320`) a
 
 The init program is [`ulib/examples/init.rs`](../ulib/examples/init.rs).
 
-1. Start `/sbin/ext4d` with the read-only payload partition and optional data partition. Wait for IPC readiness.
+1. Start `/system/services/ext4d` with the read-only payload partition and optional data partition. Wait for IPC readiness.
 2. Mount `/dev/live2` read-only at `/` using `SYS_MOUNT`.
-3. Start `/sbin/policyd`, read and load the policy from the payload, verify readiness/rules.
+3. Start `/system/services/policyd`, read and load the policy from the payload, verify readiness/rules.
 4. Mount a compatible separate ext4 data partition at `/mnt` when present.
 5. Open `/bin` and `/usr/bin` with executable-directory rights, stage `/usr/bin/rsh`, grant both directories, then publish the child to the scheduler.
 6. Wait, report exit status and restart the shell. Initialization failure exits init and starts the recovery shell.
@@ -69,7 +69,7 @@ qemu-system-x86_64 -machine q35,accel=tcg -cpu max -m 4G -smp 4 -cdrom serix.iso
 make run-gdb
 ```
 
-For GDB connect to `localhost:1234` with `target/x86_64-unknown-none/debug/kernel`. The GDB ISO disables KASLR. Boot checkpoints include `Phase 1 complete`, `VFS: mount table initialized`, `[boot] /dev/live1 /SERIX.MRK`, `[boot] /sbin/init pid=`, `[init] ext4d ready`, `[SYS_MOUNT] /dev/live2 -> / (read-only)`, `[init] policy applied`, and `rsh> `. Recovery checks intentionally remove or corrupt the module/bootstrap files and verify `recovery kshell ready`.
+For GDB connect to `localhost:1234` with `target/x86_64-unknown-none/debug/kernel`. The GDB ISO disables KASLR. Boot checkpoints include `Phase 1 complete`, `VFS: mount table initialized`, `[boot] /dev/live1 /SERIX.MRK`, `[boot] /system/services/init pid=`, `[init] ext4d ready`, `[SYS_MOUNT] /dev/live2 -> / (read-only)`, `[init] policy applied`, and `rsh> `. Recovery checks intentionally remove or corrupt the module/bootstrap files and verify `recovery kshell ready`.
 
 After the timer starts, xHCI controller ownership and USB keyboard setup run before i8042 configuration. ACPI-described IRQ1 routing and a polling fallback support legacy keyboards. Boot diagnostics also report USB and PS/2 status, raw LAPIC tick advancement, queue state and APIC register values on the framebuffer. The fatal panic path renders a fallback report directly to a validated framebuffer when the normal console is locked. On a real machine without serial access, photograph the final framebuffer checkpoints and record hardware and firmware details.
 

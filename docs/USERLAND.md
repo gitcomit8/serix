@@ -18,7 +18,7 @@ The normal boot starts one user process from the ISO module. Ring 3 init launche
 
 A recorded session that does all of the following on one boot:
 
-1. Limine delivers the ISO module at boot. Under `/dev/live`, the kernel finds its bootstrap partition by marker and starts `/sbin/init` from it.
+1. Limine delivers the ISO module at boot. Under `/dev/live`, the kernel finds its bootstrap partition by marker and starts `/system/services/init` from it.
 2. `init` starts `ext4d`, mounts the ext4 userland partition read-only at `/`, and optionally mounts a compatible data partition at `/mnt`.
 3. `init` starts `policyd`, loads `/etc/serix/policy.toml`, and starts `/usr/bin/rsh`.
 4. `rsh` reaches a prompt with no kernel shell involvement; `ls /bin` shows `ls`, `cat`, `echo`, and `core` as names for the same inode.
@@ -44,7 +44,7 @@ These came from the design interview and are not open for reinterpretation here.
 | Payload delivery | Limine module in the ISO; GPT; ext2 bootstrap + ext4 userland. |
 | Payload access | Mounted read-only; never written at runtime. |
 | Payload identification | Marker file on the bootstrap partition. |
-| Init | `/sbin/init` from the payload; owns shell, daemons, policy, mounts. |
+| Init | `/system/services/init` from the payload; owns shell, daemons, policy, mounts. |
 | Shell | `/usr/bin/rsh` comes from the workspace crate `rsh/`. Set `RSH_BIN` to select a built ELF. |
 | Shell respawn | Always restart after exit or crash. |
 | Spawn rights | Shell may start programs only from its two delegated executable directories. |
@@ -67,24 +67,24 @@ These came from the design interview and are not open for reinterpretation here.
 1. Enumerate PCI and take **all** virtio-blk functions, not just the first.
 2. Read the GPT on each disk and expose `/dev/sda`, `/dev/sda1`, ...; partition devices are block devices offset by partition start.
 3. Publish the Limine module as `/dev/live` and probe its partitions for `/SERIX.MRK`. Attached disks are eligible only for optional data.
-4. Mount that partition read-only at `/`. Verify `/sbin/init` and `/sbin/ext4d` exist and are ELF.
+4. Mount that partition read-only at `/`. Verify `/system/services/init` and `/system/services/ext4d` exist and are ELF.
 5. Mount the RAM directories at `/dev`, `/proc`, `/tmp`, `/root` so they survive the later root remount.
-6. Spawn `/sbin/init` with `parent_id = 0`, passing the boot partition's disk path as `argv[1]`.
+6. Spawn `/system/services/init` with `parent_id = 0`, passing the boot partition's disk path as `argv[1]`.
 7. If no marker is found, retry for a bounded period (three attempts), then start `kshell` with a serial explanation.
 
 The kernel does **not** mount ext4, spawn `ext4d`, spawn `policyd`, or synthesize a policy file after this milestone.
 
 ### 3.2 Init
 
-1. Spawn `/sbin/ext4d` from the bootstrap volume and wait until its request port answers.
+1. Spawn `/system/services/ext4d` from the bootstrap volume and wait until its request port answers.
 2. Mount partition 2 of the live image (`/dev/live2`) read-only at `/`. The current mount syscall returns zero on success. Init retains its bootstrap admin capability, and later spawns receive the new root.
-3. Spawn `/sbin/policyd` from the ext4 root, read `/etc/serix/policy.toml`, and apply it with `SYS_POLICY_RELOAD`.
+3. Spawn `/system/services/policyd` from the ext4 root, read `/etc/serix/policy.toml`, and apply it with `SYS_POLICY_RELOAD`.
 4. Mount the first candidate data partition the kernel listed (an ext4 partition on an attached disk) at `/mnt`. Failure only logs.
 5. Open the two executable directories. Spawn `/usr/bin/rsh`, delegate both search grants, wait for exit, log its status and repeat.
 
 ### 3.3 Why the bootstrap partition exists
 
-The kernel has no ext4 reader; the ext4 mount path is an IPC stub whose daemon lives on the payload. A small partition that the kernel *can* read breaks that cycle without a second ext4 implementation. Only `/sbin/init` and `/sbin/ext4d` live there.
+The kernel has no ext4 reader; the ext4 mount path is an IPC stub whose daemon lives on the payload. A small partition that the kernel *can* read breaks that cycle without a second ext4 implementation. Only `/system/services/init` and `/system/services/ext4d` live there.
 
 **Implemented as ext2, not FAT32.** The kernel already has an ext2 reader (`fs/src/ext2/`), which is the only property this partition needs, and building an ext2 image needs only `mke2fs` — already required by `make disk` — while FAT32 would add `mkfs.fat` and `mtools` to the prerequisites. `make payload` builds the image; see [../payload/README.md](../payload/README.md).
 
@@ -96,8 +96,8 @@ The kernel has no ext4 reader; the ext4 mount path is an IPC stub whose daemon l
 
 | Partition | Type | Filesystem | Size | Contents | Access |
 |---|---|---|---|---|---|
-| 1 | Linux filesystem | ext2, 1 KiB blocks | 16 MiB | `/SERIX.MRK`, `/sbin/init`, `/sbin/ext4d` | read-only |
-| 2 | Linux filesystem | ext4 | remaining | `/system/bin`, `/ubin`, `/bin`, `/usr/bin`, `/sbin`, `/etc`, `/boot` | read-only |
+| 1 | Linux filesystem | ext2, 1 KiB blocks | 16 MiB | `/SERIX.MRK`, `/system/services/init`, `/system/services/ext4d` | read-only |
+| 2 | Linux filesystem | ext4 | remaining | `/system/bin`, `/ubin`, `/bin`, `/usr/bin`, `/system/services`, `/etc`, `/boot` | read-only |
 
 `/SERIX.MRK` is a small text file carrying a layout version, e.g. `serix-payload 1`. It is the only marker the kernel needs, and it lives on the one filesystem the kernel can parse.
 
@@ -123,8 +123,11 @@ The current live ISO uses the layout below. The proposed installed hierarchy is 
 
 ```
 /
-├── system/bin/
-│   └── core              multiplexed implementation (shared inode)
+├── system/
+│   ├── bin/
+│   │   └── core          multiplexed implementation (shared inode)
+│   └── services/
+│       └── policyd       policy service
 ├── ubin/                 primary executable directory, hardlinks to core
 │   ├── ls, cat, echo
 │   ├── env, wc, true, false
@@ -139,9 +142,6 @@ The current live ISO uses the layout below. The proposed installed hierarchy is 
 │   └── bin/              ext4 payload, read-only
 │       ├── rsh           the shell
 │       └── ...           standalone utilities
-├── sbin/                 ext4 payload, read-only
-│   ├── policyd
-│   └── ...
 ├── etc/                  ext4 payload, read-only
 │   └── serix/
 │       └── policy.toml
@@ -159,7 +159,7 @@ The current live ISO uses the layout below. The proposed installed hierarchy is 
 
 | Path | Backing | Writable | State |
 |---|---|---|---|
-| `/system/bin`, `/ubin`, `/bin`, `/usr/bin`, `/sbin`, `/etc`, `/boot` | payload ext4, mounted read-only | no | live |
+| `/system/bin`, `/ubin`, `/bin`, `/usr/bin`, `/system/services`, `/etc`, `/boot` | payload ext4, mounted read-only | no | live |
 | `/` (mount point itself) | payload ext4 root | no | live |
 | `/dev` | `RamDir` mounted by kernel | yes | exists |
 | `/proc/serix/cap-audit` | audit ring pseudo-file | no | exists |
@@ -210,7 +210,7 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 |---|---|
 | Disk discovery, GPT, device nodes | kernel |
 | Finding the payload, mounting the bootstrap volume at `/` | kernel |
-| Starting `/sbin/init`, fallback to `kshell` | kernel |
+| Starting `/system/services/init`, fallback to `kshell` | kernel |
 | Mounting ext4 payload and data disks | init, via a mount syscall |
 | Starting and restarting `ext4d`, `policyd`, `rsh` | init |
 | Loading policy from the payload | init |
@@ -227,7 +227,7 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 | Multiple virtio-blk functions | `drivers/src/virtio.rs` | table of up to 8 devices, one IRQ vector and ISR address each |
 | Whole-disk and partition nodes | `kernel/src/init/filesystem.rs` | `/dev/sda`, `/dev/sdb`, ... plus validated GPT entries as `/dev/sdXN` |
 | GPT parsing | `fs/src/gpt.rs` | primary header only; CRC-validated; backup table, overlap detection, and MBR fallback absent |
-| ext2 read | `fs/src/ext2/` | sufficient for the bootstrap volume (marker scan, `/sbin/init`, `/sbin/ext4d`) |
+| ext2 read | `fs/src/ext2/` | sufficient for the bootstrap volume (marker scan, `/system/services/init`, `/system/services/ext4d`) |
 | FAT32 read/write | `fs/src/fat32/` | not used by the payload; kept for interoperability |
 | ext4 read/write through `ext4d` | `fs/src/ext4/` | Separate read-only payload and writable data states. Existing hardlinks resolve to the same inode. |
 | Mount table | `vfs/src/lib.rs` | Longest-prefix lookup, replacement on remount, `SYS_MOUNT` and `SYS_UMOUNT` |
@@ -301,7 +301,7 @@ The kernel passes the disk path as `argv[1]` and compatible GPT ext4 partitions 
 
 ### B5 — Init: orchestration, switch root, respawn
 
-**Verified in QEMU.** The kernel enqueues only `/sbin/init` on normal boot. Init starts ext4d with a read-only partition descriptor and an optional writable data descriptor. A ping checks readiness before the first ext4 mount. Init selects the first compatible data partition, launches policyd, reloads the payload policy, checks the rule count and supervises rsh. Missing data leaves an empty `/mnt`. A startup failure exits init into kshell.
+**Verified in QEMU.** The kernel enqueues only `/system/services/init` on normal boot. Init starts ext4d with a read-only partition descriptor and an optional writable data descriptor. A ping checks readiness before the first ext4 mount. Init selects the first compatible data partition, launches policyd, reloads the payload policy, checks the rule count and supervises rsh. Missing data leaves an empty `/mnt`. A startup failure exits init into kshell.
 
 Run the following from the repository root.
 
@@ -315,7 +315,7 @@ The four-CPU boot produced these serial checkpoints, with unrelated lines omitte
 
 ```text
 [boot] /dev/live1 /SERIX.MRK
-[boot] /sbin/init pid=2
+[boot] /system/services/init pid=2
 [init] payload /dev/live
 [init] ext4d ready
 [SYS_MOUNT] /dev/live2 -> / (read-only)
@@ -468,7 +468,7 @@ Ordered for independently demonstrable checkpoints. Each step ends in a bootable
 | Step | Work | Depends on | Checkpoint |
 |---|---|---|---|
 | 0 | Interface decisions (section 11) | — | Recorded |
-| 1 | `make payload`: ext2 bootstrap (`/SERIX.MRK`, `/sbin/init`, `/sbin/ext4d`) plus ext4 userland | — | Both partitions mount on Linux |
+| 1 | `make payload`: ext2 bootstrap (`/SERIX.MRK`, `/system/services/init`, `/system/services/ext4d`) plus ext4 userland | — | Both partitions mount on Linux |
 | 2 | B3 `SYS_MOUNT`, `MS_RDONLY`, read-only `ext4d` | 1 | Writes to `/` return `EROFS` |
 | 3 | B8 `argv`/`envp` | — | Test program prints `argc`/`argv[1]` |
 | 3b | B13 x87/SSE state saved per task | — | ✅ Two-process XMM stress test passes |

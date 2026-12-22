@@ -546,7 +546,7 @@ pub fn spawn_inode(
 		/* Only kernel-launched init receives mount authority and delegable ports. */
 		use capability::Rights;
 		use fs::ext4::ipc::{EXT4_REPLY_BASE, EXT4_REQ_PORT};
-		let init = parent_id == 0 && path == "/sbin/init";
+		let init = parent_id == 0 && path == "/system/services/init";
 		let mut rights = Rights::LOOKUP;
 		let mut volumes = [None, None];
 		let mut node = vfs::lookup_path("/").ok_or("no root")?;
@@ -556,7 +556,7 @@ pub fn spawn_inode(
 				rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL | Rights::PIPE;
 		} else if path == "/usr/bin/rsh" {
 			rights = rights | Rights::WAIT | Rights::POWER | Rights::PIPE;
-		} else if path == "/sbin/ext4d" {
+		} else if path == "/system/services/ext4d" {
 			grant_bootstrap_ipc(&mut tcb, EXT4_REQ_PORT, Rights::RECV)?;
 			grant_bootstrap_ipc(&mut tcb, EXT4_REPLY_BASE, Rights::SEND)?;
 			/* Pin only the requested partition, read-only, in slot 5. */
@@ -566,7 +566,7 @@ pub fn spawn_inode(
 			volumes[1] = argv.get(2).and_then(|path| fs::lookup_block_device(path));
 			node = Arc::new(fs::BlockDevINode(dev));
 			rights = Rights::READ | Rights::SEEK;
-		} else if path == "/sbin/policyd" {
+		} else if path == "/system/services/policyd" {
 			node = vfs::lookup_path("/etc/serix/policy.toml").ok_or("missing policy")?;
 			rights = Rights::READ;
 			grant_bootstrap_ipc(&mut tcb, 0x5000, Rights::RECV)?;

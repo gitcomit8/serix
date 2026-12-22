@@ -698,7 +698,7 @@ extern "C" fn syscall_dispatcher(
 			if bootstrap {
 				if !matches!(
 					path.as_str(),
-					"/sbin/ext4d" | "/sbin/policyd" | "/usr/bin/rsh"
+					"/system/services/ext4d" | "/system/services/policyd" | "/usr/bin/rsh"
 				) {
 					return deny(ERRNO_EPERM);
 				}

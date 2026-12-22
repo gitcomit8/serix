@@ -57,7 +57,7 @@ extern "C" fn main(rsp: usize) -> ! {
 	let data = (2..argc())
 		.filter_map(|i| core::str::from_utf8(arg(i)?).ok())
 		.find(|path| path.trim_end_matches(|c: char| c.is_ascii_digit()) != disk);
-	let args = ["/sbin/ext4d", &root, data.unwrap_or("")];
+	let args = ["/system/services/ext4d", &root, data.unwrap_or("")];
 	let ext = serix_spawn_args(args[0], &args[..if data.is_some() { 3 } else { 2 }]);
 	let Some(has_data) = (ext > 0).then(ready).flatten() else {
 		println!("[init] ext4d unavailable or readiness timed out");
@@ -68,7 +68,7 @@ extern "C" fn main(rsp: usize) -> ! {
 		println!("[init] cannot mount {}", root);
 		exit(1);
 	}
-	let policy = serix_spawn("/sbin/policyd");
+	let policy = serix_spawn("/system/services/policyd");
 	if policy < 0 || serix_policy_reload(ROOT_CAP, "/etc/serix/policy.toml") != 0 {
 		println!("[init] policy setup failed");
 		exit(1);

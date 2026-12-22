@@ -41,7 +41,7 @@ pub fn init_scheduler() {
 		graphics::kprintln!("Boot: scanning for init payload ({}/3)", attempt);
 		match boot_payload() {
 			Ok(pid) => {
-				serial_println!("[boot] /sbin/init pid={}", pid);
+				serial_println!("[boot] /system/services/init pid={}", pid);
 				return;
 			}
 			Err(reason) => {
@@ -89,7 +89,8 @@ fn boot_payload() -> Result<u64, &'static str> {
 		serial_println!("[boot] {} /SERIX.MRK", path);
 		let valid = |name| {
 			let mut magic = [0; 4];
-			root.lookup("sbin")
+			root.lookup("system")
+				.and_then(|dir| dir.lookup("services"))
 				.and_then(|dir| dir.lookup(name))
 				.is_some_and(|file| {
 					file.metadata() == vfs::FileType::File
@@ -98,17 +99,17 @@ fn boot_payload() -> Result<u64, &'static str> {
 				})
 		};
 		if !valid("init") {
-			reason = "missing or invalid /sbin/init";
+			reason = "missing or invalid /system/services/init";
 			continue;
 		}
 		if !valid("ext4d") {
-			reason = "missing or invalid /sbin/ext4d";
+			reason = "missing or invalid /system/services/ext4d";
 			continue;
 		}
 		let previous = vfs::lookup_path("/").unwrap();
 		vfs::mount_with_flags("/", root, true);
 
-		let mut args = alloc::vec!["/sbin/init", disk.as_str()];
+		let mut args = alloc::vec!["/system/services/init", disk.as_str()];
 		/* Init selects the first compatible data partition on another disk. */
 		args.extend(partitions.iter().filter_map(|(parent, candidate)| {
 			if parent == disk {
@@ -118,7 +119,7 @@ fn boot_payload() -> Result<u64, &'static str> {
 			let sb = fs::ext4::Superblock::read(&*dev)?;
 			sb.supports_live_mount().then_some(candidate.as_str())
 		}));
-		match crate::process::spawn_user_process_args("/sbin/init", 0, &args, &[]) {
+		match crate::process::spawn_user_process_args("/system/services/init", 0, &args, &[]) {
 			Ok(pid) => return Ok(pid),
 			Err(err) => {
 				vfs::mount("/", previous);

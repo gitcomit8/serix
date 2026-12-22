@@ -10,7 +10,7 @@ packaged as `/boot/payload.img` inside the ISO. Limine loads the 96 MiB into RAM
 
 | Partition | Sectors | Size | Filesystem | Contents |
 |---|---|---|---|---|
-| 1 | start 2048, 32768 | 16 MiB | ext2, 1 KiB blocks | `/SERIX.MRK`, `/sbin/init`, `/sbin/ext4d` |
+| 1 | start 2048, 32768 | 16 MiB | ext2, 1 KiB blocks | `/SERIX.MRK`, `/system/services/init`, `/system/services/ext4d` |
 | 2 | start 34816, 159744 | 78 MiB | ext4, 1 KiB blocks, no journal | `/system/bin/core`, `/ubin`, `/bin`, `/usr/bin`, `/tmp`, `/etc/serix/policy.toml` |
 
 Partition 1 is the bootstrap volume: it carries only what the kernel needs
@@ -49,7 +49,7 @@ filesystem detection rather than by type GUID.
 ```bash
 sfdisk -l payload.img
 dd if=payload.img of=/tmp/p1.img bs=512 skip=2048 count=32768 status=none
-debugfs -R 'ls -l /sbin' /tmp/p1.img
+debugfs -R 'ls -l /system/services' /tmp/p1.img
 debugfs -R 'cat /SERIX.MRK' /tmp/p1.img
 ```
 

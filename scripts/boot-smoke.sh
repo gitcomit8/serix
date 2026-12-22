@@ -54,7 +54,7 @@ expect=(
 	"Phase 1 complete"
 	"VFS: mount table initialized"
 	"[boot] /dev/live1 /SERIX.MRK"
-	"[boot] /sbin/init pid="
+	"[boot] /system/services/init pid="
 	"[init] ext4d ready"
 	"[SYS_MOUNT] /dev/live2 -> / (read-only)"
 	"[init] policy applied"

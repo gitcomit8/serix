@@ -164,15 +164,15 @@ gptdisk:
 
 payload: ext4d policyd init rsh
 	rm -rf $(PAYLOAD_STAGE)
-	mkdir -p $(PAYLOAD_STAGE)/boot/sbin \
-	         $(PAYLOAD_STAGE)/root/sbin $(PAYLOAD_STAGE)/root/mnt $(PAYLOAD_STAGE)/root/bin \
+	mkdir -p $(PAYLOAD_STAGE)/boot/system/services \
+	         $(PAYLOAD_STAGE)/root/system/services $(PAYLOAD_STAGE)/root/mnt $(PAYLOAD_STAGE)/root/bin \
 	         $(PAYLOAD_STAGE)/root/usr/bin $(PAYLOAD_STAGE)/root/ubin \
 	         $(PAYLOAD_STAGE)/root/system/bin $(PAYLOAD_STAGE)/root/etc/serix \
 	         $(PAYLOAD_STAGE)/root/tmp
 	cp payload/bootstrap/SERIX.MRK $(PAYLOAD_STAGE)/boot/
-	cp $(EXT4D_BIN) $(PAYLOAD_STAGE)/boot/sbin/ext4d
-	cp $(INIT_BIN) $(PAYLOAD_STAGE)/boot/sbin/init
-	cp target/x86_64-unknown-none/release/policyd $(PAYLOAD_STAGE)/root/sbin/policyd
+	cp $(EXT4D_BIN) $(PAYLOAD_STAGE)/boot/system/services/ext4d
+	cp $(INIT_BIN) $(PAYLOAD_STAGE)/boot/system/services/init
+	cp target/x86_64-unknown-none/release/policyd $(PAYLOAD_STAGE)/root/system/services/policyd
 	cp $(RSH_BIN) $(PAYLOAD_STAGE)/root/usr/bin/rsh
 	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/system/bin/core
 	set -e; for name in ls cat echo env wc true false; do \
