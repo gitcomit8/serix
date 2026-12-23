@@ -2,7 +2,7 @@
 
 > Current implementation: Serix v0.1.0 · 2026-12-19 · `dev`
 
-The workspace shell is built against `../ulib`; `make rsh` builds it and `make iso` includes it under `/usr/bin/rsh`. The live init process stages the shell until both executable directory grants (`/ubin` or legacy `/bin`, plus `/usr/bin`) are ready, then waits and restarts it after exit or fault.
+This workspace shell is retained as a historical compatibility build. Normal `make rsh` and `make iso` fetch the standalone [rsh repository](https://github.com/gitcomit8/rsh/tree/main). Build this workspace version explicitly with `RUSTFLAGS="-C relocation-model=static" cargo build -p rsh --release` and use `make iso RSH_BIN=target/x86_64-unknown-none/release/rsh` to package it. The live init process stages the shell until both executable directory grants (`/ubin` or legacy `/bin`, plus `/usr/bin`) are ready, then waits and restarts it after exit or fault.
 
 | Command | Behavior |
 |---|---|

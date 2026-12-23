@@ -56,8 +56,10 @@ jobs:
       - name: Build Limine installer
         run: make limine
 
-      - name: Build kernel, daemons, live ISO and optional data test fixture
-        run: make iso data
+      - name: Build kernel, daemons, latest rsh, live ISO and data fixture
+        run: |
+          make iso data
+          cmp target/build/rsh-target/x86_64-unknown-none/release/rsh payload/stage/root/usr/bin/rsh
 
       - name: QEMU boot smoke
         run: ./scripts/boot-smoke.sh serix.iso boot-smoke.log 120

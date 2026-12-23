@@ -71,7 +71,7 @@ VirtIO-blk runs in Ring 0 and provides block devices to the filesystem registry.
 
 ## Workspace
 
-The workspace has 22 members. Ring 0 libraries are `acpi`, `apic`, `capability`, `drivers`, `fs`, `graphics`, `hal`, `idt`, `ipc`, `ipc_types`, `keyboard`, `loader`, `memory`, `task`, `util`, `vfs`, and `kernel`. Ring 3 artifacts use `ulib`, `fs/user`, `ext4d`, `policyd`, and `rsh`; `fs/user` shares filesystem sources with a separate feature set. The actual member list is authoritative in [`Cargo.toml`](../Cargo.toml).
+The workspace has 22 members. Ring 0 libraries are `acpi`, `apic`, `capability`, `drivers`, `fs`, `graphics`, `hal`, `idt`, `ipc`, `ipc_types`, `keyboard`, `loader`, `memory`, `task`, `util`, `vfs`, and `kernel`. Ring 3 artifacts use `ulib`, `fs/user`, `ext4d`, `policyd`, and `rsh`; `fs/user` shares filesystem sources with a separate feature set. The actual member list is authoritative in [`Cargo.toml`](../Cargo.toml). The default ISO builds the external rsh repository against the current `ulib`; the workspace rsh is a compatibility build.
 
 ## Next work
 

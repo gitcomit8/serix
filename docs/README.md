@@ -38,7 +38,7 @@ Current release [v0.1.0](https://github.com/gitcomit8/serix/releases/tag/v0.1.0)
 | loader | [ELF parser](../loader/README.md) |
 | memory | [Page and frame management](../memory/README.md) |
 | policyd | [Policy service](../policyd/README.md) |
-| rsh | [Interactive shell](../rsh/README.md) |
+| rsh | [Historical compatibility shell](../rsh/README.md); [external shell](https://github.com/gitcomit8/rsh) |
 | task | [Scheduler and context switch](../task/README.md) |
 | ulib | [Native user library](../ulib/README.md) |
 | util | [Fatal and halt utilities](../util/README.md) |

@@ -74,7 +74,8 @@ def monitor_reply(mon):
 
 def keyboard(mon, line):
     special = {".": "dot", " ": "spc", "/": "slash", "-": "minus", "\n": "ret",
-               "$": "shift-4", "?": "shift-slash", "|": "shift-backslash", ">": "shift-dot"}
+               "$": "shift-4", "?": "shift-slash", "|": "shift-backslash", ">": "shift-dot",
+               "<": "shift-comma", "&": "shift-7", ";": "semicolon"}
     for char in line + "\n":
         key = special.get(char, "shift-" + char.lower() if char.isupper() else char)
         mon.sendall(f"sendkey {key} 15\n".encode())
@@ -499,12 +500,19 @@ def test(work):
                 ("run hello Ayaan | cat", "Hello, Ayaan! argc=2"),
                 ("ls /bin > /tmp/list", "[reap]"), ("cat /tmp/list", "\ncore\n"),
                 ("echo hi >> /tmp/list", "[reap]"), ("cat /tmp/list", "\nhi\n"),
-                ("echo no > /bin/core", "output failed"),
+                ("echo no > /bin/core", "redirection failed"),
                 ("echo hi | | cat", "empty pipeline stage"),
-                ("echo hi >", "expected output file"),
+                ("echo hi >", "expected redirection file"),
                 ("echo hi | missing", "[reap]"),
                 ("echo $?", "\n127\n"),
                 ("echo ready | cat | cat", "\nready\n"),
+                ("false || echo recovery", "\nrecovery\n"),
+                ("false && echo skipped; echo $?", "\n1\n"),
+                ("set name fresh; echo $name", "\nfresh\n"),
+                ("cat < /tmp/words | wc", "\n1 2 12\n"),
+                ("echo ok 2> /tmp/stderr", "\nok\n"),
+                ("wc /tmp/stderr", "\n0 0 0\n"),
+                ("cat | missing", "not found"), ("echo $?", "\n127\n"),
             ]
         commands += [("exit", "rsh exited 0, restarting")] * int(os.getenv("RESPAWNS", "0"))
         with socket.socket(socket.AF_UNIX) as mon:
@@ -514,7 +522,14 @@ def test(work):
             for n, (command, result) in enumerate(commands, 2):
                 keyboard(mon, command)
                 output = expect("rsh> ", n).split("rsh> ")[-2]
-                assert result in output, output
+                # Kernel process diagnostics may interrupt a userspace write, even
+                # between a word and its newline. Check the full output as well
+                # as the text with only complete process diagnostic records removed.
+                shell_output = re.sub(
+                    r"\[(?:SPAWN|reap)\] pid=\d+ [^\n]*\n|\[SYSCALL\] SYS_EXIT status=-?\d+\n",
+                    "", output,
+                )
+                assert result in output or result in shell_output, output
                 if command == "ls -i /bin":
                     inos = re.findall(r"^(\d+) (?:ls|cat|echo|core)$", output, re.M)
                     assert len(inos) == 4 and len(set(inos)) == 1, output

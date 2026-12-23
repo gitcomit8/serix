@@ -64,7 +64,7 @@ Checked in under `payload/`:
 
 ## Programs and persistence
 
-The image builder places `init` and `ext4d` on ext2 and `policyd`, `rsh`, `hello` and `core` on ext4. The host creates hardlinks for `ls`, `cat` and `echo` before populating ext4. Make builds the workspace shell in `rsh/` against the same `ulib` as init. The bundled shell sources and their license come from [rsh revision 612b053](https://github.com/gitcomit8/rsh/tree/612b05338ae02b090d92e3c995aef6509af86659). To package a compatible external ELF, pass `RSH_BIN=/path/to/rsh` to make.
+The image builder places `init` and `ext4d` on ext2 and `policyd`, `rsh`, `hello` and `core` on ext4. The host creates hardlinks for `ls`, `cat` and `echo` before populating ext4. Make clones or fast-forwards [rsh main](https://github.com/gitcomit8/rsh/tree/main) in `target/build/rsh` at every payload build and compiles it against this checkout’s `ulib`. The build prints the shell revision and uses a separate Cargo target directory, `target/build/rsh-target`. The checkout is updated by fast-forward only, and the build fails if it cannot obtain the current remote `main`. `RSH_BUILD_DIR` selects an independent checkout and build cache, and `RSH_URL` selects an alternate source for local integration testing. The historical workspace shell remains available for explicit compatibility builds. To package a compatible prebuilt ELF, pass `RSH_BIN=/path/to/rsh` to make.
 
 The persistent 64 MiB `data.img` has one journal-free ext4 partition starting at sector 2048. Use `DATA_IMG` to choose another file. Init selects the first supported ext4 partition on another GPT disk. Without one, the shell still starts. The legacy `disk.img` and `gpt.img` fixtures are separate.
 

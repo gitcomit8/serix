@@ -45,7 +45,7 @@ These came from the design interview and are not open for reinterpretation here.
 | Payload access | Mounted read-only; never written at runtime. |
 | Payload identification | Marker file on the bootstrap partition. |
 | Init | `/system/services/init` from the payload; owns shell, daemons, policy, mounts. |
-| Shell | `/usr/bin/rsh` comes from the workspace crate `rsh/`. Set `RSH_BIN` to select a built ELF. |
+| Shell | `/usr/bin/rsh` comes from the latest external rsh `main`, cloned to `target/build/rsh` and built against this checkout's `ulib`. Set `RSH_BIN` to select a built ELF. |
 | Shell respawn | Always restart after exit or crash. |
 | Spawn rights | Shell may start programs only from its two delegated executable directories. |
 | Descriptor inheritance | v0.1.0 uses fresh stdio; development spawn requests map selected standard streams and explicit additional descriptors with independent capabilities and shared offsets. |
@@ -405,7 +405,7 @@ Port creation requires CONTROL, writes a slot and generation pair to the output 
 
 ### B11 — `ulib` and the `rsh` contract
 
-The workspace shell uses `../ulib` for entry, arguments, I/O, directory handles, spawn and wait. RSH uses a reclaiming heap for persistent shell state and keeps 64 history lines. The fallback shell uses a resettable bump allocator. The entry shim forwards the initial stack pointer. Programs that need argv or envp call `capture_args`. The `ulib::env(index)` and `getenv(name)` accessors borrow initial environment entries. `rsh` maintains local variables with `set`, marks existing variables for inheritance with `export NAME`, and removes them with `unset NAME`. The exported environment is copied for each external launch and pipeline stage. The shell supplies its current absolute PWD automatically, leaving up to 15 exported variables within ulib's 16-entry request limit. PWD is a path hint used by the shared `ulib::paths` normalizer; a child still uses capability-checked lookup to open files.
+The external shell uses the current Serix `ulib` for entry, arguments, I/O, directory handles, spawn and wait. RSH uses a reclaiming heap for persistent shell state and keeps 64 history lines. The fallback shell uses a resettable bump allocator. The entry shim forwards the initial stack pointer. Programs that need argv or envp call `capture_args`. The `ulib::env(index)` and `getenv(name)` accessors borrow initial environment entries. `rsh` maintains local variables with `set`, marks existing variables for inheritance with `export NAME`, and removes them with `unset NAME`. The exported environment is copied for each external launch and pipeline stage. The shell supplies its current absolute PWD automatically, leaving up to 15 exported variables within ulib's 16-entry request limit. PWD is a path hint used by the shared `ulib::paths` normalizer; a child still uses capability-checked lookup to open files.
 
 The shell also supports a bounded table of 32 background children. `start PROGRAM [ARGS]` launches a scoped external executable with EOF on stdin and inherited output streams. `jobs` reports running and completed children; `wait [PID]` consumes a retained status or waits for the specified child, and without a PID consumes all tracked jobs. The shell uses nonblocking waits while idle to reclaim completed processes without requiring a separate command. A full table requires waiting for existing jobs before launching more.
 
@@ -444,11 +444,15 @@ toolchain=$(rustup show active-toolchain | cut -d' ' -f1)
     --target x86_64-unknown-linux-gnu -p capability -p ulib -p vfs)
 rustc --edition 2024 --test ulib/src/paths.rs -o /tmp/rsh-paths
 /tmp/rsh-paths
-rustc --edition 2024 --test rsh/src/tokenizer.rs -o /tmp/rsh-tokens
+rustc --edition 2024 --test target/build/rsh/src/tokenizer.rs -o /tmp/rsh-tokens
 /tmp/rsh-tokens
+rustc --edition 2024 --test target/build/rsh/src/parser.rs -o /tmp/rsh-parser
+/tmp/rsh-parser
 ```
 
 The host matrix checks correct and incorrect object classes and rights, stale generations, revocation and expiry. The restart test checks continued operation. The B12 reclamation test additionally checks frame accounting.
+
+External shell build validation (2026-12-23): rsh `327b168` was freshly cloned from GitHub, rebuilt against this checkout and packaged byte-for-byte into the ext4 payload. A cached build refreshed the remote, and a local fixture advanced `main` to verify fast-forward updates. Five host parser/expansion tests, BIOS boot, USB keyboard input on one/four CPUs, OVMF UEFI USB input and explicit descriptor inheritance passed. The full userland matrix passed across the initial run and a resumed run after correcting an assertion for interleaved kernel process diagnostics; both 50-launch reclamation runs had constant free-frame counts.
 
 ### B13 — Extended CPU state (x87/SSE)
 
