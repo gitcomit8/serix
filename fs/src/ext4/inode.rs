@@ -67,15 +67,28 @@ impl Inode {
 	}
 
 	pub fn read(dev: &dyn BlockDev, sb: &Superblock, bgdt: &BgDescTable, ino: u32) -> Option<Self> {
+		if ino == 0 || ino > sb.inodes_count || sb.inodes_per_group == 0 {
+			return None;
+		}
 		let group = sb.inode_block_group(ino) as usize;
 		let idx = sb.inode_local_index(ino) as usize;
 		let isz = sb.inode_size as usize;
 		let bsz = sb.block_size();
+		if isz < 128 || !matches!(isz, 128 | 256) || bsz == 0 || idx >= sb.inodes_per_group as usize {
+			return None;
+		}
+		if group >= bgdt.entries.len() {
+			return None;
+		}
 		let bg = bgdt.get(group);
-		let byte_off = idx * isz;
+		let byte_off = idx.checked_mul(isz)?;
 		let block_idx = byte_off / bsz;
 		let off_in_blk = byte_off % bsz;
-		let blk_data = Self::read_block_bytes(dev, sb, bg.inode_table + block_idx as u32);
+		let table_blk = (bg.inode_table as u64).checked_add(block_idx as u64)?;
+		if table_blk >= sb.blocks_count_lo as u64 {
+			return None;
+		}
+		let blk_data = Self::read_block_bytes(dev, sb, table_blk as u32);
 		if blk_data.len() < off_in_blk + 128 {
 			return None;
 		}
@@ -90,6 +103,9 @@ impl Inode {
 		for i in 0..15 {
 			let base = 40 + i * 4;
 			block[i] = u32::from_le_bytes([r[base], r[base + 1], r[base + 2], r[base + 3]]);
+		}
+		if mode & 0xF000 == 0 {
+			return None;
 		}
 		Some(Inode {
 			mode,

@@ -11,9 +11,13 @@ pub const EXT4_MAGIC: u16 = 0xEF53;
 /* Compatible features */
 pub const COMPAT_HAS_JOURNAL: u32 = 0x0004;
 /* Incompatible features we must understand to mount read-write */
+pub const INCOMPAT_FILETYPE: u32 = 0x0002;
+pub const INCOMPAT_RECOVER: u32 = 0x0004;
+pub const INCOMPAT_META_BG: u32 = 0x0010;
 pub const INCOMPAT_EXTENTS: u32 = 0x0040;
 pub const INCOMPAT_64BIT: u32 = 0x0080; /* we reject this */
 pub const INCOMPAT_FLEX_BG: u32 = 0x0200; /* harmless for our use */
+const SUPPORTED_INCOMPAT: u32 = INCOMPAT_EXTENTS | INCOMPAT_FLEX_BG | INCOMPAT_FILETYPE;
 
 pub struct Superblock {
 	pub inodes_count: u32,
@@ -68,6 +72,9 @@ impl Superblock {
 
 		let desc_size = u16::from_le_bytes([raw[254], raw[255]]);
 		let desc_size = if desc_size < 32 { 32 } else { desc_size };
+		if desc_size > 64 {
+			return None;
+		}
 
 		Some(Superblock {
 			inodes_count: u32::from_le_bytes(raw[0..4].try_into().ok()?),
@@ -88,15 +95,31 @@ impl Superblock {
 		})
 	}
 
-	/* supports_live_mount - Only serve the journal-free live disk format. */
+	/*
+	 * supports_live_mount - Accept only the journal-free ext4 subset we implement.
+	 *
+	 * Incompatible features are mandatory: any bit outside our supported set
+	 * (extents, flex_bg, filetype) must refuse the mount. A volume that needs
+	 * journal recovery is also refused instead of mounting inconsistent metadata.
+	 */
 	pub fn supports_live_mount(&self) -> bool {
-		self.feature_incompat & INCOMPAT_EXTENTS != 0
+		let bsz = self.block_size();
+		self.log_block_size <= 2
+			&& (1024..=4096).contains(&bsz)
+			&& self.feature_incompat & INCOMPAT_EXTENTS != 0
 			&& self.feature_incompat & INCOMPAT_64BIT == 0
+			&& self.feature_incompat & INCOMPAT_RECOVER == 0
+			&& self.feature_incompat & !SUPPORTED_INCOMPAT == 0
 			&& self.journal_inum == 0
-			&& self.log_block_size <= 2
+			&& self.blocks_count_lo > self.first_data_block
 			&& self.blocks_per_group != 0
+			&& self.blocks_per_group <= bsz as u32 * 8
 			&& self.inodes_per_group != 0
+			&& self.inodes_count != 0
+			&& self.first_ino != 0
 			&& matches!(self.inode_size, 128 | 256)
+			&& matches!(self.desc_size, 32 | 64)
+			&& self.num_block_groups() <= 1024
 	}
 
 	pub fn block_size(&self) -> usize {
