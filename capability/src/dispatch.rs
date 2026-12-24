@@ -72,6 +72,7 @@ pub const SYS_POWER: u64 = 96;
 pub const SYS_OPENDIR: u64 = 19;
 pub const SYS_READDIR: u64 = 24;
 pub const SYS_OPEN_OUTPUT: u64 = 25;
+pub const SYS_LINK: u64 = 26;
 pub const SYS_SEND: u64 = 30;
 pub const SYS_RECV: u64 = 31;
 pub const SYS_RECV_BLOCK: u64 = 32;
@@ -129,7 +130,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 		SYS_PIPE => SyscallAuthorization::Capability {
 			rights: Rights::PIPE,
 		},
-		SYS_MKDIR | SYS_UNLINK | SYS_RMDIR => SyscallAuthorization::Capability {
+		SYS_MKDIR | SYS_UNLINK | SYS_RMDIR | SYS_LINK => SyscallAuthorization::Capability {
 			rights: Rights::METADATA,
 		},
 		SYS_OPEN_OUTPUT => SyscallAuthorization::Capability { rights: Rights::CREATE_OUTPUT },

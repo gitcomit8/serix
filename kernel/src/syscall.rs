@@ -1309,6 +1309,21 @@ extern "C" fn syscall_dispatcher(
 			}
 		}
 
+		SYS_LINK => {
+			/*
+			 * Create a hardlink.
+			 * Currently requires dual capability support which is not yet implemented.
+			 * For now, return -38 (ENOSYS) to indicate the syscall exists but is not functional.
+			 *
+			 * Future implementation will need:
+			 * - arg1/arg2: source file capability
+			 * - arg3/arg4: target directory capability
+			 * - arg5: target name pointer
+			 * - arg6: target name length
+			 */
+			(-38i64) as u64
+		}
+
 		SYS_RMDIR => {
 			let name = match copy_user_string(arg3, arg4 as usize) {
 				Ok(name) if valid_leaf(&name) => name,
