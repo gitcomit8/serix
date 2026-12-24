@@ -71,21 +71,41 @@ pub fn get_block(dev: &dyn BlockDev, sb: &Superblock, block: &[u32; 15], n: u32)
 	resolve_in_node(dev, sb, &raw, n)
 }
 
-fn resolve_in_node(dev: &dyn BlockDev, sb: &Superblock, node: &[u8], n: u32) -> Option<u32> {
-	if u16_le(node, 0) != EXTENT_MAGIC {
+/* validate_header - Check magic, entries/max and node depth. */
+fn validate_header(node: &[u8], expected_depth: Option<u16>) -> Option<(usize, u16)> {
+	if node.len() < 12 || u16_le(node, 0) != EXTENT_MAGIC {
 		return None;
 	}
 	let entries = u16_le(node, 2) as usize;
+	let max = u16_le(node, 4) as usize;
 	let depth = u16_le(node, 6);
+	let capacity = (node.len() - 12) / 12;
+	if entries > max || max > capacity || depth > 5 {
+		return None;
+	}
+	if let Some(want) = expected_depth {
+		if depth != want {
+			return None;
+		}
+	}
+	Some((entries, depth))
+}
+
+fn resolve_in_node(dev: &dyn BlockDev, sb: &Superblock, node: &[u8], n: u32) -> Option<u32> {
+	let (entries, depth) = validate_header(node, None)?;
 
 	if depth == 0 {
 		/* Leaf node: search extents at offsets 12, 24, 36, ... */
 		for i in 0..entries {
 			let off = 12 + i * 12;
 			let ee_block = u32_le(node, off);
-			let ee_len = u16_le(node, off + 4);
+			let raw_len = u16_le(node, off + 4);
+			let ee_len = if raw_len > 32768 { raw_len - 32768 } else { raw_len } as u32;
 			let ee_start = u32_le(node, off + 8); /* start_lo; ignore start_hi */
-			if n >= ee_block && n < ee_block + ee_len as u32 {
+			if ee_len == 0 || u32_le(node, off + 6) & 0xFFFF != 0 {
+				continue;
+			}
+			if n >= ee_block && n < ee_block + ee_len {
 				let delta = n - ee_block;
 				return Some(ee_start + delta);
 			}
@@ -104,9 +124,85 @@ fn resolve_in_node(dev: &dyn BlockDev, sb: &Superblock, node: &[u8], n: u32) -> 
 			}
 		}
 		let child_blk = chosen?;
+		if child_blk < sb.first_data_block || child_blk >= sb.blocks_count_lo {
+			return None;
+		}
 		let child_data = read_blk(dev, sb, child_blk);
 		resolve_in_node(dev, sb, &child_data, n)
 	}
+}
+
+/*
+ * free_all - Release every data block and tree block owned by an extent tree.
+ *
+ * The inode block array is replaced with an empty inline extent root. Returns
+ * false on malformed trees so callers do not free blocks from corrupt inodes.
+ * Supports depth up to 5 and unwritten extents (ee_len > 32768).
+ */
+pub fn free_all(
+	dev: &dyn BlockDev,
+	sb: &mut Superblock,
+	bgdt: &mut BgDescTable,
+	block: &mut [u32; 15],
+) -> bool {
+	let raw = inode_block_bytes(block);
+	let root_depth = u16_le(&raw, 6);
+	if !free_node(dev, sb, bgdt, &raw, root_depth) {
+		return false;
+	}
+	let mut empty = [0u8; 60];
+	empty[0..2].copy_from_slice(&EXTENT_MAGIC.to_le_bytes());
+	empty[2..4].copy_from_slice(&0u16.to_le_bytes());
+	empty[4..6].copy_from_slice(&4u16.to_le_bytes());
+	empty[6..8].copy_from_slice(&0u16.to_le_bytes());
+	for i in 0..15 {
+		block[i] = u32_le(&empty, i * 4);
+	}
+	true
+}
+
+fn free_node(
+	dev: &dyn BlockDev,
+	sb: &mut Superblock,
+	bgdt: &mut BgDescTable,
+	node: &[u8],
+	expected_depth: u16,
+) -> bool {
+	let Some((entries, depth)) = validate_header(node, Some(expected_depth)) else {
+		return false;
+	};
+	if depth == 0 {
+		for i in 0..entries {
+			let off = 12 + i * 12;
+			let raw_len = u16_le(node, off + 4);
+			let len = if raw_len > 32768 { raw_len - 32768 } else { raw_len } as u32;
+			let start = u32_le(node, off + 8);
+			if len == 0 || u32_le(node, off + 6) & 0xFFFF != 0 {
+				return false;
+			}
+			let Some(end) = start.checked_add(len) else { return false; };
+			if start < sb.first_data_block || end > sb.blocks_count_lo {
+				return false;
+			}
+			for blk in start..end {
+				super::bitmap_alloc::free_block(dev, sb, bgdt, blk);
+			}
+		}
+		return true;
+	}
+	for i in 0..entries {
+		let off = 12 + i * 12;
+		let child_blk = u32_le(node, off + 4);
+		if child_blk < sb.first_data_block || child_blk >= sb.blocks_count_lo {
+			return false;
+		}
+		let child = read_blk(dev, sb, child_blk);
+		if !free_node(dev, sb, bgdt, &child, depth - 1) {
+			return false;
+		}
+		super::bitmap_alloc::free_block(dev, sb, bgdt, child_blk);
+	}
+	true
 }
 
 /*
