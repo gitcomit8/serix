@@ -327,6 +327,80 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			reply.data[0] = 0;
 		}
 
+		proto::MSG_LINK => {
+			/* Request: [0..4]=src_parent_ino, [4]=src_nlen, [5..]=src_name,
+			 *          then tgt_parent_ino, tgt_nlen, tgt_name
+			 * Reply:   [0]=status (0=success, 1=failure)
+			 */
+			reply.data[0] = 1; /* failure by default */
+
+			let src_parent_ino = u32::from_le_bytes(d[..4].try_into().unwrap());
+			let src_nlen = d[4] as usize;
+			if src_nlen > 112 { reply.len = 1; return; }
+			let src_name = match core::str::from_utf8(&d[5..5 + src_nlen]) {
+				Ok(s) => s,
+				Err(_) => { reply.len = 1; return; }
+			};
+
+			let off_after_src = 5 + src_nlen;
+			if off_after_src + 5 > d.len() { reply.len = 1; return; }
+			let tgt_parent_ino = u32::from_le_bytes(d[off_after_src..off_after_src + 4].try_into().unwrap());
+			let tgt_nlen = d[off_after_src + 4] as usize;
+			if tgt_nlen > 112 { reply.len = 1; return; }
+			let tgt_name = match core::str::from_utf8(&d[off_after_src + 5..off_after_src + 5 + tgt_nlen]) {
+				Ok(s) => s,
+				Err(_) => { reply.len = 1; return; }
+			};
+
+			/* Read source inode */
+			let src_inode = match Inode::read(state.dev, &state.sb, &state.bgdt, src_parent_ino) {
+				Some(i) => i,
+				None => { reply.len = 1; return; }
+			};
+
+			/* Look up source name in source parent directory */
+			let src_ino = match dir::lookup_in_dir(state.dev, &state.sb, &state.bgdt, &src_inode, src_name) {
+				Some(ino) => ino,
+				None => { reply.len = 1; return; }
+			};
+
+			/* Read the target inode (the file being linked to) */
+			let mut target_inode = match Inode::read(state.dev, &state.sb, &state.bgdt, src_ino) {
+				Some(i) => i,
+				None => { reply.len = 1; return; }
+			};
+
+			/* Validate: must be a regular file, not a directory */
+			if !target_inode.is_file() { reply.len = 1; return; }
+
+			/* Read target parent directory */
+			let mut tgt_parent = match Inode::read(state.dev, &state.sb, &state.bgdt, tgt_parent_ino) {
+				Some(i) => i,
+				None => { reply.len = 1; return; }
+			};
+
+			/* Validate: target parent must be a directory */
+			if !tgt_parent.is_dir() { reply.len = 1; return; }
+
+			/* Check: target name must not already exist */
+			if dir::lookup_in_dir(state.dev, &state.sb, &state.bgdt, &tgt_parent, tgt_name).is_some() {
+				reply.len = 1; return;
+			}
+
+			/* Check: links_count below limit */
+			if target_inode.links_count >= 65000 { reply.len = 1; return; }
+
+			/* Create new directory entry in target parent */
+			dir::add_entry(state.dev, &mut state.sb, &mut state.bgdt, &mut tgt_parent, tgt_name, src_ino, 1);
+
+			/* Increment links_count and write inode */
+			target_inode.links_count += 1;
+			target_inode.write(state.dev, &state.sb, &state.bgdt);
+
+			reply.data[0] = 0; /* success */
+			reply.len = 1;
+		}
+
 		proto::MSG_READDIR => {
 			let ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
 			let skip = u16::from_le_bytes([d[4], d[5]]) as usize;
