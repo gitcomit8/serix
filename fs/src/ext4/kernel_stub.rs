@@ -259,6 +259,43 @@ impl INode for Ext4DirStub {
 		}
 	}
 
+	fn link(&self, target_dir: &Arc<dyn INode>, target_name: &str) -> Result<(), &'static str> {
+		if self.volume != proto::DATA_VOLUME {
+			return Err("read-only volume");
+		}
+
+		/* Get target directory inode number */
+		let tgt_ino = match target_dir.ino() {
+			Some(ino) => ino,
+			None => return Err("target not ext4"),
+		};
+
+		/* Build request: [src_parent_ino(4)][src_nlen(1)][src_name][tgt_parent_ino(4)][tgt_nlen(1)][tgt_name]
+		 * But we're linking FROM this inode, so src_parent is unknown here.
+		 * Actually, for hardlinks we need: target_dir and target_name.
+		 * The source is identified by self.ino.
+		 *
+		 * Revised request format for MSG_LINK from kernel_stub:
+		 * We need to send: [this_ino(4)][tgt_dir_ino(4)][tgt_nlen(1)][tgt_name]
+		 */
+		let src_ino = self.ino;
+		let nb = target_name.as_bytes();
+		let nlen = nb.len().min(112);
+
+		let mut d = [0u8; 4 + 4 + 1 + 112];
+		d[0..4].copy_from_slice(&src_ino.to_le_bytes());
+		d[4..8].copy_from_slice(&tgt_ino.to_le_bytes());
+		d[8] = nlen as u8;
+		d[9..9 + nlen].copy_from_slice(&nb[..nlen]);
+
+		let resp = send_and_recv(mk_req(self.volume | proto::MSG_LINK, src_ino, &d));
+		if resp.data[0] == 0 {
+			Ok(())
+		} else {
+			Err("link failed")
+		}
+	}
+
 		fn rmdir(&self, name: &str) -> Result<(), &'static str> {
 		let nb = name.as_bytes();
 		let nlen = nb.len().min(112);
