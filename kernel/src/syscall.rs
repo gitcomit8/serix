@@ -117,6 +117,26 @@ fn copy_user_string(ptr: u64, len: usize) -> Result<String, u64> {
 }
 
 /*
+ * copy_user_nul_string - Copy a NUL-terminated user string
+ * @ptr:     User virtual address of the bytes
+ * @max_len: Maximum length excluding the terminator
+ *
+ * Scans one byte at a time so a string ending at a page boundary is still
+ * accepted; copy_from_user returns EFAULT on unmapped pages. EINVAL when no
+ * terminator appears within max_len bytes.
+ */
+fn copy_user_nul_string(ptr: u64, max_len: usize) -> Result<String, u64> {
+	let mut bytes = alloc::vec![0u8; max_len + 1];
+	for i in 0..=max_len {
+		copy_from_user(ptr + i as u64, &mut bytes[i..i + 1])?;
+		if bytes[i] == 0 {
+			return String::from_utf8(bytes[..i].to_vec()).map_err(|_| ERRNO_EINVAL);
+		}
+	}
+	Err(ERRNO_EINVAL)
+}
+
+/*
  * copy_user_args - Copy a user argument vector into kernel-owned strings
  * @ptr:    Pointer to an array of UserArg
  * @count:  Number of entries
@@ -911,10 +931,17 @@ extern "C" fn syscall_dispatcher(
 				}
 				vfs::FileType::Directory => {
 					let rights = Rights::READ | Rights::LOOKUP | Rights::SEEK;
-					if child.is_read_only() { rights } else { rights | Rights::CREATE_OUTPUT }
+					if child.is_read_only() {
+						rights
+					} else {
+						rights | Rights::CREATE_OUTPUT | Rights::METADATA
+					}
 				},
 				_ if nr == SYS_OPENDIR || path.ends_with('/') => return ERRNO_ENOTDIR,
-				_ => Rights::READ | Rights::WRITE | Rights::SEEK,
+				_ => {
+					let rights = Rights::READ | Rights::WRITE | Rights::SEEK;
+					if child.is_read_only() { rights } else { rights | Rights::METADATA }
+				},
 			};
 			crate::fd::insert_inode(task::scheduler::current_task_id(), child, rights)
 		}
@@ -935,7 +962,8 @@ extern "C" fn syscall_dispatcher(
 			};
 			let offset = if arg5 == 1 { inode.size() } else { 0 };
 			let tid = task::scheduler::current_task_id();
-			let token = crate::fd::insert_inode(tid, inode.clone(), Rights::WRITE | Rights::SEEK);
+			let token =
+				crate::fd::insert_inode(tid, inode.clone(), Rights::WRITE | Rights::SEEK | Rights::METADATA);
 			if (token as i64) < 0 { return token; }
 			if truncate && inode.truncate().is_err() {
 				crate::fd::close(tid, token as u32 as u64);
@@ -1312,16 +1340,58 @@ extern "C" fn syscall_dispatcher(
 		SYS_LINK => {
 			/*
 			 * Create a hardlink.
-			 * Currently requires dual capability support which is not yet implemented.
-			 * For now, return -38 (ENOSYS) to indicate the syscall exists but is not functional.
-			 *
-			 * Future implementation will need:
-			 * - arg1/arg2: source file capability
-			 * - arg3/arg4: target directory capability
-			 * - arg5: target name pointer
-			 * - arg6: target name length
+			 * arg1: source capability slot, arg2: source capability generation
+			 * arg3: target directory capability slot, arg4: target directory generation
+			 * arg5: pointer to a NUL-terminated target name
+			 * The source capability is already resolved into `authorized` above
+			 * (METADATA right); resolve the target directory the same way.
 			 */
-			(-38i64) as u64
+			let name = match copy_user_nul_string(arg5, 112) {
+				Ok(name) if valid_leaf(&name) => name,
+				Ok(_) => return ERRNO_EINVAL,
+				Err(e) => return e,
+			};
+			let source = authorized.unwrap().0;
+			if arg4 > u32::MAX as u64 {
+				return deny(ERRNO_EBADF);
+			}
+			let Some(task) = task::scheduler::current_task_arc() else {
+				return deny(ERRNO_EPERM);
+			};
+			let space = task.lock().cspace.clone();
+			let tid = task::scheduler::current_task_id();
+			let reference = capability::CapabilityRef::from_syscall(arg3 as usize, arg4 as u32);
+			let record = match {
+				let space = space.lock();
+				let store = capability::global_cap_store().lock();
+				authorize(
+					&store,
+					&space,
+					tid,
+					reference,
+					descriptor,
+					apic::timer::ticks(),
+				)
+			} {
+				Ok(record) => record,
+				Err(e) => return deny(e),
+			};
+			let capability::CapabilityType::Inode { ptr } = record.cap_type else {
+				return deny(ERRNO_EPERM);
+			};
+			let Some(file) = crate::fd::get(tid, arg3) else {
+				return deny(ERRNO_EBADF);
+			};
+			if file.cap_id != Some(record.id)
+				|| Arc::as_ptr(&file.inode) as *const () as u64 != ptr
+			{
+				return deny(ERRNO_EBADF);
+			}
+			match source.link(&file.inode, &name) {
+				Ok(()) => 0,
+				Err("Read-only filesystem") | Err("read-only volume") => ERRNO_EROFS,
+				Err(_) => ERRNO_EINVAL,
+			}
 		}
 
 		SYS_RMDIR => {
