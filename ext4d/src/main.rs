@@ -332,6 +332,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			 * Reply:   [0]=status (0=success, 1=failure)
 			 */
 			reply.data[0] = 1; /* failure by default */
+			state.journal.begin_transaction(state.dev);
 
 			if d.len() < 9 { reply.len = 1; return; }
 			let src_ino = u32::from_le_bytes(d[..4].try_into().unwrap());
@@ -375,6 +376,18 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			/* Increment links_count and write inode */
 			target_inode.links_count += 1;
 			target_inode.write(state.dev, &state.sb, &state.bgdt);
+
+			/* Buffer modified inodes for journaling (no-op on journal-free volumes) */
+			let bsz = state.sb.block_size();
+			let mut src_buf = alloc::vec![0u8; bsz];
+			target_inode.serialize(&mut src_buf);
+			state.journal.journal_write(src_ino, src_buf);
+			let mut tgt_buf = alloc::vec![0u8; bsz];
+			tgt_dir.serialize(&mut tgt_buf);
+			state.journal.journal_write(tgt_dir_ino, tgt_buf);
+
+			/* Commit journal transaction */
+			state.journal.commit_transaction(state.dev);
 
 			reply.data[0] = 0; /* success */
 			reply.len = 1;
