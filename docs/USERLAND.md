@@ -332,7 +332,7 @@ The matrix also boots with one CPU, boots with and without optional storage, cha
 
 **Read side verified.** The image builder creates hardlinks for `ls`, `cat` and `echo`. The guest reports matching inode numbers with `ls -i /bin`.
 
-**Remaining work.** Runtime link creation and unlink accounting on writable volumes.
+**Runtime link creation verified.** On the writable `/mnt` data partition the probe creates a file, hardlinks it with `SYS_LINK` (26), reads the bytes back through the new name, then unlinks it; the source stays readable with the link count decremented. `SYS_LINK` takes the source file capability and the target directory capability plus a NUL-terminated name pointer, and is authorized by `METADATA` on both.
 
 **Why it was a blocker.** `/bin/core` must serve as `ls`, `cat`, `echo`, and the rest through argv[0] without duplicating bytes.
 
@@ -340,8 +340,8 @@ The matrix also boots with one CPU, boots with and without optional storage, cha
 
 - [ ] `ext4d` read path: return the inode link count, allow multiple directory entries to resolve to the same inode, and keep names distinct.
 - [ ] VFS: no change needed for reads, but confirm two paths to one inode both parse as ELF and both spawn.
-- [ ] Write path for `/mnt`: `link`/`unlink` with correct link-count decrement and block freeing only at zero.
-- [ ] Reject link creation across filesystems and on read-only mounts.
+- [x] Write path for `/mnt`: `link`/`unlink` with correct link-count decrement and block freeing only at zero.
+- [x] Reject link creation across filesystems and on read-only mounts.
 - [x] A tool or host step that creates the links when building the payload image.
 
 **Done when.** `ls -i`-equivalent reporting shows identical inode numbers for `core` and `ls`, both execute, and deleting one name on the writable data filesystem leaves the other readable with the count decremented.
@@ -474,7 +474,7 @@ Ordered for independently demonstrable checkpoints. Each step ends in a bootable
 | 9 | B12 address-space teardown | 5 | Bounded frames over fifty starts |
 | 10 | B9 inheritance, B6 hardlinks | 6 | Follow-up to v0.1.0 |
 
-The live shell exercises relative handles, scoped spawn, and bounded address-space teardown. Development spawn requests add general non-stdio descriptor inheritance and close entries. Writable-volume unlink accounting keeps shared inodes until the last link; runtime link creation remains follow-up work.
+The live shell exercises relative handles, scoped spawn, and bounded address-space teardown. Development spawn requests add general non-stdio descriptor inheritance and close entries. Writable-volume unlink accounting keeps shared inodes until the last link; runtime hardlink creation on `/mnt` is implemented and verified (`SYS_LINK`, 26).
 
 **Step 2 before step 3** is deliberate: `MS_RDONLY` is what keeps a wrong write from destroying the payload image during discovery testing.
 

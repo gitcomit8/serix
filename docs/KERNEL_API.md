@@ -40,6 +40,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 23 | FORMAT | PLATFORM_ADMIN | device path pointer, length, block size; filesystem format |
 | 24 | READDIR | READ | buffer pointer, length; same format as GETDENTS |
 | 25 | OPEN_OUTPUT | CREATE_OUTPUT | child name pointer, length, flags (0 truncate/create, 1 append/create); output handle |
+| 26 | LINK | METADATA (two) | source file cap slot/gen, target dir cap slot/gen, NUL-terminated name pointer; 0 |
 | 30 | SEND | SEND (port) | message type, payload pointer, length (max 128); 0 |
 | 31 | RECV | RECV (port) | payload buffer pointer; message ID or error |
 | 32 | RECV_BLOCK | RECV (port) | full Message output pointer; 0 |
