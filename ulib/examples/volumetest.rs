@@ -18,7 +18,7 @@ entry!(main);
 extern "C" fn main(_: usize) -> ! {
 	/* Every protected number must reject a stale token before touching pointers. */
 	for nr in [
-		4usize, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34,
+		4usize, 5, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34,
 		35, 36, 90, 91, 92, 93, 94, 95, 96, 999,
 	] {
 		let result: isize;
@@ -89,6 +89,18 @@ extern "C" fn main(_: usize) -> ! {
 	}
 	assert!(total > 4096);
 	println!("[probe] pipeline bytes verified");
+	/* Hardlink on the writable data partition: create, link, unlink. */
+	let mnt = opendir(ROOT_CAP, "/mnt").unwrap();
+	let src = open_output(mnt, "linksrc", false).unwrap();
+	assert_eq!(write(src.cap(), b"linked"), 6);
+	assert_eq!(serix_link(src.cap(), mnt.0.cap(), "linkdst"), 0);
+	let via_link = open_at(mnt, "linkdst").unwrap();
+	let mut linked = [0u8; 6];
+	assert_eq!(read(via_link.cap(), &mut linked), 6);
+	assert_eq!(&linked, b"linked");
+	assert_eq!(serix_unlink(mnt.0.cap(), "linkdst"), 0);
+	assert!(open_at(mnt, "linksrc").is_ok());
+	println!("[probe] hardlink verified");
 	println!("[probe] read-only root, writable data and restricted admin verified");
 	exit(0)
 }

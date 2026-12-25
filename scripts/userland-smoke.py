@@ -253,6 +253,7 @@ def test(work):
             result = expect("rsh> ", 9)
             assert "syscall gate verified" in result and "directory and duplicate handles verified" in result
             assert "restricted admin verified" in result and "pipeline bytes verified" in result, result[-800:]
+            assert "hardlink verified" in result, result[-800:]
     print("PASS mount isolation and data write", flush=True)
     # Exercise an actual user exception via a test ELF, not a production shell command.
     crash = work / "crash"
