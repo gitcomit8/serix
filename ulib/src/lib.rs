@@ -37,6 +37,7 @@ const SYS_MKDIR: usize = 20;
 const SYS_UNLINK: usize = 21;
 const SYS_RMDIR: usize = 22;
 const SYS_FORMAT: usize = 23;
+const SYS_LINK: usize = 26;
 
 const SYS_MOUNT: usize = 94;
 const SYS_UMOUNT: usize = 95;
@@ -319,6 +320,24 @@ pub fn serix_unlink(parent_cap: CapabilityRef, path: &str) -> isize {
  */
 pub fn serix_rmdir(parent_cap: CapabilityRef, path: &str) -> isize {
 	unsafe { syscall4(SYS_RMDIR, parent_cap.slot, parent_cap.generation as usize, path.as_ptr() as usize, path.len()) as isize }
+}
+
+/*
+ * serix_link - Create a hardlink to an existing file
+ * @src_cap: Capability reference to the source file
+ * @tgt_dir_cap: Capability reference to the target directory
+ * @name: New name for the link (relative to target directory)
+ *
+ * The kernel takes only a pointer (no length), so the name is copied into a
+ * stack buffer that is explicitly NUL-terminated; a Rust &str is not. Names
+ * longer than 112 bytes are truncated, matching the kernel cap.
+ * Return: 0 on success, negative errno on error
+ */
+pub fn serix_link(src_cap: CapabilityRef, tgt_dir_cap: CapabilityRef, name: &str) -> isize {
+	let mut buf = [0u8; 113];
+	let n = name.len().min(112);
+	buf[..n].copy_from_slice(&name.as_bytes()[..n]);
+	unsafe { syscall5(SYS_LINK, src_cap.slot, src_cap.generation as usize, tgt_dir_cap.slot, tgt_dir_cap.generation as usize, buf.as_ptr() as usize) as isize }
 }
 
 /*
