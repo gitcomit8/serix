@@ -43,6 +43,14 @@ pub struct Superblock {
 	 */
 	pub journal_inum: u32,
 	pub desc_size: u16, /* size of each BGDT entry (32 or 64 bytes) */
+	/*
+	 * s_hash_seed (superblock offset 0xEC) and s_flags (0x160) drive the
+	 * HTree directory hash: a nonzero seed replaces the MD4/Tea IV, and
+	 * EXT2_FLAGS_UNSIGNED_HASH (0x2) shifts hv<=2 to its +3 variant.
+	 * See fs/ext4/hash.c and fs/ext4/super.c.
+	 */
+	pub hash_seed: [u32; 4],
+	pub hash_unsigned: bool,
 }
 
 impl Superblock {
@@ -92,6 +100,13 @@ impl Superblock {
 			feature_compat: u32::from_le_bytes(raw[92..96].try_into().ok()?),
 			journal_inum: u32::from_le_bytes(raw[224..228].try_into().ok()?),
 			desc_size,
+			hash_seed: [
+				u32::from_le_bytes(raw[236..240].try_into().ok()?),
+				u32::from_le_bytes(raw[240..244].try_into().ok()?),
+				u32::from_le_bytes(raw[244..248].try_into().ok()?),
+				u32::from_le_bytes(raw[248..252].try_into().ok()?),
+			],
+			hash_unsigned: u32::from_le_bytes(raw[352..356].try_into().ok()?) & 0x2 != 0,
 		})
 	}
 
@@ -133,7 +148,9 @@ impl Superblock {
 	}
 
 	pub fn num_block_groups(&self) -> usize {
-		let n = (self.blocks_count_lo.saturating_sub(self.first_data_block) as usize + self.blocks_per_group as usize - 1)
+		let n = (self.blocks_count_lo.saturating_sub(self.first_data_block) as usize
+			+ self.blocks_per_group as usize
+			- 1)
 			/ self.blocks_per_group as usize;
 		core::cmp::max(n, 1)
 	}
@@ -164,8 +181,8 @@ impl Superblock {
 		 * the journal inode's extent tree.
 		 */
 		let inode_size = 256u32;
-		let inode_table_blocks = ((self.inodes_count as u32) * inode_size / self.block_size() as u32)
-			.max(1);
+		let inode_table_blocks =
+			((self.inodes_count as u32) * inode_size / self.block_size() as u32).max(1);
 		/* BGDT is at first_data_block + 1, block bitmap at BGDT+1, inode bitmap at BGDT+2 */
 		let bgdt = self.first_data_block + 1;
 		let inode_table_block = bgdt + 3; /* BGDT + block_bitmap + inode_bitmap */

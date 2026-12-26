@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 pub const EXT4_S_IFREG: u16 = 0x8000;
 pub const EXT4_S_IFDIR: u16 = 0x4000;
 pub const EXT4_EXTENTS_FL: u32 = 0x0008_0000;
+pub const EXT4_INODE_INDEX: u32 = 0x0000_1000;
 
 pub struct Inode {
 	pub mode: u16,
@@ -56,6 +57,32 @@ impl Inode {
 		out
 	}
 
+	/*
+	 * read_block_into - read one block into a caller-provided buffer of at
+	 * least block_size bytes. Read failures leave zeros, matching
+	 * read_block_bytes semantics. Used on hot paths (Inode::read per
+	 * directory entry, HTree walks) where a heap block buffer per call
+	 * would exhaust small daemon heaps.
+	 */
+	pub(crate) fn read_block_into(
+		dev: &dyn BlockDev,
+		sb: &Superblock,
+		blk: u32,
+		out: &mut [u8],
+	) {
+		let spb = sb.sectors_per_block();
+		let sec = sb.block_to_sector(blk as u64);
+		for s in 0..spb {
+			let start = s as usize * 512;
+			if start + 512 > out.len() {
+				break;
+			}
+			let mut buf = [0u8; 512];
+			dev.read_block(sec + s, &mut buf);
+			out[start..start + 512].copy_from_slice(&buf);
+		}
+	}
+
 	fn write_block_bytes(dev: &dyn BlockDev, sb: &Superblock, blk: u32, data: &[u8]) {
 		let spb = sb.sectors_per_block();
 		let sec = sb.block_to_sector(blk as u64);
@@ -74,7 +101,8 @@ impl Inode {
 		let idx = sb.inode_local_index(ino) as usize;
 		let isz = sb.inode_size as usize;
 		let bsz = sb.block_size();
-		if isz < 128 || !matches!(isz, 128 | 256) || bsz == 0 || idx >= sb.inodes_per_group as usize {
+		if isz < 128 || !matches!(isz, 128 | 256) || bsz == 0 || idx >= sb.inodes_per_group as usize
+		{
 			return None;
 		}
 		if group >= bgdt.entries.len() {
@@ -88,7 +116,18 @@ impl Inode {
 		if table_blk >= sb.blocks_count_lo as u64 {
 			return None;
 		}
-		let blk_data = Self::read_block_bytes(dev, sb, table_blk as u32);
+		/*
+		 * Stack buffer, not a heap block buffer: Inode::read runs once per
+		 * directory entry, and small daemon heaps cannot afford a KiB
+		 * allocation each. Mountable filesystems cap block_size at 4096
+		 * (log_block_size <= 2), so the fixed buffer always suffices.
+		 */
+		let mut buf = [0u8; 4096];
+		if bsz > buf.len() {
+			return None;
+		}
+		Self::read_block_into(dev, sb, table_blk as u32, &mut buf);
+		let blk_data = &buf[..bsz];
 		if blk_data.len() < off_in_blk + 128 {
 			return None;
 		}

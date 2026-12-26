@@ -23,7 +23,7 @@
 
 extern crate alloc;
 use super::bgdt::BgDesc;
-use super::superblock::{Superblock, EXT4_MAGIC, INCOMPAT_EXTENTS};
+use super::superblock::{EXT4_MAGIC, INCOMPAT_EXTENTS, Superblock};
 use crate::BlockDev;
 use alloc::vec::Vec;
 
@@ -95,11 +95,7 @@ pub struct LayoutResult {
 	pub first_ino: u32,
 }
 
-pub fn calculate_layout(
-	block_size: usize,
-	inode_count: u32,
-	block_count: u32,
-) -> LayoutResult {
+pub fn calculate_layout(block_size: usize, inode_count: u32, block_count: u32) -> LayoutResult {
 	let blocks_per_group = block_count;
 	let inodes_per_group = inode_count;
 	let num_block_groups = 1u32;
@@ -116,8 +112,7 @@ pub fn calculate_layout(
 
 	/* Inode table: inode_count * inode_size / block_size */
 	let inode_size = 256u32;
-	let inode_table_blocks = ((inode_count as u32) * inode_size / block_size as u32)
-		.max(1);
+	let inode_table_blocks = ((inode_count as u32) * inode_size / block_size as u32).max(1);
 	let inode_table_block = inode_bitmap_block + 1;
 
 	/* Journal: fixed JOURNAL_BLOCKS after inode table */
@@ -249,9 +244,7 @@ fn write_bgdt(dev: &dyn BlockDev, layout: &LayoutResult) {
 
 	let free_blocks = layout.block_count - layout.first_data_block;
 	entry[12..14].copy_from_slice(&(free_blocks as u16).to_le_bytes());
-	entry[14..16].copy_from_slice(
-		&(layout.inode_count.saturating_sub(2) as u16).to_le_bytes(),
-	);
+	entry[14..16].copy_from_slice(&(layout.inode_count.saturating_sub(2) as u16).to_le_bytes());
 	entry[16..18].copy_from_slice(&1u16.to_le_bytes()); /* used_dirs = 1 (root) */
 
 	/* BGDT lives in one block */
@@ -276,7 +269,12 @@ fn init_block_bitmap(dev: &dyn BlockDev, layout: &LayoutResult) {
 		bitmap[byte] |= 1 << bit;
 	}
 
-	write_block(dev, &Superblock::fake(layout), layout.block_bitmap_block, &bitmap);
+	write_block(
+		dev,
+		&Superblock::fake(layout),
+		layout.block_bitmap_block,
+		&bitmap,
+	);
 }
 
 fn init_inode_bitmap(dev: &dyn BlockDev, layout: &LayoutResult) {
@@ -290,7 +288,12 @@ fn init_inode_bitmap(dev: &dyn BlockDev, layout: &LayoutResult) {
 		bitmap[byte] |= 1 << bit;
 	}
 
-	write_block(dev, &Superblock::fake(layout), layout.inode_bitmap_block, &bitmap);
+	write_block(
+		dev,
+		&Superblock::fake(layout),
+		layout.inode_bitmap_block,
+		&bitmap,
+	);
 }
 
 /* ------------------------------------------------------------------ */
@@ -472,6 +475,8 @@ impl Superblock {
 			feature_compat: 0,
 			journal_inum: JOURNAL_INO,
 			desc_size: 32,
+			hash_seed: [0; 4],
+			hash_unsigned: false,
 		}
 	}
 }

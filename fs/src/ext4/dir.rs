@@ -9,7 +9,7 @@
 extern crate alloc;
 use super::bgdt::BgDescTable;
 use super::extent;
-use super::inode::Inode;
+use super::inode::{EXT4_INODE_INDEX, Inode};
 use super::superblock::Superblock;
 use crate::BlockDev;
 use alloc::string::String;
@@ -17,6 +17,24 @@ use alloc::vec::Vec;
 
 pub const EXT4_FT_REG_FILE: u8 = 1;
 pub const EXT4_FT_DIR: u8 = 2;
+
+/*
+ * vfs_type_of - map an on-disk ext4 file_type byte to a VFS type.
+ *
+ * The readdir paths classify entries from the dirent file_type byte instead
+ * of re-reading each child inode: ext4d runs on a 16 KiB user stack, and a
+ * per-entry Inode::read nests another 4 KiB block buffer under the walk's
+ * own buffers (stack overflow on large listings). EXT4_FT_UNKNOWN (0) is
+ * classified as a file; mkfs, e2fsck and Serix's add_entry always set the
+ * byte, so the fallback never fires on well-formed filesystems.
+ */
+fn vfs_type_of(file_type: u8) -> vfs::FileType {
+	if file_type == EXT4_FT_DIR {
+		vfs::FileType::Directory
+	} else {
+		vfs::FileType::File
+	}
+}
 
 fn read_block(dev: &dyn BlockDev, sb: &Superblock, blk: u32) -> Vec<u8> {
 	let spb = sb.sectors_per_block();
@@ -43,18 +61,19 @@ fn write_block(dev: &dyn BlockDev, sb: &Superblock, blk: u32, data: &[u8]) {
 
 fn for_each_entry<F>(block: &[u8], mut f: F)
 where
-	F: FnMut(usize, u32, usize, &[u8]) -> bool,
+	F: FnMut(usize, u32, u8, usize, &[u8]) -> bool,
 {
 	let mut off = 0usize;
 	while off + 8 <= block.len() {
 		let ino = u32::from_le_bytes([block[off], block[off + 1], block[off + 2], block[off + 3]]);
 		let rec_len = u16::from_le_bytes([block[off + 4], block[off + 5]]) as usize;
 		let nlen = block[off + 6] as usize;
+		let file_type = block[off + 7];
 		if rec_len < 8 || off + rec_len > block.len() {
 			break;
 		}
 		let name = &block[off + 8..off + 8 + nlen.min(block.len() - off - 8)];
-		if !f(off, ino, rec_len, name) {
+		if !f(off, ino, file_type, rec_len, name) {
 			return;
 		}
 		off += rec_len;
@@ -68,21 +87,23 @@ pub fn lookup_in_dir(
 	dir_ino: &Inode,
 	name: &str,
 ) -> Option<u32> {
-	/* Try HTree first if directory is indexed */
-	if super::htree::is_htree_indexed(dev, sb, dir_ino) {
-		if let Some(ino) = super::htree::lookup_htree(dev, sb, dir_ino, name) {
-			return Some(ino);
-		}
+	/*
+	 * Indexed directories: the HTree path is authoritative. A linear scan
+	 * of an indexed directory would misread dx records as dirents, so it
+	 * must not run as a fallback here.
+	 */
+	if dir_ino.flags & EXT4_INODE_INDEX != 0 {
+		return super::htree::lookup_htree(dev, sb, dir_ino, name);
 	}
 
-	/* Fall back to linear scan */
+	/* Linear scan (non-indexed directory) */
 	let bsz = sb.block_size();
 	let n_blks = (dir_ino.size() + bsz - 1) / bsz;
 	for bi in 0..n_blks as u32 {
 		let phys = extent::get_block(dev, sb, &dir_ino.block, bi)?;
 		let block = read_block(dev, sb, phys);
 		let mut found = None;
-		for_each_entry(&block, |_, ino, _, nb| {
+		for_each_entry(&block, |_, ino, _, _, nb| {
 			if ino != 0 && nb == name.as_bytes() {
 				found = Some(ino);
 				false
@@ -100,9 +121,25 @@ pub fn lookup_in_dir(
 pub fn readdir(
 	dev: &dyn BlockDev,
 	sb: &Superblock,
-	bgdt: &BgDescTable,
+	/* Entry types come from the dirent file_type byte; bgdt unused. */
+	_bgdt: &BgDescTable,
 	dir_ino: &Inode,
 ) -> Vec<(String, vfs::FileType)> {
+	/*
+	 * Indexed directories: walk the HTree leaves. The dx_root and dx_node
+	 * blocks are index structures, not dirent chains, so the linear scan
+	 * below must not run over them.
+	 */
+	if dir_ino.flags & EXT4_INODE_INDEX != 0 {
+		let mut out = Vec::new();
+		super::htree::for_each_leaf_entry(dev, sb, dir_ino, |_ino, ft, nb| {
+			if let Ok(s) = core::str::from_utf8(nb) {
+				out.push((String::from(s), vfs_type_of(ft)));
+			}
+			true
+		});
+		return out;
+	}
 	let bsz = sb.block_size();
 	let n_blks = (dir_ino.size() + bsz - 1) / bsz;
 	let mut out = Vec::new();
@@ -112,26 +149,79 @@ pub fn readdir(
 			None => continue,
 		};
 		let block = read_block(dev, sb, phys);
-		for_each_entry(&block, |_, ino, _, nb| {
+		for_each_entry(&block, |_, ino, ft, _, nb| {
 			if ino != 0 {
 				if let Ok(s) = core::str::from_utf8(nb) {
 					let name = String::from(s);
 					if name != "." && name != ".." {
-						let ftype = Inode::read(dev, sb, bgdt, ino)
-							.map(|i| {
-								if i.is_dir() {
-									vfs::FileType::Directory
-								} else {
-									vfs::FileType::File
-								}
-							})
-							.unwrap_or(vfs::FileType::File);
-						out.push((name, ftype));
+						out.push((name, vfs_type_of(ft)));
 					}
 				}
 			}
 			true
 		});
+	}
+	out
+}
+
+/*
+ * readdir_page - collect at most `limit` entries starting at directory
+ * position `skip`, in readdir's stable traversal order. The kernel's ext4
+ * proxy paginates MSG_READDIR through 128-byte messages, so ext4d must not
+ * rebuild the full entry list per page: on the daemon's small bump heap
+ * the per-entry allocations would exhaust after a few pages.
+ */
+pub fn readdir_page(
+	dev: &dyn BlockDev,
+	sb: &Superblock,
+	/* Entry types come from the dirent file_type byte; bgdt unused. */
+	_bgdt: &BgDescTable,
+	dir_ino: &Inode,
+	skip: u16,
+	limit: usize,
+) -> Vec<(String, vfs::FileType)> {
+	let mut out = Vec::new();
+	if dir_ino.flags & EXT4_INODE_INDEX != 0 {
+		let mut seen = 0u32;
+		super::htree::for_each_leaf_entry(dev, sb, dir_ino, |_ino, ft, nb| {
+			if seen >= skip as u32 && out.len() < limit {
+				if let Ok(s) = core::str::from_utf8(nb) {
+					out.push((String::from(s), vfs_type_of(ft)));
+				}
+			}
+			seen += 1;
+			out.len() < limit
+		});
+		return out;
+	}
+	/* Linear directory: one stack block buffer reused across blocks. */
+	let bsz = sb.block_size();
+	if bsz > 4096 {
+		return out;
+	}
+	let n_blks = (dir_ino.size() + bsz - 1) / bsz;
+	let mut buf = [0u8; 4096];
+	let mut seen = 0u32;
+	for bi in 0..n_blks as u32 {
+		let phys = match extent::get_block(dev, sb, &dir_ino.block, bi) {
+			Some(p) => p,
+			None => continue,
+		};
+		Inode::read_block_into(dev, sb, phys, &mut buf);
+		for_each_entry(&buf[..bsz], |_, ino, ft, _, nb| {
+			if ino != 0 {
+				if seen >= skip as u32 && out.len() < limit {
+					if let Ok(s) = core::str::from_utf8(nb) {
+						out.push((String::from(s), vfs_type_of(ft)));
+					}
+				}
+				seen += 1;
+			}
+			out.len() < limit
+		});
+		if out.len() >= limit {
+			break;
+		}
 	}
 	out
 }
@@ -203,7 +293,6 @@ pub fn add_entry(
 	dir_ino.size += bsz as u32;
 	dir_ino.blocks += sb.sectors_per_block() as u32;
 	dir_ino.write(dev, sb, bgdt);
-
 }
 
 pub fn remove_entry(
@@ -223,7 +312,7 @@ pub fn remove_entry(
 		let mut block = read_block(dev, sb, phys);
 		let mut prev_off: Option<usize> = None;
 		let mut found = None;
-		for_each_entry(&block, |cur, ino, rec, nb| {
+		for_each_entry(&block, |cur, ino, _, rec, nb| {
 			if ino != 0 && nb == name.as_bytes() {
 				found = Some((cur, prev_off, rec));
 				false
@@ -290,7 +379,7 @@ pub fn rmdir(
 			None => continue,
 		};
 		let block = read_block(dev, sb, phys);
-		for_each_entry(&block, |_, ino, _, _| {
+		for_each_entry(&block, |_, ino, _, _, _| {
 			if ino != 0 {
 				entry_count += 1;
 			}
