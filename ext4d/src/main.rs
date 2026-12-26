@@ -32,38 +32,41 @@ static HEAP_POS: AtomicUsize = AtomicUsize::new(0);
 struct BumpAllocator;
 
 unsafe impl GlobalAlloc for BumpAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        loop {
-            let pos = HEAP_POS.load(Ordering::Relaxed);
-            let aligned = (pos + layout.align() - 1) & !(layout.align() - 1);
-            let new_pos = aligned + layout.size();
-            if new_pos > HEAP_SIZE {
-                return core::ptr::null_mut();
-            }
-            if HEAP_POS
-                .compare_exchange(pos, new_pos, Ordering::SeqCst, Ordering::Relaxed)
-                .is_ok()
-            {
-                return unsafe { core::ptr::addr_of_mut!(HEAP).cast::<u8>().add(aligned) };
-            }
-        }
-    }
+	unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+		loop {
+			let pos = HEAP_POS.load(Ordering::Relaxed);
+			let aligned = (pos + layout.align() - 1) & !(layout.align() - 1);
+			let new_pos = aligned + layout.size();
+			if new_pos > HEAP_SIZE {
+				return core::ptr::null_mut();
+			}
+			if HEAP_POS
+				.compare_exchange(pos, new_pos, Ordering::SeqCst, Ordering::Relaxed)
+				.is_ok()
+			{
+				return unsafe { core::ptr::addr_of_mut!(HEAP).cast::<u8>().add(aligned) };
+			}
+		}
+	}
 
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
-        /* bump allocator: dealloc is a no-op */
-    }
+	unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
+		/* bump allocator: dealloc is a no-op */
+	}
 }
 
 #[global_allocator]
 static ALLOCATOR: BumpAllocator = BumpAllocator;
 
 use fs::ext4::{
-	bgdt::BgDescTable, bitmap_alloc, dir, extent, inode::Inode, ipc as proto,
-	journal::Journal, superblock::Superblock,
+	bgdt::BgDescTable, bitmap_alloc, dir, extent, inode::Inode, ipc as proto, journal::Journal,
+	superblock::Superblock,
 };
 #[allow(unused_imports)]
 use fs::BlockDev;
-use ulib::{ read, recv_ipc_blocking, send_ipc, write, IpcMsg, IPC_MAX_DATA, EXT4_REPLY_CAP, EXT4_REQUEST_CAP, EXT4_DEVICE_CAP};
+use ulib::{
+	read, recv_ipc_blocking, send_ipc, write, IpcMsg, EXT4_DEVICE_CAP, EXT4_REPLY_CAP,
+	EXT4_REQUEST_CAP, IPC_MAX_DATA,
+};
 
 use core::panic::PanicInfo;
 
@@ -297,32 +300,58 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 		proto::MSG_TRUNCATE => {
 			reply.data[0] = 1;
 			let ino = u32::from_le_bytes(d[..4].try_into().unwrap());
-			let Some(mut inode) = Inode::read(state.dev, &state.sb, &state.bgdt, ino) else { return; };
-			if !inode.is_file() || inode.flags & fs::ext4::inode::EXT4_EXTENTS_FL == 0 { return; }
+			let Some(mut inode) = Inode::read(state.dev, &state.sb, &state.bgdt, ino) else {
+				return;
+			};
+			if !inode.is_file() || inode.flags & fs::ext4::inode::EXT4_EXTENTS_FL == 0 {
+				return;
+			}
 			/* Only inline, initialized extents are currently supported for destructive truncation. */
 			let mut raw = [0u8; 60];
-			for (chunk, word) in raw.chunks_exact_mut(4).zip(inode.block) { chunk.copy_from_slice(&word.to_le_bytes()); }
+			for (chunk, word) in raw.chunks_exact_mut(4).zip(inode.block) {
+				chunk.copy_from_slice(&word.to_le_bytes());
+			}
 			let entries = u16::from_le_bytes([raw[2], raw[3]]) as usize;
 			let magic = u16::from_le_bytes([raw[0], raw[1]]);
 			let depth = u16::from_le_bytes([raw[6], raw[7]]);
-			if inode.size() != 0 && magic != 0xF30A || depth != 0 || entries > 4 { return; }
+			if inode.size() != 0 && magic != 0xF30A || depth != 0 || entries > 4 {
+				return;
+			}
 			let mut ranges: alloc::vec::Vec<core::ops::Range<u32>> = alloc::vec::Vec::new();
 			let mut count = 0u32;
 			for entry in raw[12..12 + entries * 12].chunks_exact(12) {
 				let len = u16::from_le_bytes([entry[4], entry[5]]) as u32;
 				let first = u32::from_le_bytes(entry[8..12].try_into().unwrap());
-				if len == 0 || len > 32768 || entry[6..8] != [0, 0] || first < state.sb.first_data_block || first.checked_add(len).is_none_or(|end| end > state.sb.blocks_count_lo) { return; }
-				if ranges.iter().any(|range| first < range.end && range.start < first + len) { return; }
+				if len == 0
+					|| len > 32768
+					|| entry[6..8] != [0, 0]
+					|| first < state.sb.first_data_block
+					|| first
+						.checked_add(len)
+						.is_none_or(|end| end > state.sb.blocks_count_lo)
+				{
+					return;
+				}
+				if ranges
+					.iter()
+					.any(|range| first < range.end && range.start < first + len)
+				{
+					return;
+				}
 				count += len;
 				ranges.push(first..first + len);
 			}
-			if count * state.sb.sectors_per_block() as u32 != inode.blocks { return; }
+			if count * state.sb.sectors_per_block() as u32 != inode.blocks {
+				return;
+			}
 			inode.size = 0;
 			inode.blocks = 0;
 			inode.block = [0; 15];
 			inode.write(state.dev, &state.sb, &state.bgdt);
 			for range in ranges {
-				for block in range { bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block); }
+				for block in range {
+					bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block);
+				}
 			}
 			reply.data[0] = 0;
 		}
@@ -334,44 +363,77 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			reply.data[0] = 1; /* failure by default */
 			state.journal.begin_transaction(state.dev);
 
-			if d.len() < 9 { reply.len = 1; return; }
+			if d.len() < 9 {
+				reply.len = 1;
+				return;
+			}
 			let src_ino = u32::from_le_bytes(d[..4].try_into().unwrap());
 			let tgt_dir_ino = u32::from_le_bytes(d[4..8].try_into().unwrap());
 			let tgt_nlen = d[8] as usize;
-			if tgt_nlen > 112 || 9 + tgt_nlen > d.len() { reply.len = 1; return; }
+			if tgt_nlen > 112 || 9 + tgt_nlen > d.len() {
+				reply.len = 1;
+				return;
+			}
 			let tgt_name = match core::str::from_utf8(&d[9..9 + tgt_nlen]) {
 				Ok(s) => s,
-				Err(_) => { reply.len = 1; return; }
+				Err(_) => {
+					reply.len = 1;
+					return;
+				}
 			};
 
 			/* Read the source inode (the file being linked to) */
 			let mut target_inode = match Inode::read(state.dev, &state.sb, &state.bgdt, src_ino) {
 				Some(i) => i,
-				None => { reply.len = 1; return; }
+				None => {
+					reply.len = 1;
+					return;
+				}
 			};
 
 			/* Validate: must be a regular file, not a directory */
-			if !target_inode.is_file() { reply.len = 1; return; }
+			if !target_inode.is_file() {
+				reply.len = 1;
+				return;
+			}
 
 			/* Read target directory */
 			let mut tgt_dir = match Inode::read(state.dev, &state.sb, &state.bgdt, tgt_dir_ino) {
 				Some(i) => i,
-				None => { reply.len = 1; return; }
+				None => {
+					reply.len = 1;
+					return;
+				}
 			};
 
 			/* Validate: target must be a directory */
-			if !tgt_dir.is_dir() { reply.len = 1; return; }
+			if !tgt_dir.is_dir() {
+				reply.len = 1;
+				return;
+			}
 
 			/* Check: target name must not already exist */
 			if dir::lookup_in_dir(state.dev, &state.sb, &state.bgdt, &tgt_dir, tgt_name).is_some() {
-				reply.len = 1; return;
+				reply.len = 1;
+				return;
 			}
 
 			/* Check: links_count below limit */
-			if target_inode.links_count >= 65000 { reply.len = 1; return; }
+			if target_inode.links_count >= 65000 {
+				reply.len = 1;
+				return;
+			}
 
 			/* Create new directory entry in target directory */
-			dir::add_entry(state.dev, &mut state.sb, &mut state.bgdt, &mut tgt_dir, tgt_name, src_ino, 1);
+			dir::add_entry(
+				state.dev,
+				&mut state.sb,
+				&mut state.bgdt,
+				&mut tgt_dir,
+				tgt_name,
+				src_ino,
+				1,
+			);
 
 			/* Increment links_count and write inode */
 			target_inode.links_count += 1;
@@ -403,11 +465,20 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 					return;
 				}
 			};
-			let all = dir::readdir(state.dev, &state.sb, &state.bgdt, &inode);
-			let slice = if skip < all.len() { &all[skip..] } else { &[] };
+			/* Paged read: only one page's worth of entries is ever built,
+			 * so the bump heap survives a listing of a large directory. */
+			const PAGE_LIMIT: usize = 8;
+			let page = dir::readdir_page(
+				state.dev,
+				&state.sb,
+				&state.bgdt,
+				&inode,
+				skip as u16,
+				PAGE_LIMIT,
+			);
 			let mut out_off = 1usize;
 			let mut count = 0u8;
-			for (name, ftype) in slice {
+			for (name, ftype) in &page {
 				let nb = name.as_bytes();
 				let nlen = nb.len();
 				if out_off + 6 + nlen > IPC_MAX_DATA {
@@ -496,17 +567,6 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			);
 			child.write(state.dev, &state.sb, &state.bgdt);
 
-			/* Create HTree index for the new directory */
-			let mut child_for_htree =
-				Inode::read(state.dev, &state.sb, &state.bgdt, child_ino).unwrap();
-			let _ = fs::ext4::htree::create_htree_index(
-				state.dev,
-				&mut state.sb,
-				&mut state.bgdt,
-				&mut child_for_htree,
-			);
-			child_for_htree.write(state.dev, &state.sb, &state.bgdt);
-
 			let mut parent = match Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino) {
 				Some(i) => i,
 				None => {
@@ -529,7 +589,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 
 			/* Buffer modified inodes for journaling */
 			let mut child_buf = alloc::vec![0u8; bsz];
-			child_for_htree.serialize(&mut child_buf);
+			child.serialize(&mut child_buf);
 			state.journal.journal_write(child_ino, child_buf);
 			let mut parent_buf = alloc::vec![0u8; bsz];
 			parent.serialize(&mut parent_buf);
@@ -659,8 +719,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			if last_link {
 				bitmap_alloc::free_inode(state.dev, &mut state.sb, &mut state.bgdt, child_ino);
 			}
-			let mut parent2 =
-				Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino).unwrap();
+			let mut parent2 = Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino).unwrap();
 			dir::remove_entry(state.dev, &state.sb, &state.bgdt, &parent2, name);
 
 			/* Buffer modified inodes for journaling */
@@ -732,15 +791,31 @@ fn volume(dev: &FdBlockDev) -> Option<State<'_>> {
 	}
 	let bgdt = BgDescTable::read(dev, &sb);
 	let journal = Journal::new(sb.block_size() as u32, 0, 0);
-	Some(State { dev, sb, bgdt, journal })
+	Some(State {
+		dev,
+		sb,
+		bgdt,
+		journal,
+	})
 }
 
 extern "C" fn main(rsp: usize) -> ! {
 	unsafe { ulib::capture_args(rsp) };
-	let dev = FdBlockDev { cap: EXT4_DEVICE_CAP };
+	let dev = FdBlockDev {
+		cap: EXT4_DEVICE_CAP,
+	};
 	let mut state = volume(&dev).unwrap_or_else(|| ulib::exit(2));
-	let data_dev = FdBlockDev { cap: ulib::CapabilityRef { slot: 6, generation: 1 } };
-	let mut data = if ulib::argc() > 2 { volume(&data_dev) } else { None };
+	let data_dev = FdBlockDev {
+		cap: ulib::CapabilityRef {
+			slot: 6,
+			generation: 1,
+		},
+	};
+	let mut data = if ulib::argc() > 2 {
+		volume(&data_dev)
+	} else {
+		None
+	};
 	/* Requests borrow state and return inline bytes. Reuse their scratch
 	 * allocations after each reply, retaining the superblock and BGDT. */
 	let scratch = HEAP_POS.load(Ordering::Relaxed);
@@ -761,8 +836,11 @@ extern "C" fn main(rsp: usize) -> ! {
 					resp.id = proto::MSG_PONG;
 					resp.data[0] = u8::from(data.is_some());
 				}
-				proto::MSG_LOOKUP | proto::MSG_READ | proto::MSG_STAT |
-				proto::MSG_SIZE | proto::MSG_READDIR => handle(&mut state, &req, &mut resp),
+				proto::MSG_LOOKUP
+				| proto::MSG_READ
+				| proto::MSG_STAT
+				| proto::MSG_SIZE
+				| proto::MSG_READDIR => handle(&mut state, &req, &mut resp),
 				_ => resp.id = u64::MAX,
 			}
 		}
