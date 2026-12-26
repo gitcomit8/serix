@@ -20,6 +20,12 @@ payload/stage/
 # Boot smoke test output (scripts/boot-smoke.sh)
 boot-smoke.log
 boot-smoke.log.qemu
+boot-smoke-*.log
+boot-smoke-*.log.qemu
+smoke-*.log
+
+# Python bytecode
+__pycache__/
 
 # Tool state (Claude Code, Remember MCP, RTK)
 .rtk/
