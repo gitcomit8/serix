@@ -15,7 +15,7 @@ DATA = Path("data.img")
 
 
 @contextmanager
-def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False):
+def guest(work, disks, cpus=4, iso="serix.iso", *, persistent=False, power_cycle=False):
     log = work / "serial"
     log.write_text("")
     monitor = work / "monitor"
@@ -25,8 +25,9 @@ def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False):
            "-serial", f"file:{log}", "-monitor", f"unix:{monitor},server,nowait"]
     if power_cycle:
         cmd.remove("-no-reboot")
+    snapshot = "off" if persistent else "on"
     for i, disk in enumerate(disks):
-        cmd += ["-drive", f"file={disk},if=none,format=raw,id=d{i},snapshot=on",
+        cmd += ["-drive", f"file={disk},if=none,format=raw,id=d{i},snapshot={snapshot}",
                 "-device", f"virtio-blk-pci,drive=d{i},disable-legacy=on"]
     proc = subprocess.Popen(cmd)
 
@@ -62,7 +63,7 @@ def monitor_reply(mon):
 
 
 def keyboard(mon, line):
-    special = {".": "dot", " ": "spc", "/": "slash", "-": "minus", "\n": "ret",
+    special = {".": "dot", "_": "shift-minus", " ": "spc", "/": "slash", "-": "minus", "\n": "ret",
                "$": "shift-4", "?": "shift-slash", "|": "shift-backslash", ">": "shift-dot"}
     for char in line + "\n":
         key = special.get(char, "shift-" + char.lower() if char.isupper() else char)
