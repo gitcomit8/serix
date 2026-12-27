@@ -11,6 +11,12 @@ commands, results and known failures before marking a milestone complete.
 
 ## Where to start
 
+The development branch supports fork, exec, shared-address-space clone and join, and
+timer-based sleep. Init starts services under `/system/services` and supervises the external
+rsh shell. On a compatible named data volume, init provisions persistent home directories
+and clears temporary files on startup. See the [filesystem hierarchy](FHS.md).
+
+
 **Milestone 1 is in progress.** The first task is to force a missing NVMe completion in
 QEMU. Use two independent controllers and disposable disk images. Hold one completion
 past the driver's deadline, check that the affected device rejects new work, and read back the other disk before and

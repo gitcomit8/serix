@@ -5,6 +5,7 @@ use core::arch::asm;
 pub mod fmt;
 pub mod heap;
 pub mod io;
+pub mod paths;
 
 /*
  * Serix System Call Numbers
@@ -18,6 +19,10 @@ const SYS_GETPID: usize = 2;
 const SYS_GETPPID: usize = 3;
 const SYS_SPAWN: usize = 4;
 const SYS_WAIT: usize = 5;
+const SYS_EXEC: usize = 6;
+const SYS_CLOCK_TICKS: usize = 7;
+const SYS_SLEEP_TICKS: usize = 8;
+const SYS_FORK: usize = 9;
 
 const SYS_OPEN: usize = 10;
 const SYS_CLOSE: usize = 11;
@@ -31,6 +36,8 @@ const SYS_OPENDIR: usize = 19;
 const SYS_READDIR: usize = 24;
 const SYS_OPEN_OUTPUT: usize = 25;
 const SYS_GRANT: usize = 36;
+const SYS_SIGNAL: usize = 37;
+const SYS_CLONE: usize = 38;
 const SYS_GETDENTS: usize = 18;
 
 const SYS_MKDIR: usize = 20;
@@ -506,6 +513,20 @@ pub fn file_read(parent_cap: CapabilityRef, path: &str, buf: &mut [u8]) -> isize
 }
 
 /* serix_getpid - Return the calling task's ID */
+/* Request default termination for a locally runnable or timer-sleeping child. */
+pub fn serix_signal(cap: CapabilityRef, pid: u64, signal: u8) -> i64 {
+	unsafe { syscall4(SYS_SIGNAL, cap.slot, cap.generation as usize, pid as usize, signal as usize) as i64 }
+}
+
+pub fn serix_clock_ticks() -> u64 {
+	unsafe { syscall0(SYS_CLOCK_TICKS) as u64 }
+}
+
+/* Sleep for at least the requested number of uncalibrated BSP ticks. */
+pub fn serix_sleep_ticks(ticks: u64) -> i64 {
+	unsafe { syscall1(SYS_SLEEP_TICKS, ticks as usize) as i64 }
+}
+
 pub fn serix_getpid() -> u64 {
 	unsafe { syscall0(SYS_GETPID) as u64 }
 }
@@ -527,6 +548,7 @@ pub fn serix_spawn(path: &str) -> i64 {
 
 /* Mount flags accepted by serix_mount() */
 pub const MOUNT_RDONLY: u64 = 1;
+pub const MOUNT_BIND: u64 = 2;
 
 /*
  * MountRequest - Arguments passed by pointer to SYS_MOUNT
@@ -545,9 +567,9 @@ pub struct MountRequest {
 /*
  * serix_mount - Mount the filesystem on a block device at a mount point
  * @cap:     Capability carrying PLATFORM_ADMIN
- * @dev:     Device path, e.g. "/dev/sda1"
+ * @dev:     Device path, or existing directory for MOUNT_BIND
  * @target:  Absolute mount point, e.g. "/mnt"
- * @flags:   MOUNT_RDONLY or 0
+ * @flags:   MOUNT_RDONLY, MOUNT_BIND, or 0
  *
  * Return: 0 on success, negative errno on failure
  */
@@ -623,14 +645,53 @@ pub fn arg(index: usize) -> Option<&'static [u8]> {
 	if rsp == 0 || index >= argc() {
 		return None;
 	}
-	unsafe {
-		let ptr = *((rsp + 8 + index * 8) as *const u64) as *const u8;
-		let mut len = 0usize;
-		while len < 4096 && *ptr.add(len) != 0 {
-			len += 1;
-		}
-		Some(core::slice::from_raw_parts(ptr, len))
+	unsafe { startup_string(*((rsp + 8 + index * 8) as *const usize)) }
+}
+
+/* Borrow a NUL-terminated string from the kernel's bounded startup block. */
+unsafe fn startup_string(address: usize) -> Option<&'static [u8]> {
+	if address == 0 {
+		return None;
 	}
+	let ptr = address as *const u8;
+	for len in 0..8192 {
+		if unsafe { *ptr.add(len) } == 0 {
+			return Some(unsafe { core::slice::from_raw_parts(ptr, len) });
+		}
+	}
+	None
+}
+
+/* env - Read one environment entry from the initial stack. */
+pub fn env(index: usize) -> Option<&'static [u8]> {
+	let rsp = ARGS_RSP.load(core::sync::atomic::Ordering::Relaxed);
+	if rsp == 0 || index >= 64 {
+		return None;
+	}
+	let entries = (rsp as *const usize).wrapping_add(argc() + 2);
+	for i in 0..=index {
+		let address = unsafe { *entries.add(i) };
+		if address == 0 {
+			return None;
+		}
+		if i == index {
+			return unsafe { startup_string(address) };
+		}
+	}
+	None
+}
+
+/* getenv - Read a named value from the initial environment. */
+pub fn getenv(name: &str) -> Option<&'static str> {
+	for index in 0..64 {
+		let entry = core::str::from_utf8(env(index)?).ok()?;
+		if let Some((key, value)) = entry.split_once('=') {
+			if key == name {
+				return Some(value);
+			}
+		}
+	}
+	None
 }
 
 /*
@@ -672,17 +733,93 @@ pub fn spawn_at(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str]) ->
 	spawn_at_with_stdio(dir, path, argv, envp, [None; 3])
 }
 
-pub fn spawn_at_with_stdio(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str], streams: [Option<CapabilityRef>; 3]) -> i64 {
-	if argv.len() > 16 || envp.len() > 16 {
+pub fn spawn_at_with_stdio(
+	dir: CapabilityRef,
+	path: &str,
+	argv: &[&str],
+	envp: &[&str],
+	streams: [Option<CapabilityRef>; 3],
+) -> i64 {
+	spawn_at_with_files(dir, path, argv, envp, streams, &[])
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct InheritFile {
+	pub source: u64,
+	pub slot: u64,
+	pub rights: u64,
+}
+impl InheritFile {
+	pub fn new(cap: CapabilityRef, slot: u64, rights: u32) -> Self {
+		Self {
+			source: ((cap.generation as u64) << 32) | cap.slot as u64,
+			slot,
+			rights: rights as u64,
+		}
+	}
+}
+
+/* Explicit fork grant: retain the source token with attenuated rights in the child. */
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ForkGrant { token: u64, rights: u64 }
+impl ForkGrant {
+	pub fn new(cap: CapabilityRef, rights: u32) -> Self {
+		Self { token: ((cap.generation as u64) << 32) | cap.slot as u64, rights: rights as u64 }
+	}
+}
+
+pub fn serix_fork(authority: CapabilityRef, grants: &[ForkGrant]) -> i64 {
+	if grants.len() > 16 { return -22; }
+	unsafe { syscall5(SYS_FORK, authority.slot, authority.generation as usize, grants.as_ptr() as usize, grants.len(), 0) as i64 }
+}
+
+/* Start a task in the caller's stable address space with explicit grants.
+ * The caller owns the writable, 16-byte-aligned stack until the child is joined.
+ * Entry must not return; use exit to terminate the calling task. */
+pub unsafe fn serix_clone_thread(
+	authority: CapabilityRef,
+	entry: extern "C" fn(usize) -> !,
+	arg: usize,
+	stack_base: *mut u8,
+	stack_len: usize,
+	grants: &[ForkGrant],
+) -> i64 {
+	if grants.len() > 16 { return -22; }
+	let request = [entry as usize, arg, stack_base as usize, stack_len, grants.as_ptr() as usize, grants.len()];
+	unsafe { syscall4(SYS_CLONE, authority.slot, authority.generation as usize, request.as_ptr() as usize, core::mem::size_of_val(&request)) as i64 }
+}
+
+/* Replace this process with an executable from a delegated directory. */
+pub fn exec_at(dir: CapabilityRef, path: &str, argv: &[&str], envp: &[&str]) -> i64 {
+	if argv.len() > 16 || envp.len() > 16 { return -22; }
+	let args = descriptors(argv);
+	let env = descriptors(envp);
+	let req = [path.as_ptr() as usize, path.len(), args.as_ptr() as usize, argv.len(), env.as_ptr() as usize, envp.len()];
+	unsafe { syscall4(SYS_EXEC, dir.slot, dir.generation as usize, req.as_ptr() as usize, core::mem::size_of_val(&req)) as i64 }
+}
+
+fn descriptors(strings: &[&str]) -> [[usize; 2]; 16] {
+	let mut out = [[0; 2]; 16];
+	for (entry, s) in out.iter_mut().zip(strings) {
+		*entry = [s.as_ptr() as usize, s.len()];
+	}
+	out
+}
+
+pub fn spawn_at_with_files(
+	dir: CapabilityRef,
+	path: &str,
+	argv: &[&str],
+	envp: &[&str],
+	streams: [Option<CapabilityRef>; 3],
+	files: &[InheritFile],
+) -> i64 {
+	if argv.len() > 16 || envp.len() > 16 || files.len() > 16 {
 		return -22;
 	}
-	fn descriptors(strings: &[&str]) -> [[usize; 2]; 16] {
-		let mut out = [[0; 2]; 16];
-		for (entry, s) in out.iter_mut().zip(strings) {
-			*entry = [s.as_ptr() as usize, s.len()];
-		}
-		out
-	}
+
 	let args = descriptors(argv);
 	let env = descriptors(envp);
 	let token = |cap: CapabilityRef| ((cap.generation as usize) << 32) | cap.slot;
@@ -693,7 +830,11 @@ pub fn spawn_at_with_stdio(dir: CapabilityRef, path: &str, argv: &[&str], envp: 
 		argv.len(),
 		env.as_ptr() as usize,
 		envp.len(),
-		token(streams[0].unwrap_or(STDIN_CAP)), token(streams[1].unwrap_or(STDOUT_CAP)), token(streams[2].unwrap_or(STDERR_CAP)),
+		token(streams[0].unwrap_or(STDIN_CAP)),
+		token(streams[1].unwrap_or(STDOUT_CAP)),
+		token(streams[2].unwrap_or(STDERR_CAP)),
+		files.as_ptr() as usize,
+		files.len(),
 	];
 	unsafe {
 		syscall4(
@@ -701,7 +842,11 @@ pub fn spawn_at_with_stdio(dir: CapabilityRef, path: &str, argv: &[&str], envp: 
 			dir.slot,
 			dir.generation as usize,
 			req.as_ptr() as usize,
-			core::mem::size_of_val(&req),
+			if files.is_empty() {
+				72
+			} else {
+				core::mem::size_of_val(&req)
+			},
 		) as i64
 	}
 }
@@ -793,13 +938,22 @@ pub fn spawn_at_with_stdio_fds(
  * Return: (child_pid, exit_status) on success
  */
 pub fn serix_wait(pid: i64) -> (i64, i32) {
+	wait_with_options(pid, 0)
+}
+
+/* Poll a child: zero means it exists but has not exited, negative means error. */
+pub fn serix_wait_nohang(pid: i64) -> (i64, i32) {
+	wait_with_options(pid, 1)
+}
+
+fn wait_with_options(pid: i64, options: usize) -> (i64, i32) {
 	let mut status: i32 = 0;
 	let ret = unsafe {
 		syscall5(
 			SYS_WAIT, ROOT_CAP.slot, ROOT_CAP.generation as usize,
 			pid as usize,
 			&mut status as *mut i32 as usize,
-			0,
+			options,
 		) as i64
 	};
 	(ret, status)

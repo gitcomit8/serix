@@ -22,8 +22,12 @@ For protected calls the arguments listed below follow the two capability words. 
 | 1 | YIELD | — | yield, returns 0 |
 | 2 | GETPID | — | current task ID |
 | 3 | GETPPID | — | parent task ID |
-| 4 | SPAWN | SPAWN | request pointer, 48-byte legacy, 72-byte stream-mapping or 96-byte descriptor-mapping size; child PID or error |
+| 4 | SPAWN | SPAWN | request pointer, 48-byte legacy, 72-byte stream 88-byte descriptor-mapping or 96-byte token-result size; child PID |
 | 5 | WAIT | WAIT | PID (-1 for any), status pointer (or null), options (0/1); child PID or 0 |
+| 6 | EXEC | SPAWN | 48-byte path/argv/envp request; replaces current image on success |
+| 7 | CLOCK_TICKS | — | raw monotonic BSP tick count |
+| 8 | SLEEP_TICKS | — | relative ticks in RDI; returns 0 after deadline |
+| 9 | FORK | SPAWN | grant array pointer, count (max 16), zero flags; child PID or 0 in child |
 | 10 | OPEN | LOOKUP | path pointer, length; token |
 | 11 | CLOSE | live capability | close file slot, 0 |
 | 12 | READ | READ | buffer pointer, length; bytes read |
@@ -40,7 +44,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 23 | FORMAT | PLATFORM_ADMIN | device path pointer, length, block size; filesystem format |
 | 24 | READDIR | READ | buffer pointer, length; same format as GETDENTS |
 | 25 | OPEN_OUTPUT | CREATE_OUTPUT | child name pointer, length, flags (0 truncate/create, 1 append/create); output handle |
-| 26 | LINK | METADATA (two) | source file cap slot/gen, target dir cap slot/gen, NUL-terminated name pointer; 0 |
+| 26 | LINK | METADATA | Source file token, destination directory token and NUL-terminated leaf name. Both handles require metadata rights. |
 | 30 | SEND | SEND (port) | message type, payload pointer, length (max 128); 0 |
 | 31 | RECV | RECV (port) | payload buffer pointer; message ID or error |
 | 32 | RECV_BLOCK | RECV (port) | full Message output pointer; 0 |
@@ -48,6 +52,8 @@ For protected calls the arguments listed below follow the two capability words. 
 | 34 | CREATE_NOTIFICATION_PORT | CONTROL | output pair pointer, mask; port ID |
 | 35 | NOTIFY | NOTIFY (port) | event bitmask; 0 |
 | 36 | GRANT | DELEGATE | child PID, reduced rights mask; child token |
+| 37 | SIGNAL | SIGNAL | child PID, 9 or 15; accepts termination request |
+| 38 | CLONE | SPAWN | 48-byte entry/argument/stack/grant request; returns child task ID |
 | 90 | MMAP | MMAP | flags, file offset, length; address (experimental) |
 | 91 | MUNMAP | MUNMAP | address in VMA; 0 (experimental) |
 | 92 | FILE_READ | READ | path pointer, length, output buffer (4096 bytes); policy file bytes |
@@ -58,19 +64,24 @@ For protected calls the arguments listed below follow the two capability words. 
 
 ## Spawn, wait and file operations
 
-Spawn takes six `u64` fields: `name_ptr`, `name_len`, `argv_ptr`, `argc`, `envp_ptr`, `envc`. Each vector entry is a pointer and length. The kernel copies UTF-8 strings, disallows interior NULs, limits count to 64 per vector and total terminated strings to 8192 bytes. `ulib::spawn_at` allows up to 16 entries per vector. Scoped launch only accepts a single valid leaf under a delegated executable directory and sets `argv[0]` to that leaf. Init can launch three bootstrap service paths using its admin grant. The staged shell is scheduled only after its two executable grants are installed.
+Spawn takes six `u64` fields: `name_ptr`, `name_len`, `argv_ptr`, `argc`, `envp_ptr`, `envc`. Each vector entry is a pointer and length. The kernel copies UTF-8 strings, disallows interior NULs, limits count to 64 per vector and total terminated strings to 8192 bytes. `ulib::spawn_at` allows up to 16 entries per vector. Programs call `ulib::capture_args(rsp)` at entry, then use `arg(index)`, `env(index)` or `getenv(name)` to read their argument and environment strings. The development shell sends `PWD` and explicitly exported variables to all external launches. PWD is a userspace path hint, and directory lookup still requires the existing capability. Scoped launch only accepts a single valid leaf under a delegated executable directory and sets `argv[0]` to that leaf. Init can launch three bootstrap service paths using its admin grant. The staged shell is scheduled only after its two executable grants are installed.
 
-`WAIT` authorizes with a waiting capability, checks parent/child identity and encodes exit status with the low 8 bits of the exit code in bits 8–15. The option 1 is nonblocking. On child reap the kernel frees that child's inactive user address space and recycles the kernel stack. Shell statuses 126 and 127 identify denied or invalid invocation and command not found, respectively.
+`WAIT` authorizes with a waiting capability, checks parent/child identity and encodes exit status with the low 8 bits of the exit code in bits 8–15. The option 1 is nonblocking and returns zero while a selected child is still running. `ulib::serix_wait_nohang(pid)` exposes this option; `serix_wait(pid)` remains blocking. On child reap the kernel frees that child's inactive user address space and recycles the kernel stack. Shell statuses 126 and 127 identify denied or invalid invocation and command not found, respectively.
 
 The per-task C-space owns file handles. `kernel/src/fd.rs::OpenFile` holds an inode and shared cursor. Duplicating within a task shares the cursor. Replacement and close invalidate old generations. `open_at` and `opendir` accept single-child lookup from non-root directory capabilities. Root lookup normalizes paths across mounts. Directory entries are aligned to 8 bytes with `u64 ino`, `u64 off`, `u16 reclen`, `u8 type`, NUL-terminated name and padding; the offset tracks the next entry index. Rewind using seek(0). Shell cwd belongs to userspace.
 
-The 72-byte spawn request appends three 64-bit parent tokens for stdin/stdout/stderr. Child streams have fixed slots/generation 1 and independent attenuated capabilities sharing the underlying cursor. Zero keeps fresh stdio; legacy 48-byte requests keep the old behavior. The 96-byte request appends a descriptor-map pointer, entry count (maximum 16) and child-token result pointer. Each 24-byte map entry has `parent_token`, `child_slot` and `rights`; `parent_token == 0` closes the child slot. Non-stdio child slots must be 6 or higher, rights are attenuated from the parent record, generations avoid the parent token generation, and child tokens are returned in the result array with 0 for close entries. Parent handles remain valid if setup fails. `ulib::spawn_at_with_stdio_fds`, `fd_inherit` and `fd_close` expose this path. Other file handles are not implicitly inherited, preventing unused pipe endpoints from surviving in children. Deep ext4 extent-tree truncation remains pending. OPEN_OUTPUT creates a new file or appends; truncation works on RAM and supported inline-extent ext4 files, and unsupported truncation fails. Use matching wrappers and verify capability rights instead of assuming POSIX file APIs.
+The 72-byte spawn request appends three 64-bit parent tokens for stdin/stdout/stderr. Child streams have fixed slots/generation 1 and independent attenuated capabilities sharing the underlying cursor. Zero keeps fresh stdio; legacy 48-byte requests keep the old behavior. The ulib wrapper defaults to inheriting parent streams. The 88-byte request appends two 64-bit words: pointer to the explicit file mapping array and entry count (at most 16). Each entry holds three 64-bit words: the source token, a unique child slot in 8–63, and a nonzero rights mask. The source must be a live inode descriptor with DUP and all requested rights. Allowed mapping rights are READ, WRITE, SEEK, DUP, LOOKUP and CREATE_OUTPUT. The child receives generation 1 at the selected startup slot, an independent attenuated capability and a shared inode and cursor. Closing either handle leaves the other usable, and subsequent reuse of the child slot rotates its generation. Explicit mappings reserve slots 0–7 for stdio and bootstrap grants. Invalid mappings fail spawn without publishing a child. Use `ulib::spawn_at_with_files` and `InheritFile` to request mappings. Only the selected handles are inherited; unused pipe endpoints can close normally. OPEN_OUTPUT creates a new file or appends; truncation works on RAM and supported inline-extent ext4 files, and unsupported truncation fails. Use matching wrappers and verify capability rights instead of assuming POSIX file APIs.
+
+The 96-byte SPAWN request adds a writable child-token array pointer to the 88-byte layout.
+Use `spawn_at_with_stdio_fds` with up to 16 `fd_inherit` or `fd_close` entries.
+Inherited handles share the open cursor and can request fewer rights. Read the returned
+tokens before addressing the mapped slots.
 
 ## IPC and mount ABI
 
 `ipc_types::Message` is `#[repr(C)]` with three `u64` fields (`sender_id`, `id`, `len`) followed by 128 data bytes. Blocking receive copies the full structure (152 bytes). Nonblocking receive copies the payload and returns the message ID. Send enqueues or returns a queue-full error; it does not wait for the receiver to process the message. Kernel-only IPC paths are trusted internal operations. Port creation uses CONTROL authority. Notification ports aggregate event masks. Kernel `ext4d` and policy messages have their own operation layouts in `fs/src/ext4/ipc.rs` and `kernel/src/les_bridge.rs`.
 
-`MountRequest` contains five aligned `u64` fields: `dev_ptr`, `dev_len`, `target_ptr`, `target_len`, `flags`. `MS_RDONLY=1` selects a read-only mount. Mount returns 0 on success using existing admin authority; a new mount-capability return ABI is pending. Init uses this to replace `/` and preserve independent RAM mounts.
+`MountRequest` contains five aligned `u64` fields: `dev_ptr`, `dev_len`, `target_ptr`, `target_len`, `flags`. `MS_RDONLY=1` selects a read-only mount. `MOUNT_BIND=2` selects an existing directory as the source, retaining any read-only restriction on the source. Mount returns 0 on success using existing admin authority; a new mount-capability return ABI is pending. Init uses this to replace `/` and preserve independent RAM mounts.
 
 Power requires a separate POWER right. Shutdown currently implements QEMU Q35 S5 only. Reset uses a compatible byte I/O FADT reset register. Read-only mounts, scoped grants and rejection of ordinary children attempting admin calls are covered by the smoke probe.
 

@@ -422,6 +422,7 @@ impl Superblock {
 			first_ino: layout.first_ino,
 			feature_incompat: INCOMPAT_EXTENTS,
 			feature_compat: 0,
+			feature_ro_compat: 0,
 			journal_inum: 0,
 			desc_size: 32,
 			hash_seed: [0; 4],

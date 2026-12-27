@@ -29,6 +29,7 @@ fn selected_data_device() -> Option<alloc::string::String> {
 				return Some(alloc::string::String::from(path));
 			}
 			serial_println!("[boot] rejecting invalid serix.data value");
+			return Some(alloc::string::String::new());
 		}
 	}
 	None
@@ -62,7 +63,7 @@ pub fn init_scheduler() {
 		graphics::kprintln!("Boot: scanning for init payload ({}/3)", attempt);
 		match boot_payload() {
 			Ok(pid) => {
-				serial_println!("[boot] /sbin/init pid={}", pid);
+				serial_println!("[boot] /system/services/init pid={}", pid);
 				return;
 			}
 			Err(reason) => {
@@ -81,13 +82,27 @@ pub fn init_scheduler() {
 	crate::kshell::spawn_kshell().expect("recovery shell");
 }
 
+/* Schedule a low-priority kernel task so blocking the last user task is safe. */
+pub fn spawn_idle() {
+	let stack = memory::kstack::alloc_kernel_stack(64 * 1024).expect("idle stack");
+	let idle = task::TaskCB::new("idle", idle_task, stack, task::SchedClass::Batch);
+	task::scheduler::enqueue_task(Arc::new(spin::Mutex::new(idle)));
+}
+
+unsafe extern "C" fn idle_task() -> ! {
+	loop {
+		crate::process::reap_exited();
+		x86_64::instructions::interrupts::enable_and_hlt();
+	}
+}
+
 /* boot_payload - Probe private read-only mounts, dropping rejected roots. */
 fn boot_payload() -> Result<u64, &'static str> {
 	use fs::FsDriver;
 	use vfs::INode;
 	let mut reason = "no ext2 partition with /SERIX.MRK";
 	let partitions = super::filesystem::expose_block_devices();
-	for (disk, path) in &partitions {
+	for (disk, path, _) in &partitions {
 		if disk != super::filesystem::LIVE_DISK {
 			continue;
 		}
@@ -110,7 +125,8 @@ fn boot_payload() -> Result<u64, &'static str> {
 		serial_println!("[boot] {} /SERIX.MRK", path);
 		let valid = |name| {
 			let mut magic = [0; 4];
-			root.lookup("sbin")
+			root.lookup("system")
+				.and_then(|dir| dir.lookup("services"))
 				.and_then(|dir| dir.lookup(name))
 				.is_some_and(|file| {
 					file.metadata() == vfs::FileType::File
@@ -119,24 +135,40 @@ fn boot_payload() -> Result<u64, &'static str> {
 				})
 		};
 		if !valid("init") {
-			reason = "missing or invalid /sbin/init";
+			reason = "missing or invalid /system/services/init";
 			continue;
 		}
 		if !valid("ext4d") {
-			reason = "missing or invalid /sbin/ext4d";
+			reason = "missing or invalid /system/services/ext4d";
 			continue;
 		}
 		let previous = vfs::lookup_path("/").unwrap();
 		vfs::mount_with_flags("/", root, true);
 
-		let mut args = alloc::vec!["/sbin/init", disk.as_str()];
-		/* Mount only an explicitly selected data device; never probe other disks. */
+		let mut args = alloc::vec!["/system/services/init", disk.as_str()];
+		/* Only explicitly selected volumes may trigger journal writes. Keep automatic
+		 * provisioning confined to opt-in, named, journal-free fixtures. */
 		let selected = selected_data_device();
-		if let Some(ref path) = selected {
-			serial_println!("[boot] selected data device {}", path);
-			args.push(path.as_str());
+		if let Some((_, candidate, named)) = partitions.iter().find(|(parent, path, named)| {
+			if parent == disk { return false; }
+			if let Some(ref path_arg) = selected {
+				return path == path_arg;
+			}
+			if !named { return false; }
+			fs::lookup_block_device(path)
+				.and_then(|dev| fs::ext4::Superblock::read(&*dev))
+				.is_some_and(|sb| sb.supports_live_mount())
+		}) {
+			args.push(candidate.as_str());
+			if *named && fs::lookup_block_device(candidate)
+				.and_then(|dev| fs::ext4::Superblock::read(&*dev))
+				.is_some_and(|sb| sb.supports_live_mount())
+			{
+				args.push("--provision-data");
+			}
 		}
-		match crate::process::spawn_user_process_args("/sbin/init", 0, &args, &[]) {
+
+		match crate::process::spawn_user_process_args("/system/services/init", 0, &args, &[]) {
 			Ok(pid) => return Ok(pid),
 			Err(err) => {
 				vfs::mount("/", previous);

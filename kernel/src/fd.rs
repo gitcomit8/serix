@@ -35,6 +35,17 @@ pub struct OpenFile {
 	pub cap_id: Option<capability::types::CapabilityId>,
 }
 
+impl OpenFile {
+	/* A shared cursor may be held across blocking filesystem IPC. Yield
+	 * while waiting so its owner can resume on this same CPU. */
+	pub fn lock_offset(&self) -> spin::MutexGuard<'_, usize> {
+		loop {
+			if let Some(offset) = self.offset.try_lock() { return offset; }
+			task::task_yield();
+		}
+	}
+}
+
 /*
  * FD_TABLE - Global file descriptor table keyed by (task_id, fd)
  */
@@ -121,7 +132,7 @@ pub fn close(tid: u64, slot: u64) -> bool {
 
 pub fn seek(tid: u64, slot: u64, offset: usize) -> bool {
 	get(tid, slot).is_some_and(|f| {
-		*f.offset.lock() = offset;
+		*f.lock_offset() = offset;
 		true
 	})
 }
@@ -380,5 +391,63 @@ pub fn inherit_stdio(
 		);
 		store.remove(old);
 	}
+	Ok(())
+}
+
+/* Selected non-stdio inheritance preserves cursors and creates new attenuated records. */
+pub struct InheritedFile {
+	pub slot: usize,
+	pub file: Arc<OpenFile>,
+	pub record: capability::CapabilityRecord,
+	pub rights: Rights,
+}
+
+pub fn inherit_files(child: &task::TaskCB, files: &[InheritedFile]) -> Result<(), &'static str> {
+	let mut space = child.cspace.lock();
+	let store = global_cap_store().lock();
+	for mapping in files {
+		let live = store.lookup(mapping.record.id).ok_or("descriptor closed")?;
+		if live.revoked || live.is_expired(apic::timer::ticks()) {
+			return Err("descriptor authority expired");
+		}
+		let derived = store
+			.delegate(&live, mapping.rights, 0)
+			.map_err(|_| "descriptor rights")?;
+		if space.insert_initial_at(mapping.slot, derived.id).is_none() {
+			store.remove(derived.id);
+			return Err("descriptor target unavailable");
+		}
+		FD_TABLE.lock().insert(
+			(child.id.0, mapping.slot as u64),
+			Arc::new(OpenFile {
+				inode: mapping.file.inode.clone(),
+				offset: mapping.file.offset.clone(),
+				cap_id: Some(derived.id),
+			}),
+		);
+	}
+	Ok(())
+}
+
+/* Install an independently derived fork descriptor with the same slot and cursor. */
+pub fn inherit_fork_file(
+	parent: &task::TaskCB,
+	child: &task::TaskCB,
+	reference: capability::CapabilityRef,
+	rights: Rights,
+) -> Result<(), &'static str> {
+	let id = parent.cspace.lock().resolve(reference).map_err(|_| "stale fork grant")?;
+	let file = get(parent.id.0, reference.slot() as u64).ok_or("missing fork file")?;
+	if file.cap_id != Some(id) { return Err("fork file identity"); }
+	let mut space = child.cspace.lock();
+	let store = global_cap_store().lock();
+	let record = store.delegate_checked(id, rights, 0, apic::timer::ticks()).map_err(|_| "fork rights")?;
+	if space.install_fork(reference, record.id).is_none() {
+		store.remove(record.id);
+		return Err("duplicate fork grant");
+	}
+	FD_TABLE.lock().insert((child.id.0, reference.slot() as u64), Arc::new(OpenFile {
+		inode: file.inode.clone(), offset: file.offset.clone(), cap_id: Some(record.id),
+	}));
 	Ok(())
 }

@@ -5,6 +5,19 @@ use ulib::*;
 /* execute - Keep the previous cwd alive until the new directory opens. */
 pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 	match command {
+		"start" => start(args, state),
+		"jobs" if args.is_empty() => {
+			state.jobs.list();
+			0
+		}
+		"wait" => state.jobs.wait(args),
+		"kill" => kill(args),
+		"processcheck" if args.is_empty() => { crate::processcheck(); 0 }
+		"threadcheck" if args.is_empty() => { crate::threadcheck(); 0 }
+		"jobs" => {
+			println!("usage: jobs");
+			2
+		}
 		"shutdown" | "reboot" => {
 			if !args.is_empty() {
 				println!("usage: {}", command);
@@ -50,6 +63,7 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 				state.cwd.0.close();
 				state.cwd = dir;
 				state.path = full;
+				state.set_variable("PWD".into(), state.path.clone());
 				0
 			} else {
 				let result = list(dir, ino);
@@ -61,30 +75,166 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 			let Some(path) = normalize(&state.path, &args[0]) else {
 				return 1;
 			};
-			run("cat", &[path])
+			run("cat", &[path], state)
 		}
-		"run" if !args.is_empty() => run(&args[0], &args[1..]),
-		_ => run(command, args),
+		"run" if !args.is_empty() => run(&args[0], &args[1..], state),
+		"exec" => exec(args, state),
+		"fork" => fork(args, state),
+		"export" | "unset" => {
+			if args.is_empty() && command == "export" {
+				for entry in state.environment() {
+					println!("{}", entry);
+				}
+				return 0;
+			}
+			if args.len() != 1 {
+				println!("usage: {} NAME", command);
+				return 2;
+			}
+			let name = &args[0];
+			let valid = name
+				.as_bytes()
+				.first()
+				.is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_');
+			if !valid
+				|| !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+				|| name == "PWD"
+			{
+				println!("invalid variable name");
+				return 2;
+			}
+			if command == "unset" {
+				state.exported.remove(name);
+				state.variables.remove(name);
+			} else if !state.variables.contains_key(name) {
+				println!("variable not set");
+				return 1;
+			} else if !state.exported.contains(name) && state.exported.len() >= 15 {
+				println!("environment full");
+				return 1;
+			} else {
+				state.exported.insert(name.clone());
+			}
+			0
+		}
+		_ => run(command, args, state),
 	}
 }
 
-/* run - Search only init's two delegated directories. */
-fn run(name: &str, args: &[String]) -> i32 {
+/* Search only the executable directories delegated by init. */
+fn launch(
+	name: &str,
+	args: &[String],
+	state: &ShellState,
+	streams: [Option<CapabilityRef>; 3],
+) -> Result<i64, i32> {
 	let mut argv = alloc::vec![name];
 	argv.extend(args.iter().map(String::as_str));
+	let environment = state.environment();
+	let envp: Vec<&str> = environment.iter().map(String::as_str).collect();
 	for dir in SEARCH_DIRS {
-		let pid = spawn_at(dir, name, &argv, &[]);
+		let pid = spawn_at_with_stdio(dir, name, &argv, &envp, streams);
 		if pid > 0 {
-			let (child, status) = serix_wait(pid);
-			return if child == pid { status >> 8 } else { 1 };
+			return Ok(pid);
 		}
 		if pid != -3 {
+			println!("permission denied or invalid arguments");
+			return Err(126);
+		}
+	}
+	println!("not found");
+	Err(127)
+}
+
+/* Signal a child using the shell's explicit process authority. */
+fn kill(args: &[String]) -> i32 {
+	let Some(pid) = args.first().and_then(|value| value.parse::<u64>().ok()) else {
+		println!("usage: kill PID [9|15]"); return 2;
+	};
+	let signal = match args.get(1).map(String::as_str) {
+		None | Some("15") => 15,
+		Some("9") => 9,
+		_ => { println!("usage: kill PID [9|15]"); return 2; }
+	};
+	if args.len() > 2 { return 2; }
+	let result = serix_signal(ROOT_CAP, pid, signal);
+	if result != 0 { println!("kill failed ({})", result); return 1; }
+	0
+}
+
+/* Fork a private image with only the grants required for a subsequent exec. */
+fn fork(args: &[String], state: &ShellState) -> i32 {
+	if args.is_empty() { println!("usage: fork PROGRAM [ARGS]"); return 2; }
+	let grants = [
+		ForkGrant::new(STDIN_CAP, 1), ForkGrant::new(STDOUT_CAP, 2), ForkGrant::new(STDERR_CAP, 2),
+		ForkGrant::new(ROOT_CAP, 1 << 6), ForkGrant::new(SEARCH_DIRS[0], EXEC_RIGHTS),
+		ForkGrant::new(SEARCH_DIRS[1], EXEC_RIGHTS),
+	];
+	let pid = serix_fork(SEARCH_DIRS[0], &grants);
+	if pid == 0 { exit(exec(args, state)); }
+	if pid < 0 { println!("fork failed ({})", pid); return 1; }
+	let (child, status) = serix_wait(pid);
+	if child == pid { status >> 8 } else { 1 }
+}
+
+/* Replace the shell image on successful native exec. */
+fn exec(args: &[String], state: &ShellState) -> i32 {
+	let Some(name) = args.first() else {
+		println!("usage: exec PROGRAM [ARGS]");
+		return 2;
+	};
+	let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+	let environment = state.environment();
+	let envp: Vec<&str> = environment.iter().map(String::as_str).collect();
+	for dir in SEARCH_DIRS {
+		if exec_at(dir, name, &argv, &envp) != -3 {
 			println!("permission denied or invalid arguments");
 			return 126;
 		}
 	}
 	println!("not found");
 	127
+}
+
+fn run(name: &str, args: &[String], state: &ShellState) -> i32 {
+	let pid = match launch(name, args, state, [None; 3]) {
+		Ok(pid) => pid,
+		Err(status) => return status,
+	};
+	let (child, status) = serix_wait(pid);
+	if child == pid { status >> 8 } else { 1 }
+}
+
+/* Start a noninteractive child with EOF on stdin so it cannot steal console input. */
+fn start(args: &[String], state: &mut ShellState) -> i32 {
+	let Some(name) = args.first() else {
+		println!("usage: start PROGRAM [ARGS]");
+		return 2;
+	};
+	state.jobs.poll();
+	if state.jobs.is_full() {
+		println!("job table full; wait for completed jobs");
+		return 1;
+	}
+	let mut fds = [0; 2];
+	let mut caps = [0; 2];
+	if serix_pipe(ROOT_CAP, &mut fds, &mut caps) != 0 {
+		println!("cannot create background stdin");
+		return 1;
+	}
+	let reader = Handle::result(fds[0] as isize).unwrap();
+	let writer = Handle::result(fds[1] as isize).unwrap();
+	writer.close();
+	let result = launch(name, &args[1..], state, [Some(reader.cap()), None, None]);
+	reader.close();
+	match result {
+		Ok(pid) => {
+			state.jobs.add(pid, name.clone());
+			println!("started {} (pid {})", name, pid);
+			0
+		}
+		Err(status) => status,
+	}
 }
 
 fn list(dir: DirHandle, show_ino: bool) -> i32 {
@@ -183,6 +333,8 @@ pub fn execute_pipeline(input: &str, state: &mut ShellState) -> Option<i32> {
 		println!("empty pipeline stage");
 		return Some(2);
 	}
+	let environment = state.environment();
+	let envp: Vec<&str> = environment.iter().map(String::as_str).collect();
 	let mut output_handle = None;
 	if let Some((name, append)) = destination {
 		let Some(path) = normalize(&state.path, &name) else {
@@ -236,7 +388,7 @@ pub fn execute_pipeline(input: &str, state: &mut ShellState) -> Option<i32> {
 		let argv: Vec<&str> = cmd.iter().map(String::as_str).collect();
 		let mut pid = -3;
 		for dir in SEARCH_DIRS {
-			pid = spawn_at_with_stdio(dir, argv[0], &argv, &[], streams);
+			pid = spawn_at_with_stdio(dir, argv[0], &argv, &envp, streams);
 			if pid != -3 {
 				break;
 			}

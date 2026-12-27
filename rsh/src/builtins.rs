@@ -76,13 +76,21 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> bool {
 fn cmd_help() {
 	ulib::println!("rsh - Available commands:");
 	ulib::println!("  pwd, cd DIR, ls [-i] [DIR], cat FILE");
-	ulib::println!("  run PROGRAM [ARGS]    Execute from /bin or /usr/bin");
+	ulib::println!("  run PROGRAM [ARGS]    Execute from delegated directories");
+	ulib::println!("  exec PROGRAM [ARGS]   Replace the shell process image");
+	ulib::println!("  fork PROGRAM [ARGS]   Fork a private process, then exec");
+	ulib::println!("  start PROGRAM [ARGS], jobs, wait [PID] - Background children");
+	ulib::println!("  kill PID [9|15]       Terminate a runnable or timer-sleeping child");
+	ulib::println!("  processcheck         Verify fork and explicit descriptor inheritance");
+	ulib::println!("  threadcheck          Verify shared-address-space clone and join");
 	ulib::println!("  help              - Display this help message");
 	ulib::println!("  echo [args...]    - Echo arguments to the screen");
 	ulib::println!("  shutdown / reboot - Power off or restart Serix");
 	ulib::println!("  clear             - Clear the terminal screen");
 	ulib::println!("  exit [code]       - Exit the shell");
 	ulib::println!("  set VAR VALUE     - Set a shell variable");
+	ulib::println!("  export NAME / unset NAME - Manage child environment");
+	ulib::println!("  env, wc [FILE], true, false - External utilities");
 	ulib::println!("  get VAR           - Get the value of a shell variable");
 	ulib::println!("  if COND CMD       - Execute command if condition is true (non-empty)");
 	ulib::println!("  repeat N CMD      - Repeat a command N times");
@@ -151,6 +159,10 @@ fn cmd_set(args: &[String], state: &mut ShellState) {
 		return;
 	}
 	let var_name = args[0].clone();
+	if var_name == "PWD" {
+		ulib::println!("PWD is managed by cd");
+		return;
+	}
 	let value = args[1..].join(" ");
 	state.set_variable(var_name, value);
 }

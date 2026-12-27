@@ -7,7 +7,7 @@
 
 extern crate alloc;
 use alloc::vec::Vec;
-use hal::io::{inl, outl};
+use hal::io::{inl, outl, outw};
 
 const CONFIG_ADDRESS: u16 = 0xCF8;
 const CONFIG_DATA: u16 = 0xCFC;
@@ -226,7 +226,7 @@ impl PciDevice {
 	 * @offset: Register offset to write to
 	 * @value: Value to write
 	 *
-	 * Uses read-modify-write to preserve adjacent bytes.
+	 * Writes only the selected word, preserving adjacent status bits.
 	 */
 	unsafe fn write_u16(&self, offset: u8, value: u16) {
 		let address = 0x80000000
@@ -234,19 +234,62 @@ impl PciDevice {
 			| ((self.device as u32) << 11)
 			| ((self.function as u32) << 8)
 			| ((offset as u32) & 0xFC);
-
 		outl(CONFIG_ADDRESS, address);
-		/*
-		 * Note: This naive write might overwrite adjacent bytes if not careful.
-		 * Proper implementation requires reading, masking, and writing back 32-bit.
-		 * For the Command register (aligned), simpler logic often works but verify.
-		 * A safer way is read-modify-write on 32-bit:
-		 */
-		let current = inl(CONFIG_DATA);
-		let shift = (offset & 2) * 8;
-		let mask = 0xFFFF << shift;
-		let new_val = (current & !mask) | ((value as u32) << shift);
-		outl(CONFIG_DATA, new_val);
+		outw(CONFIG_DATA + (offset as u16 & 2), value);
+	}
+
+	/* Measure an assigned BAR with address decoding disabled, restoring it before use. */
+	pub unsafe fn memory_bar_size(&self, index: u8) -> Option<u64> {
+		let bar = self.bar_info(index)?;
+		if bar.kind == BarKind::Io || bar.base == 0 {
+			return None;
+		}
+		let offset = REG_BAR0 + index * 4;
+		let command = self.read_u16(REG_COMMAND);
+		let low = self.read_u32(offset);
+		let high = if bar.kind == BarKind::Memory64 {
+			Some(self.read_u32(offset + 4))
+		} else {
+			None
+		};
+		self.write_u16(REG_COMMAND, command & !3);
+		self.write_u32(offset, u32::MAX);
+		if high.is_some() {
+			self.write_u32(offset + 4, u32::MAX);
+		}
+		let mask = self.read_u32(offset) & !0xf;
+		let size = if let Some(saved) = high {
+			let mask = ((self.read_u32(offset + 4) as u64) << 32) | mask as u64;
+			self.write_u32(offset + 4, saved);
+			(!mask).wrapping_add(1)
+		} else {
+			(!mask).wrapping_add(1) as u64
+		};
+		self.write_u32(offset, low);
+		self.write_u16(REG_COMMAND, command);
+		(size.is_power_of_two() && bar.base % size == 0).then_some(size)
+	}
+
+	unsafe fn write_u32(&self, offset: u8, value: u32) {
+		let address = 0x80000000
+			| ((self.bus as u32) << 16)
+			| ((self.device as u32) << 11)
+			| ((self.function as u32) << 8)
+			| ((offset as u32) & 0xFC);
+		outl(CONFIG_ADDRESS, address);
+		outl(CONFIG_DATA, value);
+	}
+
+	/* Use polled events without raising PCI INTx. */
+	pub unsafe fn enable_polled_dma(&self) {
+		let cmd = self.read_u16(REG_COMMAND);
+		self.write_u16(REG_COMMAND, cmd | 0x406);
+	}
+
+	/* Enable MMIO decoding while firmware ownership is being transferred. */
+	pub unsafe fn enable_memory_space(&self) {
+		let cmd = self.read_u16(REG_COMMAND);
+		self.write_u16(REG_COMMAND, cmd | 2);
 	}
 
 	/*

@@ -24,6 +24,8 @@ static mut TICKS: u64 = 0;
    Wrapping add is intentional - overflow is harmless here
 */
 static TICK_COUNT: AtomicU64 = AtomicU64::new(0);
+/* Native monotonic clock uses BSP interrupts only, regardless of CPU count. */
+static BSP_TICKS: AtomicU64 = AtomicU64::new(0);
 
 /*
  * DIAGNOSTICS_PAUSE_SCHED - Suppresses task::schedule() in the timer handler.
@@ -74,11 +76,18 @@ extern "x86-interrupt" fn timer_interrupt(_stack_frame: InterruptStackFrame) {
  */
 
 pub extern "x86-interrupt" fn timer_interrupt_handler(
-	_stack_frame: InterruptStackFrame
+	stack_frame: InterruptStackFrame
 ) {
 	let ticks = TICK_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-	let should_schedule = ticks % TIME_SLICE_TICKS == 0
-		&& !DIAGNOSTICS_PAUSE_SCHED.load(Ordering::Relaxed);
+	let cpu = task::scheduler::current_cpu_id();
+	if cpu == 0 {
+		BSP_TICKS.fetch_add(1, Ordering::Relaxed);
+	}
+	let scheduling = !DIAGNOSTICS_PAUSE_SCHED.load(Ordering::Relaxed);
+	if scheduling {
+		task::scheduler::wake_sleepers(cpu, monotonic_ticks());
+	}
+	let should_schedule = ticks % TIME_SLICE_TICKS == 0 && scheduling;
 
 	if should_schedule {
 		/* Update virtual runtime before switching tasks. */
@@ -95,6 +104,13 @@ pub extern "x86-interrupt" fn timer_interrupt_handler(
      */
 	unsafe {
 		send_eoi();
+	}
+
+	/* Never terminate a task while its kernel continuation may hold resources. */
+	if scheduling && stack_frame.code_segment.rpl() == x86_64::PrivilegeLevel::Ring3 {
+		if let Some(signal) = task::scheduler::take_current_signal() {
+			if let Some(exit) = task::USER_FAULT_HOOK.get() { exit(128 + signal as i32); }
+		}
 	}
 
 	if should_schedule {
@@ -162,4 +178,9 @@ pub unsafe fn unmask_timer() {
  */
 pub fn ticks() -> u64 {
 	TICK_COUNT.load(Ordering::Relaxed)
+}
+
+/* Raw monotonic BSP timer ticks; frequency is not calibrated. */
+pub fn monotonic_ticks() -> u64 {
+	BSP_TICKS.load(Ordering::Relaxed)
 }

@@ -69,23 +69,34 @@ pub unsafe fn map_irq(irq: u8, vector: u8) {
 	ioapic_write(reg + 1, 0);
 }
 
-/*
- * init_ioapic - Initialize I/O APIC
- *
- * Sets up interrupt routing for keyboard (IRQ 1) and timer (IRQ 0).
- */
-pub unsafe fn init_ioapic() {
-	/* Route IRQ 1 to vector 33 (keyboard) */
-	map_irq(1, 33);
-	/* Route IRQ 0 to vector 32 (timer) */
-	map_irq(0, 32);
+/* Route a MADT-described ISA interrupt, respecting polarity, trigger and BSP APIC ID. */
+pub unsafe fn route_isa_irq(base: u64, pin: u32, vector: u8, apic_id: u32, flags: u16) -> bool {
+	if apic_id > 255 || pin > 119 || flags & 3 == 2 || (flags >> 2) & 3 == 2 {
+		return false;
+	}
+	let select = base as *mut u32;
+	let window = (base + 0x10) as *mut u32;
+	select.write_volatile(1);
+	let maximum = (window.read_volatile() >> 16) & 0xff;
+	if pin > maximum {
+		return false;
+	}
+	let register = 0x10 + pin * 2;
+	let polarity = if flags & 3 == 3 { 1 << 13 } else { 0 };
+	let trigger = if (flags >> 2) & 3 == 3 { 1 << 15 } else { 0 };
+	let low = vector as u32 | polarity | trigger;
+	select.write_volatile(register);
+	window.write_volatile(low | (1 << 16));
+	select.write_volatile(register + 1);
+	window.write_volatile(apic_id << 24);
+	select.write_volatile(register);
+	window.write_volatile(low);
+	true
+}
 
-	/* Verify IRQ 1 redirection entry was written correctly */
-	/* Read low 32 bits of IRQ 1 entry */
-	ioapic_reg(0x00).write_volatile(0x12);
-	let low: u32 = ioapic_reg(0x10).read_volatile();
-	/* Read high 32 bits of IRQ 1 entry */
-	ioapic_reg(0x00).write_volatile(0x13);
-	let high: u32 = ioapic_reg(0x10).read_volatile();
-	hal::serial_println!("[IOAPIC] IRQ 1 redir: low={:#010x}, high={:#010x}", low, high);
+/* Keep the keyboard route masked until ACPI and BSP destination are known. */
+pub unsafe fn init_ioapic() {
+	let old = ioapic_read(0x12);
+	ioapic_write(0x12, old | (1 << 16));
+	map_irq(0, 32);
 }

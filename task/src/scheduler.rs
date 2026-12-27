@@ -36,6 +36,7 @@ pub struct RunQueue {
 	queue: VecDeque<Arc<Mutex<TaskCB>>>,
 	pub current: Option<Arc<Mutex<TaskCB>>>,
 	pub zombies: Vec<Arc<Mutex<TaskCB>>>,
+	sleepers: Vec<(u64, Arc<Mutex<TaskCB>>)>,
 }
 
 impl RunQueue {
@@ -49,6 +50,7 @@ impl RunQueue {
 			queue: VecDeque::new(),
 			current: None,
 			zombies: Vec::new(),
+			sleepers: Vec::new(),
 		}
 	}
 
@@ -198,6 +200,66 @@ pub fn wake_task(task: Arc<Mutex<TaskCB>>) {
 	get_per_cpu_run_queue(super::scheduler::current_cpu_id())
 		.lock()
 		.enqueue(task);
+}
+
+/* Queue the current task for a local timer wakeup. Interrupts must be disabled. */
+pub fn sleep_current_until(deadline: u64) -> Result<bool, &'static str> {
+	let mut rq = get_per_cpu_run_queue(current_cpu_id()).lock();
+	/* Without a runnable successor, keep this task current and let the
+	 * caller halt until the next interrupt. */
+	if rq.is_empty() {
+		return Ok(false);
+	}
+	let current = rq.current.clone().ok_or("no running task")?;
+	rq.sleepers.try_reserve(1).map_err(|_| "sleep queue full")?;
+	rq.sleepers.push((deadline, current));
+	drop(rq);
+	crate::block_current_and_switch();
+	Ok(true)
+}
+
+/* Wake expired sleepers on their owning CPU only. */
+pub fn wake_sleepers(cpu: u8, now: u64) {
+	let Some(queue) = global_or_none(cpu) else { return; };
+	let mut rq = queue.lock();
+	let mut index = 0;
+	while index < rq.sleepers.len() {
+		if rq.sleepers[index].0 <= now {
+			let (_, task) = rq.sleepers.swap_remove(index);
+			rq.enqueue(task);
+		} else {
+			index += 1;
+		}
+	}
+}
+
+/* Request default termination of a local ready or timer-blocked child. */
+pub fn signal_child(parent: u64, pid: u64, signal: u8) -> bool {
+	let mut rq = get_per_cpu_run_queue(current_cpu_id()).lock();
+	let matches_child = |task: &Arc<Mutex<TaskCB>>| {
+		let task = task.lock();
+		task.id.0 == pid && task.parent_id == parent && task.address_space.is_some()
+	};
+	if let Some(index) = rq.sleepers.iter().position(|(_, task)| matches_child(task)) {
+		let (_, task) = rq.sleepers.swap_remove(index);
+		task.lock().pending_signal = Some(signal);
+		rq.enqueue(task);
+		return true;
+	}
+	if let Some(task) = rq.queue.iter().find(|task| matches_child(task)) {
+		task.lock().pending_signal = Some(signal);
+		return true;
+	}
+	false
+}
+
+/* Take a pending signal only at a safe boundary in the target task. */
+pub fn take_current_signal() -> Option<u8> {
+	current_task_arc()?.lock().pending_signal.take()
+}
+
+pub fn current_has_signal() -> bool {
+	current_task_arc().is_some_and(|task| task.lock().pending_signal.is_some())
 }
 
 static CPU_ID_READER: Once<fn() -> u8> = Once::new();
@@ -406,6 +468,12 @@ pub fn find_zombie_child(parent_id: u64, child_pid: i64) -> Option<Arc<Mutex<Tas
 				&& (child_pid == -1 || task.id.0 == child_pid as u64)
 		})?;
 	Some(rq.zombies.remove(pos))
+}
+
+/* Find an inactive local zombie that still owns its user image. */
+pub fn zombie_with_resources() -> Option<Arc<Mutex<TaskCB>>> {
+	let rq = get_per_cpu_run_queue(current_cpu_id()).lock();
+	rq.zombies.iter().find(|task| task.lock().address_space.is_some()).cloned()
 }
 
 /* take_orphan_zombie - Remove a dead task whose parent no longer waits.

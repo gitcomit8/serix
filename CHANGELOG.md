@@ -13,11 +13,20 @@
 - Shell pipelines, RAM and inline-extent ext4 output truncation, new-file redirection and append. Pipe drop handling is atomic, and tests cover malformed pipelines, read-only destinations, early reader close (EPIPE path), shared cursor, rollback, close and generation reuse.
 - Generic polled xHCI driver with boot-protocol USB HID keyboard support, hotplug and input routing into the existing keyboard queue. QEMU typing works with PS/2 absent, and disconnect/reconnect passes.
 - Generic polled NVMe driver with owned contiguous DMA regions, admin/I/O queues, 512/4096-byte LBA support, bounded completion and quarantine, plus `/dev/nvme0n1` and GPT partition exposure.
-- Explicit data-device selection with `serix.data=/dev/...` on the Limine command line; `/mnt` is mounted only when explicitly selected.
+- Explicit data-device selection with `serix.data=/dev/...` on the Limine command line; `the default selects a compatible journal-free partition named `serix-data`. An invalid explicit selector disables automatic selection.
 - Strict GPT partition bounds and overlap rejection, retaining original GPT entry numbers, with validated backup metadata recovery.
 - Ext4 unlink now keeps inode blocks while other links remain and reclaims blocks/inode on the last link.
 
+- Begin the native filesystem hierarchy migration with `/system/bin/core`, the shared executable inode, and capability-scoped user commands in `/ubin`.
+- Shell background child management through `start`, `jobs` and `wait`, with nonblocking idle reaping and closed terminal input.
+- Native userspace environment access, explicit shell exports and current directory propagation, shared path resolution, and `env`, `wc`, `true` and `false` utilities.
+- Native xHCI controller initialization, ownership handoff, DMA rings, root-port power and directly attached USB boot keyboard input with hotplug.
+- ACPI-aware i8042 initialization after USB firmware handoff, MADT IRQ1 routing to the actual BSP and polling fallback for legacy keyboards.
+- ACPI PM timer hardware deadlines for USB port power, reset recovery and command completion, with a visible boot keyboard status summary.
+
 ### Documentation
+
+- Record the proposed writable Serix-native filesystem hierarchy and shared application dependencies.
 
 - Reconcile the v0.1.0 architecture, native ABI, boot flow, memory ownership, hardware and subsystem references with the released implementation and test evidence.
 - Consolidate the development and long-term roadmaps into [eight milestones](docs/ROADMAP.md), starting with storage reliability.

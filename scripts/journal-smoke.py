@@ -184,7 +184,7 @@ def cases(work, part, journal, size):
             f.seek(1 << 20)
             f.write(test.read_bytes())
         iso = smoke["image_with_module"](work, smoke["PAYLOAD"], cmdline="serix.data=/dev/sda1")
-        with smoke["guest"](work, [disk], iso=iso, persistent=True) as (expect, _):
+        with smoke["guest"](work, [disk], iso=iso, snapshot=False) as (expect, _):
             boot = expect("rsh> ")
             assert "no data disk" in boot and "/dev/sda1 -> /mnt" not in boot
         with disk.open("rb") as f:
@@ -207,7 +207,7 @@ def guest_check(work, part, expected=b"replayed\n", attempts=2):
         f.write(part.read_bytes())
     iso = smoke["image_with_module"](work, smoke["PAYLOAD"], cmdline="serix.data=/dev/sda1")
     for attempt in range(attempts):
-        with smoke["guest"](work, [disk], iso=iso, persistent=True) as (expect, monitor):
+        with smoke["guest"](work, [disk], iso=iso, snapshot=False) as (expect, monitor):
             assert "/dev/sda1 -> /mnt" in expect("rsh> ")
             with socket.socket(socket.AF_UNIX) as mon:
                 mon.connect(str(monitor))

@@ -474,7 +474,7 @@ pub fn lookup_htree(
 ) -> Option<u32> {
 	let first = extent::get_block(dev, sb, &dir_ino.block, 0)?;
 	let mut buf = [0u8; BLOCK_BUF];
-	Inode::read_block_into(dev, sb, first, &mut buf);
+	if !Inode::read_block_into(dev, sb, first, &mut buf) { return None; }
 	let root = parse_dx_root(&buf)?;
 	if root.indirect_levels > MAX_INDIRECT_LEVELS {
 		return None;
@@ -493,14 +493,14 @@ pub fn lookup_htree(
 			break;
 		}
 		let phys = extent::get_block(dev, sb, &dir_ino.block, logical)?;
-		Inode::read_block_into(dev, sb, phys, &mut buf);
+		if !Inode::read_block_into(dev, sb, phys, &mut buf) { return None; }
 		let node = parse_dx_node(&buf)?;
 		entries_off = node.entries_off;
 		count = node.count;
 		level += 1;
 	}
 	let phys = extent::get_block(dev, sb, &dir_ino.block, leaf_logical)?;
-	Inode::read_block_into(dev, sb, phys, &mut buf);
+	if !Inode::read_block_into(dev, sb, phys, &mut buf) { return None; }
 	let name_b = name.as_bytes();
 	let mut found = None;
 	scan_leaf_dirents(&buf, |_ino, _ft, n| {
@@ -537,7 +537,7 @@ where
 		None => return false,
 	};
 	let mut buf = [0u8; BLOCK_BUF];
-	Inode::read_block_into(dev, sb, first, &mut buf);
+	if !Inode::read_block_into(dev, sb, first, &mut buf) { return false; }
 	let root = match parse_dx_root(&buf) {
 		Some(r) => r,
 		None => return false,
@@ -583,7 +583,7 @@ where
 				Some(p) => p,
 				None => return false,
 			};
-			Inode::read_block_into(dev, sb, phys, &mut buf);
+			if !Inode::read_block_into(dev, sb, phys, &mut buf) { return false; }
 			continue;
 		}
 		let slot = levels[top].slot as usize;
@@ -598,7 +598,7 @@ where
 			Some(p) => p,
 			None => return false,
 		};
-		Inode::read_block_into(dev, sb, phys, &mut buf);
+		if !Inode::read_block_into(dev, sb, phys, &mut buf) { return false; }
 		if depth >= indirect {
 			if !scan_leaf_dirents(&buf, |ino, ft, name| f(ino, ft, name)) {
 				return false;
@@ -609,7 +609,7 @@ where
 				Some(p) => p,
 				None => return false,
 			};
-			Inode::read_block_into(dev, sb, phys, &mut buf);
+			if !Inode::read_block_into(dev, sb, phys, &mut buf) { return false; }
 		} else {
 			let node = match parse_dx_node(&buf) {
 				Some(n) => n,

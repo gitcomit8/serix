@@ -18,7 +18,13 @@ LIMINE_URL = https://github.com/limine-bootloader/limine.git
 
 EXT4D_BIN = target/x86_64-unknown-none/release/ext4d
 INIT_BIN = target/x86_64-unknown-none/release/examples/init
-RSH_BIN ?= target/x86_64-unknown-none/release/rsh
+# External shell checkout and its independent Cargo target directory.
+RSH_URL ?= https://github.com/gitcomit8/rsh.git
+RSH_BUILD_DIR ?= $(CURDIR)/target/build
+RSH_DIR = $(abspath $(RSH_BUILD_DIR))/rsh
+RSH_TARGET_DIR = $(abspath $(RSH_BUILD_DIR))/rsh-target
+RSH_DEFAULT_BIN = $(RSH_TARGET_DIR)/x86_64-unknown-none/release/rsh
+RSH_BIN ?= $(RSH_DEFAULT_BIN)
 
 # Payload image (docs/USERLAND.md §3): partition 1 is a bootstrap volume the
 # kernel can read before ext4d exists, partition 2 is the ext4 userland that
@@ -101,8 +107,34 @@ init:
 	    --release \
 	    --target x86_64-unknown-none
 
+# Refresh main on every payload build. The adjacent symlink lets rsh use the
+# ulib sources from this exact Serix checkout without fetching another kernel.
 rsh:
-	RUSTFLAGS="-C relocation-model=static" cargo build -p rsh --release
+ifeq ($(abspath $(RSH_BIN)),$(RSH_DEFAULT_BIN))
+	mkdir -p "$(abspath $(RSH_BUILD_DIR))"
+	@if [ ! -e "$(abspath $(RSH_BUILD_DIR))/serix" ]; then \
+		ln -s "$(CURDIR)" "$(abspath $(RSH_BUILD_DIR))/serix"; \
+	fi
+	@test "$$(realpath "$(abspath $(RSH_BUILD_DIR))/serix")" = "$$(realpath "$(CURDIR)")" || \
+		{ echo "rsh build directory points to a different Serix checkout" >&2; exit 1; }
+	@if [ ! -d "$(RSH_DIR)/.git" ]; then \
+		git clone --single-branch --branch main "$(RSH_URL)" "$(RSH_DIR)"; \
+	fi
+	@test "$$(git -C "$(RSH_DIR)" remote get-url origin)" = "$(RSH_URL)" || \
+		{ echo "rsh checkout has a different origin; select another RSH_BUILD_DIR" >&2; exit 1; }
+	@test "$$(git -C "$(RSH_DIR)" branch --show-current)" = main || \
+		{ echo "rsh checkout must be on main" >&2; exit 1; }
+	@test -z "$$(git -C "$(RSH_DIR)" status --porcelain)" || \
+		{ echo "rsh checkout has local changes; use a clean RSH_BUILD_DIR" >&2; exit 1; }
+	git -C "$(RSH_DIR)" fetch origin main
+	git -C "$(RSH_DIR)" merge --ff-only origin/main
+	@test "$$(git -C "$(RSH_DIR)" rev-parse HEAD)" = "$$(git -C "$(RSH_DIR)" rev-parse origin/main)" || \
+		{ echo "rsh checkout does not match origin/main" >&2; exit 1; }
+	@echo "Building rsh at $$(git -C "$(RSH_DIR)" rev-parse HEAD)"
+	cd "$(RSH_DIR)" && CARGO_TARGET_DIR="$(RSH_TARGET_DIR)" cargo build --release --locked
+else
+	@test -f "$(RSH_BIN)" || { echo "RSH_BIN does not exist: $(RSH_BIN)" >&2; exit 1; }
+endif
 
 $(ISO_ROOT)/boot/payload.img $(ISO_ROOT_GDB)/boot/payload.img: payload
 	mkdir -p $(@D)
@@ -144,11 +176,13 @@ disk:
 .PHONY: data
 data:
 	@if [ ! -e "$(DATA_IMG)" ]; then \
-		set -e; tmp="$(DATA_IMG).tmp"; \
+		set -e; tmp="$(DATA_IMG).tmp"; stage=$$(mktemp -d); \
+		trap 'rm -rf "$$stage"' EXIT; \
+		for path in home/ayaan home/bin/ayaan home/config/ayaan home/cache/ayaan home/data/ayaan tmp; do mkdir -p "$$stage/$$path"; done; \
 		truncate -s 64M "$$tmp"; \
 		printf 'label: gpt\nstart=2048, size=126976, type=linux, name="serix-data"\n' | sfdisk --quiet "$$tmp"; \
 		mke2fs -q -F -t ext4 -b 1024 -O ^has_journal,^64bit,^metadata_csum,^dir_index \
-		  -E offset=1048576 "$$tmp" 63488; \
+		  -E offset=1048576 -d "$$stage" "$$tmp" 63488; \
 		mv "$$tmp" "$(DATA_IMG)"; \
 	fi
 
@@ -164,19 +198,26 @@ gptdisk:
 
 payload: ext4d policyd init rsh
 	rm -rf $(PAYLOAD_STAGE)
-	mkdir -p $(PAYLOAD_STAGE)/boot/sbin \
-	         $(PAYLOAD_STAGE)/root/sbin $(PAYLOAD_STAGE)/root/mnt $(PAYLOAD_STAGE)/root/bin \
-	         $(PAYLOAD_STAGE)/root/usr/bin \
-	         $(PAYLOAD_STAGE)/root/etc/serix \
-	         $(PAYLOAD_STAGE)/root/tmp
+	mkdir -p $(PAYLOAD_STAGE)/boot/system/services \
+	         $(PAYLOAD_STAGE)/root/system/services $(PAYLOAD_STAGE)/root/mnt $(PAYLOAD_STAGE)/root/bin \
+	         $(PAYLOAD_STAGE)/root/usr/bin $(PAYLOAD_STAGE)/root/ubin \
+	         $(PAYLOAD_STAGE)/root/system/bin $(PAYLOAD_STAGE)/root/etc/serix \
+	         $(PAYLOAD_STAGE)/root/tmp $(PAYLOAD_STAGE)/root/home $(PAYLOAD_STAGE)/root/ramfs
 	cp payload/bootstrap/SERIX.MRK $(PAYLOAD_STAGE)/boot/
-	cp $(EXT4D_BIN) $(PAYLOAD_STAGE)/boot/sbin/ext4d
-	cp $(INIT_BIN) $(PAYLOAD_STAGE)/boot/sbin/init
-	cp target/x86_64-unknown-none/release/policyd $(PAYLOAD_STAGE)/root/sbin/policyd
-	cp $(RSH_BIN) $(PAYLOAD_STAGE)/root/usr/bin/rsh
-	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/bin/core
-	for name in ls cat echo; do ln $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/bin/$$name; done
-	cp $(PAYLOAD_STAGE)/root/bin/core $(PAYLOAD_STAGE)/root/usr/bin/hello
+	cp $(EXT4D_BIN) $(PAYLOAD_STAGE)/boot/system/services/ext4d
+	cp $(INIT_BIN) $(PAYLOAD_STAGE)/boot/system/services/init
+	cp target/x86_64-unknown-none/release/policyd $(PAYLOAD_STAGE)/root/system/services/policyd
+	cp "$(RSH_BIN)" $(PAYLOAD_STAGE)/root/usr/bin/rsh
+	cp target/x86_64-unknown-none/release/examples/volumetest $(PAYLOAD_STAGE)/root/ubin/selftest
+	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/system/bin/core
+	set -e; for name in ls cat echo env wc true false sleep ticks; do \
+		ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/ubin/$$name; \
+		ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/bin/$$name; \
+	done
+	ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/bin/core
+	ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/ubin/core
+	ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/ubin/hello
+	ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/usr/bin/hello
 	mkdir -p $(PAYLOAD_STAGE)/root/boot $(PAYLOAD_STAGE)/root/dev $(PAYLOAD_STAGE)/root/proc $(PAYLOAD_STAGE)/root/root
 	cp payload/userland/etc/serix/policy.toml $(PAYLOAD_STAGE)/root/etc/serix/
 	dd if=/dev/zero of=$(PAYLOAD_IMG) bs=512 count=$(PAYLOAD_SECTORS) 2>/dev/null

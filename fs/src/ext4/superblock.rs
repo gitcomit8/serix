@@ -11,12 +11,13 @@ pub const EXT4_MAGIC: u16 = 0xEF53;
 /* Compatible features */
 pub const COMPAT_HAS_JOURNAL: u32 = 0x0004;
 /* Incompatible features we must understand to mount read-write */
-pub const INCOMPAT_FILETYPE: u32 = 0x0002;
-pub const INCOMPAT_RECOVER: u32 = 0x0004;
-pub const INCOMPAT_META_BG: u32 = 0x0010;
 pub const INCOMPAT_EXTENTS: u32 = 0x0040;
 pub const INCOMPAT_64BIT: u32 = 0x0080; /* we reject this */
 pub const INCOMPAT_FLEX_BG: u32 = 0x0200; /* harmless for our use */
+
+pub const INCOMPAT_FILETYPE: u32 = 0x0002;
+pub const INCOMPAT_RECOVER: u32 = 0x0004;
+pub const INCOMPAT_META_BG: u32 = 0x0010;
 const SUPPORTED_INCOMPAT: u32 = INCOMPAT_EXTENTS | INCOMPAT_FLEX_BG | INCOMPAT_FILETYPE;
 
 pub struct Superblock {
@@ -33,17 +34,19 @@ pub struct Superblock {
 	pub first_ino: u32,
 	pub feature_incompat: u32,
 	pub feature_compat: u32,
-	/* Internal journals are mapped through their inode, never inferred from layout. */
-	pub journal_inum: u32,
-	pub desc_size: u16, /* size of each BGDT entry (32 or 64 bytes) */
+	pub feature_ro_compat: u32,
 	/*
-	 * s_hash_seed (superblock offset 0xEC) and s_flags (0x160) drive the
-	 * HTree directory hash: a nonzero seed replaces the MD4/Tea IV, and
-	 * EXT2_FLAGS_UNSIGNED_HASH (0x2) shifts hv<=2 to its +3 variant.
-	 * See fs/ext4/hash.c and fs/ext4/super.c.
+	 * s_journal_inum (superblock offset 0xE0): inode number of the journal
+	 * inode, or 0 on a journal-less filesystem. This is the authoritative
+	 * "has journal" signal — mke2fs only sets it when -O has_journal is in
+	 * effect. Callers must not assume a journal exists from geometry alone:
+	 * the block right after the inode table is ordinary data on a
+	 * journal-less volume, and writing a journal there corrupts it.
 	 */
 	pub hash_seed: [u32; 4],
 	pub hash_unsigned: bool,
+	pub journal_inum: u32,
+	pub desc_size: u16, /* size of each BGDT entry (32 or 64 bytes) */
 }
 
 impl Superblock {
@@ -72,8 +75,10 @@ impl Superblock {
 		}
 
 		let desc_size = u16::from_le_bytes([raw[254], raw[255]]);
-		let desc_size = if desc_size < 32 { 32 } else { desc_size };
-		if desc_size > 64 {
+		/* e2fsprogs leaves s_desc_size at 0 for small volumes; the kernel
+		 * reads that as 32. Only the documented sizes are parsable. */
+		let desc_size = if desc_size == 0 { 32 } else { desc_size };
+		if desc_size != 32 && desc_size != 64 {
 			return None;
 		}
 
@@ -91,8 +96,7 @@ impl Superblock {
 			first_ino: u32::from_le_bytes(raw[84..88].try_into().ok()?),
 			feature_incompat,
 			feature_compat: u32::from_le_bytes(raw[92..96].try_into().ok()?),
-			journal_inum: u32::from_le_bytes(raw[224..228].try_into().ok()?),
-			desc_size,
+			feature_ro_compat: u32::from_le_bytes(raw[100..104].try_into().ok()?),
 			hash_seed: [
 				u32::from_le_bytes(raw[236..240].try_into().ok()?),
 				u32::from_le_bytes(raw[240..244].try_into().ok()?),
@@ -100,34 +104,35 @@ impl Superblock {
 				u32::from_le_bytes(raw[248..252].try_into().ok()?),
 			],
 			hash_unsigned: u32::from_le_bytes(raw[352..356].try_into().ok()?) & 0x2 != 0,
+			journal_inum: u32::from_le_bytes(raw[224..228].try_into().ok()?),
+			desc_size,
 		})
 	}
 
 	/*
-	 * supports_live_mount - Accept only the journal-free ext4 subset we implement.
+	 * supports_live_mount - Only serve the journal-free live disk format.
 	 *
-	 * Incompatible features are mandatory: any bit outside our supported set
-	 * (extents, flex_bg, filetype) must refuse the mount. A volume that needs
-	 * journal recovery is also refused instead of mounting inconsistent metadata.
+	 * The supported write profile is the mke2fs configuration used by the
+	 * Serix fixtures: extents, no journal, no metadata checksums, no
+	 * 64-bit addressing. Unknown incompatible or read-only features and
+	 * unsupported geometry are rejected so a damaged or foreign volume is
+	 * never written through.
 	 */
 	pub fn supports_live_mount(&self) -> bool {
-		if self.log_block_size > 2 {
-			return false;
-		}
+		if self.log_block_size > 2 { return false; }
 		let bsz = self.block_size();
-		(1024..=4096).contains(&bsz)
-			&& self.feature_incompat & INCOMPAT_EXTENTS != 0
-			&& self.feature_incompat & INCOMPAT_64BIT == 0
-			&& self.feature_incompat & INCOMPAT_RECOVER == 0
+		self.feature_incompat & INCOMPAT_EXTENTS != 0
 			&& self.feature_incompat & !SUPPORTED_INCOMPAT == 0
-			&& self.journal_inum == 0
 			&& self.feature_compat & COMPAT_HAS_JOURNAL == 0
-			&& self.blocks_count_lo > self.first_data_block
-			&& self.blocks_per_group != 0
+			&& self.journal_inum == 0
+			&& self.feature_ro_compat & (0x0400 | 0x1000) == 0
+			&& self.first_data_block <= 1
+			&& self.blocks_per_group.is_power_of_two()
 			&& self.blocks_per_group <= bsz as u32 * 8
+			&& self.blocks_count_lo > self.first_data_block
 			&& self.inodes_per_group != 0
-			&& self.inodes_count != 0
-			&& self.first_ino != 0
+			&& self.inodes_count >= self.first_ino
+			&& self.first_ino >= 1
 			&& matches!(self.inode_size, 128 | 256)
 			&& matches!(self.desc_size, 32 | 64)
 			&& self.num_block_groups() <= 1024
@@ -144,9 +149,7 @@ impl Superblock {
 	}
 
 	pub fn num_block_groups(&self) -> usize {
-		let n = (self.blocks_count_lo.saturating_sub(self.first_data_block) as usize
-			+ self.blocks_per_group as usize
-			- 1)
+		let n = (self.blocks_count_lo.saturating_sub(self.first_data_block) as usize + self.blocks_per_group as usize - 1)
 			/ self.blocks_per_group as usize;
 		core::cmp::max(n, 1)
 	}

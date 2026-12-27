@@ -4,12 +4,15 @@ Current release [v0.1.0](https://github.com/gitcomit8/serix/releases/tag/v0.1.0)
 
 ## Start here
 
+[Native ABI reference](ABI.md)
+
 - [README and build/run](../README.md) — requirements, portable ISO and interactive commands.
 - [Architecture](ARCHITECTURE.md) — subsystem and privilege boundaries.
 - [Boot process](BOOT_PROCESS.md) — firmware through init and recovery.
 - [Memory layout](MEMORY_LAYOUT.md) — virtual regions, allocation and task cleanup.
 - [Native kernel and user API](KERNEL_API.md) — capability arguments, released and development syscall numbers and return values.
 - [Userland](USERLAND.md) — live disk layout, services, scope of the ABI and acceptance results.
+- [Filesystem hierarchy design](FHS.md) — proposed installed system and shared application package layout.
 - [Interrupt handling](INTERRUPT_HANDLING.md), [HAL API](HAL_API.md), [graphics API](GRAPHICS_API.md).
 - [Eight-milestone roadmap](ROADMAP.md) — current priorities, acceptance tests and evidence.
 - [Contributing](../CONTRIBUTING.md), [release changelog](../CHANGELOG.md).
@@ -35,7 +38,7 @@ Current release [v0.1.0](https://github.com/gitcomit8/serix/releases/tag/v0.1.0)
 | loader | [ELF parser](../loader/README.md) |
 | memory | [Page and frame management](../memory/README.md) |
 | policyd | [Policy service](../policyd/README.md) |
-| rsh | [Interactive shell](../rsh/README.md) |
+| rsh | [Historical compatibility shell](../rsh/README.md); [external shell](https://github.com/gitcomit8/rsh) |
 | task | [Scheduler and context switch](../task/README.md) |
 | ulib | [Native user library](../ulib/README.md) |
 | util | [Fatal and halt utilities](../util/README.md) |

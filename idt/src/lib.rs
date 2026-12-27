@@ -93,12 +93,9 @@ extern "x86-interrupt" fn page_fault_handler(stack: InterruptStackFrame, err: Pa
 
 	/* Try to handle as a VMA page fault (demand paging / CoW) */
 	if let Some(task_arc) = task::scheduler::current_task_arc() {
-		let vma_manager = task_arc.lock().vma_manager.clone();
-		if let Err(_) = memory::vma::handle_page_fault(&vma_manager, fault_addr, write) {
-			/* Fall through to oops below */
-		} else {
-			/* Handled — return to the faulting instruction */
-			return;
+		let vmas = task_arc.lock().address_space.as_ref().map(|space| space.vmas.clone());
+		if let Some(vmas) = vmas {
+			if memory::vma::handle_page_fault(&vmas, fault_addr, write).is_ok() { return; }
 		}
 	}
 

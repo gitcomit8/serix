@@ -85,6 +85,25 @@ impl CapabilitySpace {
 		}
 	}
 
+	/* Preserve namespace shape and generation history while granting no authority. */
+	pub fn fork_empty(&self) -> Self {
+		let mut child = self.clone();
+		for slot in &mut child.slots {
+			slot.cap_id = None;
+		}
+		child
+	}
+
+	/* Populate an explicitly selected slot in a fresh fork namespace. */
+	pub fn install_fork(&mut self, reference: CapabilityRef, id: CapabilityId) -> Option<()> {
+		let slot = self.slots.get_mut(reference.slot())?;
+		if slot.cap_id.is_some() || slot.generation != reference.generation() {
+			return None;
+		}
+		slot.cap_id = Some(id);
+		Some(())
+	}
+
 	/*
 	 * insert_with_generation - Place a capability with a fixed generation
 	 *
@@ -119,6 +138,30 @@ impl CapabilitySpace {
 			close_on_exec,
 		});
 		Some(slot_idx)
+	}
+
+	/* Initial explicit mappings reserve slots without changing existing authority. */
+	pub fn insert_initial_at(&mut self, index: usize, id: CapabilityId) -> Option<()> {
+		if !(8..64).contains(&index)
+			|| self
+				.slots
+				.get(index)
+				.is_some_and(|slot| slot.generation != 0)
+		{
+			return None;
+		}
+		self.slots
+			.resize_with(self.slots.len().max(index + 1), || Slot {
+				cap_id: None,
+				generation: 0,
+				close_on_exec: false,
+			});
+		self.slots[index] = Slot {
+			cap_id: Some(id),
+			generation: 1,
+			close_on_exec: false,
+		};
+		Some(())
 	}
 
 	/*

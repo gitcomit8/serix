@@ -60,6 +60,9 @@ pub unsafe fn driver_init(
 
 	/* Phase 1: PCI discovery + VirtIO feature negotiation (no DMA) */
 	for &dev in &devices {
+		if dev.class() == pci::DeviceClass::Xhci {
+			drivers::xhci::discover(dev, &mut mmio_mapper);
+		}
 		if let Some(blk) = VirtioBlock::init(dev, &mut mmio_mapper, phys_mem_offset.as_u64()) {
 			let index = drivers::virtio::store_global(blk);
 			serial_println!("VirtIO: Phase 1 init complete (device {})", index);
@@ -75,7 +78,6 @@ pub unsafe fn driver_init(
 	drivers::virtio::setup_queues_global();
 	drivers::virtio::register_interrupt();
 
-	/* NVMe and xHCI controllers use polled owned DMA. */
+	/* Initialize NVMe after DMA allocation becomes available. */
 	drivers::nvme::init(&devices);
-	drivers::xhci::init(&devices);
 }

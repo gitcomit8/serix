@@ -124,11 +124,11 @@ pub unsafe extern "C" fn kshell_task() -> ! {
  */
 fn read_byte() -> u8 {
 	let mut last_reap = apic::timer::ticks();
-	crate::process::reap_orphans();
+	crate::process::reap_exited();
 	loop {
 		let now = apic::timer::ticks();
 		if now != last_reap {
-			crate::process::reap_orphans();
+			crate::process::reap_exited();
 			last_reap = now;
 		}
 		x86_64::instructions::interrupts::enable();
@@ -686,7 +686,8 @@ pub fn spawn_kshell() -> Result<u64, &'static str> {
 		name: "kshell",
 		parent_id: 0,
 		exit_status: None,
-		pml4_frame: None,
+		pending_signal: None,
+		address_space: None,
 		children: alloc::vec::Vec::new(),
 		waiting_for_child: false,
 		cspace: alloc::sync::Arc::new(spin::Mutex::new(capability::cspace::CapabilitySpace::new())),
@@ -695,7 +696,6 @@ pub fn spawn_kshell() -> Result<u64, &'static str> {
 		blocked_on: None,
 		direct_msg_ptr: core::sync::atomic::AtomicUsize::new(0),
 		direct_msg_valid: core::sync::atomic::AtomicBool::new(false),
-		vma_manager: task::VmaManager::new(),
 	};
 
 	task::scheduler::enqueue_task(alloc::sync::Arc::new(spin::Mutex::new(tcb)));

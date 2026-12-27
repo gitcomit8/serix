@@ -75,6 +75,14 @@ pub struct Partition {
 	pub start_lba: u64,
 	pub sector_count: u64,
 	pub type_guid: [u8; 16],
+	pub name: [u16; 36],
+}
+
+impl Partition {
+	pub fn has_name(&self, name: &str) -> bool {
+		name.encode_utf16()
+			.eq(self.name.iter().copied().take_while(|&unit| unit != 0))
+	}
 }
 
 /*
@@ -271,12 +279,17 @@ fn read_table<R: SectorReader + ?Sized>(
 
 		let mut type_guid = [0u8; 16];
 		type_guid.copy_from_slice(&entry[..16]);
+		let mut name = [0u16; 36];
+		for (unit, raw) in name.iter_mut().zip(entry[56..128].chunks_exact(2)) {
+			*unit = u16::from_le_bytes([raw[0], raw[1]]);
+		}
 
 		partitions.push(Partition {
 			number: entry_index as u32 + 1,
 			start_lba: first_lba,
 			sector_count: last_lba - first_lba + 1,
 			type_guid,
+			name,
 		});
 	}
 

@@ -11,6 +11,7 @@
 #![allow(dead_code)]
 #![no_std]
 
+pub mod acpi_time;
 pub mod cpu;
 pub mod io;
 pub mod serial;

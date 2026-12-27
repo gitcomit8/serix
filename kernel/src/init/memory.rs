@@ -165,3 +165,30 @@ pub unsafe fn map_mmio_range(
 		}
 	}
 }
+
+/* Route IRQ1 using the MADT override, or legacy GSI1 if no topology is available. */
+pub unsafe fn route_ps2_keyboard(
+	mem: &mut MemoryInitResult,
+	topology: Option<&acpi::PlatformTopology>,
+) -> bool {
+	let (gsi, flags) = topology.map_or((1, 0), |table| table.irq_to_gsi(1));
+	let (physical, first) = if let Some(table) = topology {
+		let Some(ioapic) = table.io_apics.iter()
+			.filter(|ioapic| ioapic.gsi_base <= gsi)
+			.max_by_key(|ioapic| ioapic.gsi_base) else {
+				return false;
+			};
+		(ioapic.address as u64, ioapic.gsi_base)
+	} else {
+		(0xfec0_0000, 0)
+	};
+	if physical == 0 || physical & 0xfff != 0 {
+		return false;
+	}
+	let virtual_base = mem.phys_mem_offset + physical;
+	map_mmio(&mut mem.mapper, &mut mem.frame_alloc, physical, virtual_base);
+	let bsp = apic::smp::read_apic_id();
+	let routed = apic::ioapic::route_isa_irq(virtual_base.as_u64(), gsi - first, 33, bsp, flags);
+	hal::serial_println!("[PS/2] IRQ1 GSI={} flags={:#x} BSP={} routed={}",gsi,flags,bsp,routed);
+	routed
+}

@@ -48,25 +48,95 @@ fn wait_reply(slot: usize, expected: i64) -> Option<[u8; IPC_MAX_DATA]> {
 	None
 }
 
+/* Provision only missing directories, leaving existing files untouched. */
+fn ensure_dir(parent: &str, name: &str) -> bool {
+	let Ok(dir) = opendir(ROOT_CAP, parent) else { return false; };
+	let result = match opendir(dir.0.cap(), name) {
+		Ok(child) => { child.0.close(); true }
+		Err(-3) => serix_mkdir(dir.0.cap(), name) == 0,
+		Err(_) => false,
+	};
+	dir.0.close();
+	result
+}
+
+fn provision_home() -> bool {
+	if !ensure_dir("/mnt", "home") || !ensure_dir("/mnt/home", "ayaan") { return false; }
+	for namespace in ["bin", "config", "cache", "data"] {
+		if !ensure_dir("/mnt/home", namespace) || !ensure_dir(&format!("/mnt/home/{}", namespace), "ayaan") {
+			return false;
+		}
+	}
+	true
+}
+
+/* Clear stale volatile state so a disk-backed tmp starts empty. */
+fn purge_tmp() -> usize {
+	purge_dir(ROOT_CAP, "/mnt/tmp", 0)
+}
+
+/* purge_dir - Recursively remove every entry in one directory. Directories are
+ * always opened from the admin root capability so each handle carries the
+ * metadata right unlink and rmdir require. Entries are collected before
+ * deletion because the directory cursor indexes the freshly computed listing
+ * and deletions shift later entries. */
+fn purge_dir(parent: CapabilityRef, path: &str, depth: usize) -> usize {
+	if depth > 8 {
+		return 0;
+	}
+	let Ok(dir) = opendir(parent, path) else { return 0; };
+	let mut buf = [0u8; 512];
+	let mut names: alloc::vec::Vec<(u8, alloc::string::String)> = alloc::vec::Vec::new();
+	loop {
+		let n = readdir(dir, &mut buf);
+		if n <= 0 {
+			break;
+		}
+		let mut rest = &buf[..n as usize];
+		while !rest.is_empty() {
+			if rest.len() < 20 {
+				break;
+			}
+			let len = u16::from_le_bytes(rest[16..18].try_into().unwrap()) as usize;
+			if !(20..=rest.len()).contains(&len) {
+				break;
+			}
+			let d_type = rest[18];
+			let raw = rest[19..len].split(|b| *b == 0).next().unwrap_or(&[]);
+			if let Ok(child) = core::str::from_utf8(raw) {
+				if child.is_empty() || matches!(child, "." | "..") || child.contains(['/', '\0']) {
+					continue;
+				}
+				names.push((d_type, alloc::string::String::from(child)));
+			}
+			rest = &rest[len..];
+		}
+	}
+	let mut removed = 0;
+	for (d_type, child) in names {
+		if d_type == 4 {
+			removed += purge_dir(parent, &format!("{}/{}", path, child), depth + 1);
+			if serix_rmdir(dir.0.cap(), &child) == 0 {
+				removed += 1;
+			}
+		} else if serix_unlink(dir.0.cap(), &child) == 0 {
+			removed += 1;
+		}
+	}
+	dir.0.close();
+	removed
+}
+
 /* main - Switch roots, apply policy and supervise the interactive shell. */
 extern "C" fn main(rsp: usize) -> ! {
 	unsafe { capture_args(rsp) };
 	let disk = core::str::from_utf8(arg(1).unwrap()).unwrap();
 	let root = format!("{}2", disk);
 	println!("[init] payload {}", disk);
-	let data = if argc() > 2 {
-		arg(2)
-			.and_then(|raw| core::str::from_utf8(raw).ok())
-			.filter(|path| {
-				path.starts_with("/dev/")
-					&& !path.starts_with("/dev/live")
-					&& *path != root
-					&& *path != disk
-			})
-	} else {
-		None
-	};
-	let args = ["/sbin/ext4d", &root, data.unwrap_or("")];
+	let data = arg(2).and_then(|path| core::str::from_utf8(path).ok());
+	let provision = arg(3) == Some(b"--provision-data");
+
+	let args = ["/system/services/ext4d", &root, data.unwrap_or("")];
 	let ext = serix_spawn_args(args[0], &args[..if data.is_some() { 3 } else { 2 }]);
 	let Some(has_data) = (ext > 0).then(ready).flatten() else {
 		println!("[init] ext4d unavailable or readiness timed out");
@@ -77,7 +147,7 @@ extern "C" fn main(rsp: usize) -> ! {
 		println!("[init] cannot mount {}", root);
 		exit(1);
 	}
-	let policy = serix_spawn("/sbin/policyd");
+	let policy = serix_spawn("/system/services/policyd");
 	if policy < 0 || serix_policy_reload(ROOT_CAP, "/etc/serix/policy.toml") != 0 {
 		println!("[init] policy setup failed");
 		exit(1);
@@ -95,6 +165,23 @@ extern "C" fn main(rsp: usize) -> ! {
 	println!("[init] policy applied ({} rules)", rules);
 	if !has_data || !data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0) {
 		println!("[init] no data disk, continuing");
+	} else {
+		let home_ready = !provision || provision_home();
+		let tmp_ready = !provision || ensure_dir("/mnt", "tmp");
+		if tmp_ready {
+			/* /tmp is volatile by contract; the disk-backed bind mount must
+			 * not carry stale state from a previous session. */
+			let removed = purge_tmp();
+			if removed > 0 {
+				println!("[init] purged {} stale /tmp entries", removed);
+			}
+		}
+		for (source, target, ready) in [("/mnt/home", "/home", home_ready), ("/mnt/tmp", "/tmp", tmp_ready)] {
+			if !ready || serix_mount(ROOT_CAP, source, target, MOUNT_BIND) != 0 {
+				println!("[init] persistent {} unavailable", target);
+			}
+		}
+
 	}
 	if option_env!("SERIX_TEST_GRANTS").is_some() {
 		let mut pair = [0; 2];
@@ -117,127 +204,53 @@ extern "C" fn main(rsp: usize) -> ! {
 		);
 		println!("[init] IPC grants verified");
 	}
-	let bin = opendir(ROOT_CAP, "/bin").unwrap();
+	/* Prefer the native executable directory while supporting older live payloads. */
+	let bin = opendir(ROOT_CAP, "/ubin")
+		.or_else(|error| if error == -3 { opendir(ROOT_CAP, "/bin") } else { Err(error) })
+		.unwrap();
 	let usr = opendir(ROOT_CAP, "/usr/bin").unwrap();
-	if option_env!("SERIX_TEST_FDS").is_some() {
-		let tmp = opendir(ROOT_CAP, "/tmp").unwrap();
-		let out = open_output(tmp, "fdcheck.txt", false).unwrap();
-		let out_cap = out.cap();
-		let pid = spawn_at_with_stdio(
-			bin.0.cap(),
-			"echo",
-			&["echo", "childline"],
-			&[],
-			[None, Some(out_cap), None],
-		);
-		if pid > 0 {
-			serix_wait(pid);
-		}
-		write(out_cap, b"parentline\n");
-		let mut shared_ok = false;
-		let fd = serix_open(ROOT_CAP, "/tmp/fdcheck.txt");
-		if fd >= 0 {
-			if let Ok(handle) = Handle::result(fd) {
-				let mut buf = [0u8; 64];
-				let mut total = 0usize;
-				loop {
-					let n = read(handle.cap(), &mut buf[total..]);
-					total += n;
-					if n == 0 || total >= buf.len() {
-						break;
-					}
-				}
-				let text = core::str::from_utf8(&buf[..total]).unwrap_or("");
-				shared_ok = text.contains("childline") && text.contains("parentline");
-				handle.close();
-			}
-		}
-		println!("[init] fds shared-cursor {}", if shared_ok { "ok" } else { "FAILED" });
-		let fd1 = serix_open(ROOT_CAP, "/tmp/fdcheck.txt");
-		let h1 = Handle::result(fd1).unwrap();
-		let parent_gen = h1.cap().generation;
-		let parent_slot = h1.cap().slot;
-		let spec = [fd_inherit(h1.cap(), 7, 1 | 8)];
-		let (pid, tokens) = spawn_at_with_stdio_fds(
-			usr.0.cap(),
-			"hello",
-			&["hello"],
-			&[],
-			[None; 3],
-			&spec,
-		);
-		if pid > 0 {
-			serix_wait(pid);
-		}
-		let tok = tokens[0];
-		let child_slot = (tok as u32) as usize;
-		let child_gen = (tok >> 32) as u32;
-		println!(
-			"[init] fds inheritance {}",
-			if pid > 0 && child_slot == 7 && child_gen != parent_gen { "ok" } else { "FAILED" }
-		);
-		h1.close();
-		let fd2 = serix_open(ROOT_CAP, "/tmp/fdcheck.txt");
-		let h2 = Handle::result(fd2).unwrap();
-		let (bad_pid, _) = spawn_at_with_stdio_fds(
-			usr.0.cap(),
-			"hello",
-			&["hello"],
-			&[],
-			[None; 3],
-			&[fd_inherit(h2.cap(), 3, 1 | 8)],
-		);
-		let mut one = [0u8; 1];
-		let still_open = read(h2.cap(), &mut one) == 1;
-		println!(
-			"[init] fds rollback {}",
-			if bad_pid <= 0 && still_open { "ok" } else { "FAILED" }
-		);
-		h2.close();
-		let (pid2, tokens2) = spawn_at_with_stdio_fds(
-			usr.0.cap(),
-			"hello",
-			&["hello"],
-			&[],
-			[None; 3],
-			&[fd_close(9)],
-		);
-		if pid2 > 0 {
-			serix_wait(pid2);
-		}
-		println!(
-			"[init] fds close {}",
-			if pid2 > 0 && tokens2[0] == 0 { "ok" } else { "FAILED" }
-		);
-		let fd3 = serix_open(ROOT_CAP, "/tmp/fdcheck.txt");
-		let h3 = Handle::result(fd3).unwrap();
-		let (pid3, tokens3) = spawn_at_with_stdio_fds(
-			usr.0.cap(),
-			"hello",
-			&["hello"],
-			&[],
-			[None; 3],
-			&[fd_inherit(h3.cap(), 7, 1 | 8)],
-		);
-		if pid3 > 0 {
-			serix_wait(pid3);
-		}
-		let gen2 = (tokens3[0] >> 32) as u32;
-		let reused_slot = h3.cap().slot == parent_slot;
-		let fresh_parent_gen = h3.cap().generation != parent_gen;
-		println!(
-			"[init] fds generation-reuse {}",
-			if pid3 > 0 && gen2 != h3.cap().generation && reused_slot && fresh_parent_gen {
-				"ok"
-			} else {
-				"FAILED"
-			}
-		);
-		h3.close();
-		let _ = tmp;
-	}
 	loop {
-		let shell = serix_spawn("/usr/bin/rsh");
+		let probe = if option_env!("SERIX_TEST_GRANTS").is_some() {
+			let handle = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+			assert_eq!(serix_seek(handle.cap(), 1), 0);
+			let map = InheritFile::new(handle.cap(), 8, 1);
+			let spawn = |files: &[InheritFile]| {
+				spawn_at_with_files(ROOT_CAP, "/usr/bin/rsh", &["rsh"], &[], [None; 3], files)
+			};
+			assert_eq!(spawn(&[map, map]), -22);
+			assert_eq!(spawn(&[InheritFile::new(handle.cap(), 3, 1)]), -22);
+			assert_eq!(spawn(&[InheritFile::new(handle.cap(), 8, 1 << 16)]), -22);
+			assert_eq!(spawn(&[InheritFile::new(handle.cap(), 8, 1 << 6)]), -2);
+			let closed = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+			assert_eq!(closed.close(), 0);
+			assert_eq!(spawn(&[InheritFile::new(closed.cap(), 8, 1)]), -9);
+			Some(handle)
+		} else {
+			None
+		};
+		let shell = if let Some(handle) = probe {
+			let transient = Handle::result(serix_open(ROOT_CAP, "/bin/core")).unwrap();
+			let mut fds = [0; 2];
+			let mut caps = [0; 2];
+			assert_eq!(serix_pipe(ROOT_CAP, &mut fds, &mut caps), 0);
+			let reader = Handle::result(fds[0] as isize).unwrap();
+			let writer = Handle::result(fds[1] as isize).unwrap();
+			assert_eq!(write(writer.cap(), b"abc"), 3);
+			assert_eq!(writer.close(), 0);
+			let files = [
+				InheritFile::new(handle.cap(), 8, 1),
+				InheritFile::new(handle.cap(), 9, 1),
+				InheritFile::new(transient.cap(), 10, 1),
+				InheritFile::new(reader.cap(), 11, 1),
+			];
+			let pid =
+				spawn_at_with_files(ROOT_CAP, "/usr/bin/rsh", &["rsh"], &[], [None; 3], &files);
+			assert_eq!(transient.close(), 0);
+			assert_eq!(reader.close(), 0);
+			pid
+		} else {
+			serix_spawn("/usr/bin/rsh")
+		};
 		if option_env!("SERIX_TEST_GRANTS").is_some() {
 			assert_eq!(grant(bin, shell, EXEC_RIGHTS | (1 << 16)), -2);
 			assert_eq!(grant(bin, 1, EXEC_RIGHTS), -2);
@@ -251,6 +264,13 @@ extern "C" fn main(rsp: usize) -> ! {
 			let (pid, status) = serix_wait(-1);
 			let code = status >> 8;
 			if pid == shell {
+				if let Some(handle) = probe {
+					let mut class = [0];
+					assert_eq!(read(handle.cap(), &mut class), 1);
+					assert_eq!(class, [1]);
+					handle.close();
+					println!("[init] inherited descriptor cursor verified");
+				}
 				println!("[init] rsh exited {}, restarting", code);
 				break;
 			}

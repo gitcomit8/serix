@@ -18,8 +18,8 @@ The normal boot starts one user process from the ISO module. Ring 3 init launche
 
 A recorded session that does all of the following on one boot:
 
-1. Limine delivers the ISO module at boot. Under `/dev/live`, the kernel finds its bootstrap partition by marker and starts `/sbin/init` from it.
-2. `init` starts `ext4d`, mounts the ext4 userland partition read-only at `/`, and optionally mounts a data partition at `/mnt` when `serix.data=/dev/...` is set on the Limine command line.
+1. Limine delivers the ISO module at boot. Under `/dev/live`, the kernel finds its bootstrap partition by marker and starts `/system/services/init` from it.
+2. `init` starts `ext4d`, mounts the ext4 userland partition read-only at `/`, and optionally mounts a compatible data partition at `/mnt`.
 3. `init` starts `policyd`, loads `/etc/serix/policy.toml`, and starts `/usr/bin/rsh`.
 4. `rsh` reaches a prompt with no kernel shell involvement; `ls /bin` shows `ls`, `cat`, `echo`, and `core` as names for the same inode.
 5. `ls /usr/bin`, `ls /`, `ls /tmp`, and `ls /root` resolve to the partitions and RAM directories defined below.
@@ -38,17 +38,17 @@ These came from the design interview and are not open for reinterpretation here.
 | Area | Decision |
 |---|---|
 | Directory primitive | `opendir` handles; **no** kernel cwd. `rsh` tracks its own cwd. |
-| Executable roots | `/bin` and `/usr/bin`, searched in that order. |
+| Executable roots | `/ubin` and `/usr/bin`, searched in that order in development; older live payloads use `/bin` for the first root. |
 | Utility packaging | Multiplexed core binary plus standalone ELFs allowed. |
 | Multiplexing | Real hardlinks, argv[0] dispatch. |
 | Payload delivery | Limine module in the ISO; GPT; ext2 bootstrap + ext4 userland. |
 | Payload access | Mounted read-only; never written at runtime. |
 | Payload identification | Marker file on the bootstrap partition. |
-| Init | `/sbin/init` from the payload; owns shell, daemons, policy, mounts. |
-| Shell | `/usr/bin/rsh` comes from the workspace crate `rsh/`. Set `RSH_BIN` to select a built ELF. |
+| Init | `/system/services/init` from the payload; owns shell, daemons, policy, mounts. |
+| Shell | `/usr/bin/rsh` comes from the latest external rsh `main`, cloned to `target/build/rsh` and built against this checkout's `ulib`. Set `RSH_BIN` to select a built ELF. |
 | Shell respawn | Always restart after exit or crash. |
-| Spawn rights | Shell may start programs only from `/bin` and `/usr/bin`. |
-| Descriptor inheritance | v0.1.0 uses fresh stdio; development spawn requests map selected standard streams and non-stdio descriptors with independent capabilities and shared offsets. |
+| Spawn rights | Shell may start programs only from its two delegated executable directories. |
+| Descriptor inheritance | v0.1.0 uses fresh stdio; development spawn requests map selected standard streams and explicit additional descriptors with independent capabilities and shared offsets. |
 | Exit status | POSIX wait-status encoding, code in bits 8–15. |
 | Capability enforcement | Full `authorization_for` table enforced before dispatch. |
 | Handle identity | Open returns an opaque `u64` token; the kernel validates generation internally (section 11, decision 1). |
@@ -56,7 +56,7 @@ These came from the design interview and are not open for reinterpretation here.
 | Home | RAM-backed `/root`. |
 | Devices | `/dev/null` and `/dev/console` in addition to disk nodes. |
 | `/boot` | Reserved now, empty, for the future installed layout. |
-| Data disk | Separate disk, GPT, one ext4 partition, mounted at `/mnt` only when explicitly selected with `serix.data=/dev/...`; absent is not fatal. |
+| Data disk | Separate disk, GPT, one ext4 partition, at `/mnt`; absent is not fatal. |
 
 ---
 
@@ -67,24 +67,24 @@ These came from the design interview and are not open for reinterpretation here.
 1. Enumerate PCI and take **all** virtio-blk functions, not just the first.
 2. Read the GPT on each disk and expose `/dev/sda`, `/dev/sda1`, ...; partition devices are block devices offset by partition start.
 3. Publish the Limine module as `/dev/live` and probe its partitions for `/SERIX.MRK`. Attached disks are eligible only for optional data.
-4. Mount that partition read-only at `/`. Verify `/sbin/init` and `/sbin/ext4d` exist and are ELF.
+4. Mount that partition read-only at `/`. Verify `/system/services/init` and `/system/services/ext4d` exist and are ELF.
 5. Mount the RAM directories at `/dev`, `/proc`, `/tmp`, `/root` so they survive the later root remount.
-6. Spawn `/sbin/init` with `parent_id = 0`, passing the boot partition's disk path as `argv[1]`.
+6. Spawn `/system/services/init` with `parent_id = 0`, passing the boot partition's disk path as `argv[1]`.
 7. If no marker is found, retry for a bounded period (three attempts), then start `kshell` with a serial explanation.
 
 The kernel does **not** mount ext4, spawn `ext4d`, spawn `policyd`, or synthesize a policy file after this milestone.
 
 ### 3.2 Init
 
-1. Spawn `/sbin/ext4d` from the bootstrap volume and wait until its request port answers.
+1. Spawn `/system/services/ext4d` from the bootstrap volume and wait until its request port answers.
 2. Mount partition 2 of the live image (`/dev/live2`) read-only at `/`. The current mount syscall returns zero on success. Init retains its bootstrap admin capability, and later spawns receive the new root.
-3. Spawn `/sbin/policyd` from the ext4 root, read `/etc/serix/policy.toml`, and apply it with `SYS_POLICY_RELOAD`.
-4. Mount the partition named by `serix.data=/dev/...` on the Limine command line at `/mnt`. If the option is absent or the device is unavailable, continue without a data mount and log the condition.
+3. Spawn `/system/services/policyd` from the ext4 root, read `/etc/serix/policy.toml`, and apply it with `SYS_POLICY_RELOAD`.
+4. Mount the first candidate data partition the kernel listed (an ext4 partition on an attached disk) at `/mnt`. Failure only logs.
 5. Open the two executable directories. Spawn `/usr/bin/rsh`, delegate both search grants, wait for exit, log its status and repeat.
 
 ### 3.3 Why the bootstrap partition exists
 
-The kernel has no ext4 reader; the ext4 mount path is an IPC stub whose daemon lives on the payload. A small partition that the kernel *can* read breaks that cycle without a second ext4 implementation. Only `/sbin/init` and `/sbin/ext4d` live there.
+The kernel has no ext4 reader; the ext4 mount path is an IPC stub whose daemon lives on the payload. A small partition that the kernel *can* read breaks that cycle without a second ext4 implementation. Only `/system/services/init` and `/system/services/ext4d` live there.
 
 **Implemented as ext2, not FAT32.** The kernel already has an ext2 reader (`fs/src/ext2/`), which is the only property this partition needs, and building an ext2 image needs only `mke2fs` — already required by `make disk` — while FAT32 would add `mkfs.fat` and `mtools` to the prerequisites. `make payload` builds the image; see [../payload/README.md](../payload/README.md).
 
@@ -96,8 +96,8 @@ The kernel has no ext4 reader; the ext4 mount path is an IPC stub whose daemon l
 
 | Partition | Type | Filesystem | Size | Contents | Access |
 |---|---|---|---|---|---|
-| 1 | Linux filesystem | ext2, 1 KiB blocks | 16 MiB | `/SERIX.MRK`, `/sbin/init`, `/sbin/ext4d` | read-only |
-| 2 | Linux filesystem | ext4 | remaining | `/bin`, `/usr/bin`, `/sbin`, `/etc`, `/boot` | read-only |
+| 1 | Linux filesystem | ext2, 1 KiB blocks | 16 MiB | `/SERIX.MRK`, `/system/services/init`, `/system/services/ext4d` | read-only |
+| 2 | Linux filesystem | ext4 | remaining | `/system/bin`, `/ubin`, `/bin`, `/usr/bin`, `/system/services`, `/etc`, `/boot` | read-only |
 
 `/SERIX.MRK` is a small text file carrying a layout version, e.g. `serix-payload 1`. It is the only marker the kernel needs, and it lives on the one filesystem the kernel can parse.
 
@@ -107,9 +107,9 @@ Partition 2 is found by convention (same disk, partition 2), which is why the bo
 
 | Partition | Type | Filesystem | Contents | Access |
 |---|---|---|---|---|
-| 1 | Linux filesystem | ext4 | user data, mounted at `/mnt` | journal-free read/write or recovered read-only |
+| 1 | Linux filesystem | ext4 | user data, mounted at `/mnt` | read/write |
 
-The kernel lists attached VirtIO and NVMe GPT partitions. Init mounts a partition at `/mnt` only when the Limine command line contains `serix.data=/dev/<name>`, for example `serix.data=/dev/nvme0n1p1`. The live device `/dev/live` is rejected. Missing, unselected or rejected data leaves `/mnt` empty. On supported journaled partitions, ext4d can write during [recovery](../ext4d/README.md#recovery-on-the-optional-data-partition) and rejects mutations afterward.
+Any attached GPT disk with an ext4 partition is eligible. The kernel lists the candidates and init takes the first. Missing data disk leaves `/mnt` empty.
 
 ### 4.3 Host build
 
@@ -119,12 +119,21 @@ Both disk images are host artifacts: GPT written with a partitioning tool, files
 
 ## 5. Root layout
 
-After init finishes, a program sees this tree. Sources differ per path, and only the marked paths are writable.
+The current live ISO uses the layout below. The proposed installed hierarchy is recorded in [FHS.md](FHS.md). After init finishes, a program sees this tree. Sources differ per path, and only the marked paths are writable.
 
 ```
 /
-├── bin/                  ext4 payload, read-only
-│   ├── core              multiplexed implementations
+├── system/
+│   ├── bin/
+│   │   └── core          multiplexed implementation (shared inode)
+│   └── services/
+│       └── policyd       policy service
+├── ubin/                 primary executable directory, hardlinks to core
+│   ├── ls, cat, echo
+│   ├── env, wc, true, false
+│   └── hello, core
+├── bin/                  transitional live compatibility directory
+│   ├── core              hardlink to /system/bin/core
 │   ├── ls ─┐
 │   ├── cat ├─ hardlinks to core
 │   ├── echo┤
@@ -133,9 +142,6 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 │   └── bin/              ext4 payload, read-only
 │       ├── rsh           the shell
 │       └── ...           standalone utilities
-├── sbin/                 ext4 payload, read-only
-│   ├── policyd
-│   └── ...
 ├── etc/                  ext4 payload, read-only
 │   └── serix/
 │       └── policy.toml
@@ -146,19 +152,23 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 ├── proc/                 pseudo-filesystem, read-only
 │   └── serix/
 │       └── cap-audit
-├── tmp/                  RAM, writable, cleared on boot
+├── home/                 optional data ext4, otherwise empty read-only placeholder
+├── tmp/                  data ext4 if provisioned, otherwise RAM
+├── ramfs/                volatile frame-backed files, RAM quota
 ├── root/                 RAM, writable, cleared on boot
 └── mnt/                  optional ext4 data disk (empty when absent)
 ```
 
 | Path | Backing | Writable | State |
 |---|---|---|---|
-| `/bin`, `/usr/bin`, `/sbin`, `/etc`, `/boot` | payload ext4, mounted read-only | no | live |
+| `/system/bin`, `/ubin`, `/bin`, `/usr/bin`, `/system/services`, `/etc`, `/boot` | payload ext4, mounted read-only | no | live |
 | `/` (mount point itself) | payload ext4 root | no | live |
 | `/dev` | `RamDir` mounted by kernel | yes | exists |
 | `/proc/serix/cap-audit` | audit ring pseudo-file | no | exists |
-| `/tmp` | `RamDir` mounted by kernel | yes | live |
+| `/home` | data ext4 if provisioned, otherwise read-only payload | conditional | persistent with data disk |
+| `/tmp` | data ext4 if provisioned, otherwise `RamDir` | yes | conditional |
 | `/root` | `RamDir` mounted by kernel | yes | live |
+| `/ramfs` | frame-backed files, quota of usable RAM / 8 | yes | volatile |
 | `/mnt` | data ext4, mounted by init | yes | optional, live |
 | `/dev/null`, `/dev/console` | special inodes | n/a | missing |
 | `/dev/live*` | read-only ISO module and partitions | no | live |
@@ -166,11 +176,11 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 
 ### Layout rules
 
-1. **Search order is fixed:** `/bin` then `/usr/bin`. No `PATH`; the environment is empty.
+1. **Search order is fixed:** `/ubin` then `/usr/bin` on the development payload. Init uses `/bin` as the first directory when booting an older payload that lacks `/ubin`. The shell passes PWD and exported variables to children; executable lookup uses the delegated directory capabilities.
 2. **No extensions.** `ls`, not `ls.elf`.
 3. **Static, non-PIE ELF at `0x200000`**, built with `user.ld`. No interpreter, no dynamic linker, no TLS.
 4. **No shebang or script execution.**
-5. **Hardlinks are real ext4 links.** `/bin/ls` and `/bin/core` share an inode; argv[0] decides behavior.
+5. **Hardlinks are real ext4 links.** `/ubin/ls`, `/system/bin/core` and transitional `/bin/ls` share an inode; argv[0] decides behavior.
 6. **Read-only userland.** Programs that need to write use `/tmp`, `/root`, or `/mnt`; writes to `/bin` fail with `EROFS`.
 7. **No permission bits.** Read-only is a mount property, not a mode; there are no users yet.
 8. **Case-sensitive.**
@@ -189,7 +199,7 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 | Exit | `SYS_EXIT(0..255)`; parent receives wait-status, code in bits 8–15 |
 | Capability slots | 0 stdin, 1 stdout, 2 stderr, 3 root lookup for ordinary programs. Daemon slots are described in B10. |
 | Open handles | Returned as one opaque `u64` token, presented on every later call (section 11, decision 1) |
-| Descriptor inheritance | Legacy spawn gives fresh stdio. Extended spawn maps selected streams and explicitly granted descriptors. See B9. |
+| Descriptor inheritance | Legacy spawn gives fresh stdio. Extended spawn accepts three stream tokens and up to 16 explicit additional descriptor mappings. |
 | Stdio | fd 0 keyboard, fd 1 framebuffer console and serial, fd 2 serial |
 | cwd | None in the kernel. `rsh` holds an opendir handle and resolves relative paths itself |
 | Runtime | `ulib`-compatible ABI. `rsh` is built in this workspace against the same `ulib` |
@@ -204,12 +214,12 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 |---|---|
 | Disk discovery, GPT, device nodes | kernel |
 | Finding the payload, mounting the bootstrap volume at `/` | kernel |
-| Starting `/sbin/init`, fallback to `kshell` | kernel |
+| Starting `/system/services/init`, fallback to `kshell` | kernel |
 | Mounting ext4 payload and data disks | init, via a mount syscall |
 | Starting and restarting `ext4d`, `policyd`, `rsh` | init |
 | Loading policy from the payload | init |
 | Path lookups, capability checks, VFS | kernel |
-| ext4 parsing, including hardlinks | `ext4d`, read-only for payload; writes on journal-free `/mnt`, read-only after JBD2 recovery |
+| ext4 parsing, including hardlinks | `ext4d`, read-only for payload; read/write for `/mnt` |
 | Shell behavior, builtins, cwd | `rsh` |
 
 ---
@@ -221,14 +231,14 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 | Multiple virtio-blk functions | `drivers/src/virtio.rs` | table of up to 8 devices, one IRQ vector and ISR address each |
 | Whole-disk and partition nodes | `kernel/src/init/filesystem.rs` | `/dev/sda`, `/dev/sdb`, ... plus validated GPT entries as `/dev/sdXN` |
 | GPT parsing | `fs/src/gpt.rs` | primary header only; CRC-validated; backup table, overlap detection, and MBR fallback absent |
-| ext2 read | `fs/src/ext2/` | sufficient for the bootstrap volume (marker scan, `/sbin/init`, `/sbin/ext4d`) |
+| ext2 read | `fs/src/ext2/` | sufficient for the bootstrap volume (marker scan, `/system/services/init`, `/system/services/ext4d`) |
 | FAT32 read/write | `fs/src/fat32/` | not used by the payload; kept for interoperability |
-| ext4 read/write through `ext4d` | `fs/src/ext4/` | Separate payload and data states. Only journal-free data permits mutations. Existing hardlinks resolve to the same inode. |
+| ext4 read/write through `ext4d` | `fs/src/ext4/` | Separate read-only payload and writable data states. Existing hardlinks resolve to the same inode. |
 | Mount table | `vfs/src/lib.rs` | Longest-prefix lookup, replacement on remount, `SYS_MOUNT` and `SYS_UMOUNT` |
 | ELF loading | `kernel/src/process.rs` | Disk ELFs, initial argument block and bootstrap grants |
 | `SYS_SPAWN` | `kernel/src/syscall.rs` | A directory token, executable leaf, argv and envp. Only init and RSH have startup launch grants. |
 | `SYS_WAIT` | `kernel/src/syscall.rs` | works, wait-status encoding |
-| Descriptor handling | `kernel/src/fd.rs` | Generation-checked handles, shared duplicate offsets and explicit stream and descriptor mappings in development |
+| Descriptor handling | `kernel/src/fd.rs` | Generation-checked handles, shared duplicate offsets and explicitly mapped stdio in development |
 | RamDir/RamFile | `vfs/src/lib.rs` | Temporary root and independent `/dev`, `/proc`, `/tmp`, `/root` mounts |
 | Policy | `ulib/examples/init.rs` | Init requests a reload from the payload and checks the daemon response. |
 | kshell | `kernel/src/kshell.rs` | Ring 0 fallback only |
@@ -295,7 +305,7 @@ The kernel passes the disk path as `argv[1]` and compatible GPT ext4 partitions 
 
 ### B5 — Init: orchestration, switch root, respawn
 
-**Verified in QEMU.** The kernel enqueues only `/sbin/init` on normal boot. Init starts ext4d with a read-only partition descriptor and an optional writable data descriptor. A ping checks readiness before the first ext4 mount. Init mounts a data partition only when `serix.data=/dev/...` is set, launches policyd, reloads the payload policy, checks the rule count and supervises rsh. Missing or unselected data leaves an empty `/mnt`. A startup failure exits init into kshell.
+**Verified in QEMU.** The kernel enqueues only `/system/services/init` on normal boot. Init starts ext4d with a read-only partition descriptor and an optional writable data descriptor. A ping checks readiness before the first ext4 mount. Init selects the first compatible data partition, launches policyd, reloads the payload policy, checks the rule count and supervises rsh. Missing data leaves an empty `/mnt`. A startup failure exits init into kshell.
 
 Run the following from the repository root.
 
@@ -309,7 +319,7 @@ The four-CPU boot produced these serial checkpoints, with unrelated lines omitte
 
 ```text
 [boot] /dev/live1 /SERIX.MRK
-[boot] /sbin/init pid=2
+[boot] /system/services/init pid=2
 [init] payload /dev/live
 [init] ext4d ready
 [SYS_MOUNT] /dev/live2 -> / (read-only)
@@ -332,7 +342,7 @@ The matrix also boots with one CPU, boots with and without optional storage, cha
 
 **Read side verified.** The image builder creates hardlinks for `ls`, `cat` and `echo`. The guest reports matching inode numbers with `ls -i /bin`.
 
-**Runtime link creation verified.** On the writable `/mnt` data partition the probe creates a file, hardlinks it with `SYS_LINK` (26), reads the bytes back through the new name, then unlinks it; the source stays readable with the link count decremented. `SYS_LINK` takes the source file capability and the target directory capability plus a NUL-terminated name pointer, and is authorized by `METADATA` on both.
+**Remaining work.** Runtime link creation and unlink accounting on writable volumes.
 
 **Why it was a blocker.** `/bin/core` must serve as `ls`, `cat`, `echo`, and the rest through argv[0] without duplicating bytes.
 
@@ -340,8 +350,8 @@ The matrix also boots with one CPU, boots with and without optional storage, cha
 
 - [ ] `ext4d` read path: return the inode link count, allow multiple directory entries to resolve to the same inode, and keep names distinct.
 - [ ] VFS: no change needed for reads, but confirm two paths to one inode both parse as ELF and both spawn.
-- [x] Write path for `/mnt`: `link`/`unlink` with correct link-count decrement and block freeing only at zero.
-- [x] Reject link creation across filesystems and on read-only mounts.
+- [ ] Write path for `/mnt`: `link`/`unlink` with correct link-count decrement and block freeing only at zero.
+- [ ] Reject link creation across filesystems and on read-only mounts.
 - [x] A tool or host step that creates the links when building the payload image.
 
 **Done when.** `ls -i`-equivalent reporting shows identical inode numbers for `core` and `ls`, both execute, and deleting one name on the writable data filesystem leaves the other readable with the count decremented.
@@ -360,15 +370,18 @@ The B10 request carries argv and envp. The kernel copies and checks the UTF-8 st
 
 ### B9 — Descriptor inheritance
 
-**Development state.** Legacy spawn creates fresh standard streams. Extended spawn maps
-selected parent streams to child slots 0–2 and supports up to 16 explicit descriptor mappings
-or closes. Each child gets its own capability tokens. References to the same open file share
-a cursor. The kernel checks rights and rolls back a failed launch before the child can run.
+**Not a v0.1.0 blocker** (demoted 2026-11-14). Only the redirect and pipe items need it; the acceptance session's core path does not.
 
-The shell closes unused pipe endpoints and supports redirection and append. QEMU covers
-shared offsets, stale handles, failed setup, early reader exit and denial on the live root.
-Truncating deeper ext4 extent trees remains open. See the [native ABI](KERNEL_API.md) and
-[application portability goals](ROADMAP.md#4-make-applications-portable).
+**Development state.** The 72-byte spawn request maps selected parent standard streams to child slots 0–2. The 88-byte request also accepts up to 16 explicit file mappings to child slots 8–63. Both use independently authorized capabilities sharing inode and cursor ownership. The legacy request still mints fresh console inodes. The explicit mapping contract supersedes the original proposal to copy the complete descriptor table, preserving capability attenuation and deterministic pipe EOF.
+
+- [x] Install selected descriptors before the child is scheduled, with independent authority and shared offsets.
+- [x] Release references on close, failed setup and exit; unused pipe endpoints close normally.
+- [x] Preserve bootstrap slots and reject duplicate destinations, stale source tokens and invalid rights.
+- [x] Pipe data between children and redirect output through inherited standard streams.
+
+Deep ext4 extent-tree truncation remains storage follow-up work.
+
+The descriptor mapping probe is built with `SERIX_TEST_GRANTS=1 make iso` and run with `python3 scripts/userland-smoke.py --inheritance-only`. It checks duplicate and reserved targets, stale tokens, rights attenuation, sharing between child descriptors and parent, parent close before child execution, child close, generation reuse, and inherited non-stdio pipe data and EOF. Rebuild with ordinary `make iso` for the standard userland matrix and hardware ISO. On 2026-12-21 both the dedicated probe and ordinary QEMU matrix passed, with zero free-frame drift over 50 launches at one and four CPUs. The ordinary BIOS and OVMF UEFI boots and all 15 host tests also passed.
 
 ### B10 — Syscall authorization and delegation
 
@@ -379,10 +392,10 @@ Truncating deeper ext4 extent trees remains open. See the [native ABI](KERNEL_AP
 | init | Root lookup, spawn, wait, control and platform administration in slot 3. Service ports in slots 4–7. |
 | ext4d | Request and reply ports in slots 3–4. Read-only payload partition in 5 and optional writable partition in 6. |
 | policyd | Request and reply ports in slots 3–4. Read access to the pinned policy file in 5. |
-| rsh | Root lookup, wait and power control in 3. Lookup and spawn for `/bin` and `/usr/bin` in 4 and 5. |
+| rsh | Root lookup, wait and power control in 3. Lookup and spawn for `/ubin` (or legacy `/bin`) and `/usr/bin` in 4 and 5. |
 | Ordinary child | Root lookup in 3. No spawn, wait, delegation or administration. |
 
-Init's admin spawn accepts the three bootstrap service paths. Init opens `/bin` and `/usr/bin` with delegable launch authority. `SYS_GRANT` (36) takes the source token, direct child PID and rights mask. It derives a live subset and returns the child's token. The kernel stages one shell until both grants are installed, so a newly scheduled shell cannot race init. Other launches resolve a single leaf through the authorized directory inode. `SYS_WAIT` (5) takes the wait token, PID, status pointer and options. It checks the caller's child set.
+Init's admin spawn accepts the three bootstrap service paths. Init opens `/ubin` (falling back to legacy `/bin` if absent) and `/usr/bin` with delegable launch authority. Ordinary lookup of `/ubin` does not yield SPAWN rights. `SYS_GRANT` (36) takes the source token, direct child PID and rights mask. It derives a live subset and returns the child's token. The kernel stages one shell until both grants are installed, so a newly scheduled shell cannot race init. Other launches resolve a single leaf through the authorized directory inode. `SYS_WAIT` (5) takes the wait token, PID, status pointer and options. It checks the caller's child set.
 
 The interactive shell uses `SYS_POWER` (96) with its slot 3 token and an action of 0 for shutdown or 1 for reboot. The POWER right is independent of PLATFORM_ADMIN. Ordinary children receive neither right. Recovery kshell uses the same kernel power functions. Reboot uses the ACPI reset register when it supports byte writes in I/O space. Shutdown currently assumes the QEMU Q35 S5 sleep type at PM1a port 0x604. It does not implement general AML sleep-state discovery or a filesystem shutdown protocol.
 
@@ -392,7 +405,11 @@ Port creation requires CONTROL, writes a slot and generation pair to the output 
 
 ### B11 — `ulib` and the `rsh` contract
 
-The workspace shell uses `../ulib` for entry, arguments, I/O, directory handles, spawn and wait. RSH uses a reclaiming heap for persistent shell state and keeps 64 history lines. The fallback shell uses a resettable bump allocator. The entry shim forwards the initial stack pointer. Programs that need argv call `capture_args`.
+The external shell uses the current Serix `ulib` for entry, arguments, I/O, directory handles, spawn and wait. RSH uses a reclaiming heap for persistent shell state and keeps 64 history lines. The fallback shell uses a resettable bump allocator. The entry shim forwards the initial stack pointer. Programs that need argv or envp call `capture_args`. The `ulib::env(index)` and `getenv(name)` accessors borrow initial environment entries. `rsh` maintains local variables with `set`, marks existing variables for inheritance with `export NAME`, and removes them with `unset NAME`. The exported environment is copied for each external launch and pipeline stage. The shell supplies its current absolute PWD automatically, leaving up to 15 exported variables within ulib's 16-entry request limit. PWD is a path hint used by the shared `ulib::paths` normalizer; a child still uses capability-checked lookup to open files.
+
+The shell also supports a bounded table of 32 background children. `start PROGRAM [ARGS]` launches a scoped external executable with EOF on stdin and inherited output streams. `jobs` reports running and completed children; `wait [PID]` consumes a retained status or waits for the specified child, and without a PID consumes all tracked jobs. The shell uses nonblocking waits while idle to reclaim completed processes without requiring a separate command. A full table requires waiting for existing jobs before launching more.
+
+The live coreutils executable now provides `env`, `wc`, `true` and `false` through additional hardlinks. `wc [FILE]` prints line, word and byte counts using bounded streaming reads; with no file it reads stdin. Relative file arguments work for both foreground execution and pipeline stages. The shell's current directory remains userspace-managed.
 
 ### B12 — Lifecycle and reclamation
 
@@ -425,13 +442,17 @@ root=$PWD
 toolchain=$(rustup show active-toolchain | cut -d' ' -f1)
 (cd /tmp && cargo +"$toolchain" test --lib --manifest-path "$root/Cargo.toml" \
     --target x86_64-unknown-linux-gnu -p capability -p ulib -p vfs)
-rustc --edition 2024 --test rsh/src/paths.rs -o /tmp/rsh-paths
+rustc --edition 2024 --test ulib/src/paths.rs -o /tmp/rsh-paths
 /tmp/rsh-paths
-rustc --edition 2024 --test rsh/src/tokenizer.rs -o /tmp/rsh-tokens
+rustc --edition 2024 --test target/build/rsh/src/tokenizer.rs -o /tmp/rsh-tokens
 /tmp/rsh-tokens
+rustc --edition 2024 --test target/build/rsh/src/parser.rs -o /tmp/rsh-parser
+/tmp/rsh-parser
 ```
 
 The host matrix checks correct and incorrect object classes and rights, stale generations, revocation and expiry. The restart test checks continued operation. The B12 reclamation test additionally checks frame accounting.
+
+External shell build validation (2026-12-23): rsh `327b168` was freshly cloned from GitHub, rebuilt against this checkout and packaged byte-for-byte into the ext4 payload. A cached build refreshed the remote, and a local fixture advanced `main` to verify fast-forward updates. Five host parser/expansion tests, BIOS boot, USB keyboard input on one/four CPUs, OVMF UEFI USB input and explicit descriptor inheritance passed. The full userland matrix passed across the initial run and a resumed run after correcting an assertion for interleaved kernel process diagnostics; both 50-launch reclamation runs had constant free-frame counts.
 
 ### B13 — Extended CPU state (x87/SSE)
 
@@ -442,7 +463,7 @@ The host matrix checks correct and incorrect object classes and rights, stale ge
 **Work.**
 
 - [x] Enable `CR4.OSFXSR` and `CR4.OSXMMEXCPT` on every CPU (plus `OSXSAVE` and `XCR0` if XSAVE is used). — FXSAVE form only; `hal::cpu::enable_sse()` runs on the BSP and on every AP.
-- [x] Give each task a save area (FXSAVE: 512 bytes, 16-byte aligned; XSAVE: sized from CPUID leaf 0xD) and save/restore it across context switches, eagerly or lazily. — eager FXSAVE; XSAVE and lazy restore stay deferred (see [kernel reliability](ROADMAP.md#3-keep-the-kernel-reliable-under-load)).
+- [x] Give each task a save area (FXSAVE: 512 bytes, 16-byte aligned; XSAVE: sized from CPUID leaf 0xD) and save/restore it across context switches, eagerly or lazily. — eager FXSAVE; XSAVE and lazy restore stay deferred (see Phase 10 below).
 - [x] Decide and document whether kernel code may use SSE; if it may not, enforce it in the target spec. — kernel code may use SSE: `CR0.EM` is cleared and the same eager save covers Ring 0 tasks such as `kshell`, so no target-spec change is needed. Nothing in the kernel uses SSE today.
 - [x] Stress test: two Ring 3 programs each hold a distinct XMM/x87 pattern and verify it across preemptions. — both workers report `mismatches=0`; 5/5 boots at `-smp 4`.
 
@@ -455,7 +476,7 @@ Ordered for independently demonstrable checkpoints. Each step ends in a bootable
 | Step | Work | Depends on | Checkpoint |
 |---|---|---|---|
 | 0 | Interface decisions (section 11) | — | Recorded |
-| 1 | `make payload`: ext2 bootstrap (`/SERIX.MRK`, `/sbin/init`, `/sbin/ext4d`) plus ext4 userland | — | Both partitions mount on Linux |
+| 1 | `make payload`: ext2 bootstrap (`/SERIX.MRK`, `/system/services/init`, `/system/services/ext4d`) plus ext4 userland | — | Both partitions mount on Linux |
 | 2 | B3 `SYS_MOUNT`, `MS_RDONLY`, read-only `ext4d` | 1 | Writes to `/` return `EROFS` |
 | 3 | B8 `argv`/`envp` | — | Test program prints `argc`/`argv[1]` |
 | 3b | B13 x87/SSE state saved per task | — | ✅ Two-process XMM stress test passes |
@@ -465,9 +486,9 @@ Ordered for independently demonstrable checkpoints. Each step ends in a bootable
 | 7 | B11 ABI and `ulib`, then `rsh` | 3, 6 | **C:** Ring 3 prompt |
 | 8 | B10 `SYS_GRANT`, then enforcement | 5, 7 | Scoped spawn proven by a denial |
 | 9 | B12 address-space teardown | 5 | Bounded frames over fifty starts |
-| 10 | B9 inheritance, B6 hardlinks | 6 | Verified in development after v0.1.0 |
+| 10 | B9 inheritance, B6 hardlinks | 6 | Optional for v0.1.0 |
 
-The live shell exercises relative handles, scoped spawn, and bounded address-space teardown. Development spawn requests add general non-stdio descriptor inheritance and close entries. Writable-volume unlink accounting keeps shared inodes until the last link; runtime hardlink creation on `/mnt` is implemented and verified (`SYS_LINK`, 26).
+The live shell exercises relative handles, scoped spawn, and bounded address-space teardown. Writable-volume hardlink accounting remains follow-up work.
 
 **Step 2 before step 3** is deliberate: `MS_RDONLY` is what keeps a wrong write from destroying the payload image during discovery testing.
 
@@ -478,7 +499,7 @@ The live shell exercises relative handles, scoped spawn, and bounded address-spa
 Settled 2026-11-14. These constrain implementation; do not reopen them mid-step.
 
 1. **Handle encoding** uses a 64-bit token with a 32-bit slot and generation. The sign bit is reserved for errors.
-2. **Spawn** uses `SYS_SPAWN(slot, generation, request_ptr, size)`. The legacy 48-byte request has six 64-bit words: name pointer and length, argv pointer and count, envp pointer and count. The 72-byte development request adds three parent stream tokens. The 96-byte development request adds a descriptor-map pointer, map count and child-token result pointer. Each vector entry contains a pointer and byte length.
+2. **Spawn** uses `SYS_SPAWN(slot, generation, request_ptr, 48)`. Six consecutive 64-bit words hold the name pointer and length, argv pointer and count, and envp pointer and count. Each vector entry contains a pointer and byte length.
 
 3. **Delegation — `SYS_GRANT`.** Explicit transfer of rights on a capability, with the receiver's slot chosen by the kernel. A path-keyed spawn table cannot express "this shell may spawn from `/bin` and `/usr/bin`" without duplicating the policy engine.
 4. **Daemon readiness.** Init sends a ping and yields between reply checks. The bounded wait lets a failed daemon trigger recovery.
@@ -493,14 +514,30 @@ Settled 2026-11-14. These constrain implementation; do not reopen them mid-step.
 
 ## 12. Accepted limitations for v0
 
-- No signals. A hung program cannot be interrupted; recovery is `reboot` from `kshell`.
+- `kill PID [9|15]` requests default termination of a direct runnable or timer-sleeping child. Pipe/IPC wait cancellation and catchable signals are still pending.
 - No users or permission bits. Read-only means mounted read-only; every process can read everything mounted.
-- No persistence outside `/mnt`; `/tmp` and `/root` reset on reboot.
-- No networking, no clock beyond timer ticks.
+- Provisioned data disks expose persistent `/home` and disk-backed `/tmp` as aliases of `/mnt/home` and `/mnt/tmp`. Without those directories, `/tmp` remains volatile and `/home` is empty. `/root` resets on reboot.
+- No networking. The native clock reports uncalibrated BSP ticks; `ticks`
+  prints the count, and `sleep TICKS` waits on the scheduler timer queue.
 - One console; `rsh` and `kshell` must not both read the keyboard.
 - The payload is fixed at build time; changing a utility means rebuilding the ISO.
 - `kshell` remains in the kernel as a fallback and bypasses capability checks by construction.
 
 ## 13. Non-goals
 
-Disk installation, bootloader installation, installed-system UEFI boot, networking, dynamic linking, `fork`/`execve`, multi-user, package management. The live ISO and Limine remain the delivery mechanism.
+Disk installation, bootloader installation, installed-system UEFI boot, networking, dynamic linking, TLS, multi-user, package management. The live ISO and Limine remain the delivery mechanism.
+
+Native `exec PROGRAM [ARGS]` in rsh uses the delegated executable directories
+and exported environment. It replaces the shell image in place. Init waits
+for the same PID and restarts rsh when the replacement exits.
+
+`fork PROGRAM [ARGS]` copies the shell image into a private child which then
+execs the named program. The shell retains its own image and waits for the
+child. The selected stdio, root lookup and executable directory grants are
+explicitly delegated.
+
+`threadcheck` starts native shared-address-space tasks with distinct user
+stacks and explicitly selected descriptor capabilities. It checks that
+shared memory survives clone and join, that overlapping stacks and exec
+while shared are refused, and that a thread can outlive its parent task.
+The user address space is freed after its last owner exits.

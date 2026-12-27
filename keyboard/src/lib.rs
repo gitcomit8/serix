@@ -7,7 +7,17 @@
 
 #![no_std]
 
-use spin::Mutex;
+use spin::{Mutex, Once};
+
+pub mod ps2;
+pub mod usb;
+
+static POLLER: Once<fn()> = Once::new();
+
+/* Register the native host-controller poller once during boot. */
+pub fn register_poller(poll: fn()) {
+	POLLER.call_once(|| poll);
+}
 
 /*
  * US QWERTY scancode Set 1 to ASCII mapping table
@@ -86,21 +96,6 @@ impl RingBuffer {
 // Global static instance
 static INPUT_BUF: Mutex<RingBuffer> = Mutex::new(RingBuffer::new());
 
-/* Optional polling source (for example USB HID) called when the queue is empty. */
-static POLL_HOOK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-/* set_poll_hook - Install a bounded input poll callback. */
-pub fn set_poll_hook(hook: fn()) {
-	POLL_HOOK.store(hook as usize, core::sync::atomic::Ordering::Release);
-}
-
-/* inject_key - Add a character from a non-PS/2 input source. */
-pub fn inject_key(ascii: u8) {
-	x86_64::instructions::interrupts::without_interrupts(|| {
-		INPUT_BUF.lock().push(ascii);
-	});
-}
-
 /*
  * handle_scancode - Process keyboard scancode
  * @scancode: Raw scancode from keyboard controller
@@ -111,6 +106,31 @@ pub fn inject_key(ascii: u8) {
 pub fn handle_scancode(scancode: u8) {
 	use core::sync::atomic::{AtomicU8, Ordering};
 	static SHIFT: AtomicU8 = AtomicU8::new(0);
+	static CAPS: AtomicU8 = AtomicU8::new(0);
+	static CAPS_DOWN: AtomicU8 = AtomicU8::new(0);
+	static EXTENDED: AtomicU8 = AtomicU8::new(0);
+	let remaining = EXTENDED.load(Ordering::Relaxed);
+	if remaining != 0 {
+		EXTENDED.store(remaining - 1, Ordering::Relaxed);
+		if remaining == 1 && scancode == 0x1c {
+			push_key(b'\n');
+		}
+		return;
+	}
+	if scancode == 0xe0 || scancode == 0xe1 {
+		EXTENDED.store(if scancode == 0xe0 { 1 } else { 5 }, Ordering::Relaxed);
+		return;
+	}
+	if scancode == 0x3a {
+		if CAPS_DOWN.swap(1, Ordering::Relaxed) == 0 {
+			CAPS.fetch_xor(1, Ordering::Relaxed);
+		}
+		return;
+	}
+	if scancode == 0xba {
+		CAPS_DOWN.store(0, Ordering::Relaxed);
+		return;
+	}
 	let key = scancode & 0x7f;
 	if key == 0x2a || key == 0x36 {
 		let bit = if key == 0x2a { 1 } else { 2 };
@@ -127,7 +147,14 @@ pub fn handle_scancode(scancode: u8) {
 
 	// Translate and buffer printable characters
 	if let Some(&ascii) = SCANDCODE_TO_ASCII.get(scancode as usize) {
-		let ascii = if SHIFT.load(Ordering::Relaxed) == 0 {
+		let shift = SHIFT.load(Ordering::Relaxed) != 0;
+		let ascii = if ascii.is_ascii_lowercase() {
+			if shift ^ (CAPS.load(Ordering::Relaxed) != 0) {
+				ascii.to_ascii_uppercase()
+			} else {
+				ascii
+			}
+		} else if !shift {
 			ascii
 		} else {
 			match scancode {
@@ -146,11 +173,13 @@ pub fn handle_scancode(scancode: u8) {
 		};
 		if ascii != 0 {
 			// Push to ring buffer (interrupt safe)
-			x86_64::instructions::interrupts::without_interrupts(|| {
-				INPUT_BUF.lock().push(ascii);
-			});
+			push_key(ascii);
 		}
 	}
+}
+
+fn push_key(key: u8) {
+	x86_64::instructions::interrupts::without_interrupts(|| INPUT_BUF.lock().push(key));
 }
 
 /*
@@ -159,20 +188,10 @@ pub fn handle_scancode(scancode: u8) {
  * Return: Some(character) if available, None if buffer empty
  */
 pub fn pop_key() -> Option<u8> {
-	let key = x86_64::instructions::interrupts::without_interrupts(|| INPUT_BUF.lock().pop());
-	if key.is_some() {
-		return key;
-	}
-	let hook = POLL_HOOK.load(core::sync::atomic::Ordering::Acquire);
-	if hook != 0 {
-		// Safety: the hook is installed once during kernel driver initialization
-		// and remains valid for the kernel lifetime.
-		let poll: fn() = unsafe { core::mem::transmute(hook) };
+	if let Some(poll) = POLLER.get() {
 		poll();
-		x86_64::instructions::interrupts::without_interrupts(|| INPUT_BUF.lock().pop())
-	} else {
-		None
 	}
+	x86_64::instructions::interrupts::without_interrupts(|| INPUT_BUF.lock().pop())
 }
 
 /*
