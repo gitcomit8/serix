@@ -1,6 +1,8 @@
-# Phase 7 implementation testing guide
+# ACPI and platform testing
 
-This guide covers the Phase 7 code currently implemented in this branch: ACPI parsers and boot discovery, xAPIC/x2APIC register setup, AP callbacks through Limine MP, bounded IPI mailboxes, and PCI inventory for NVMe/xHCI devices. It also gives the boot smoke test. The remaining Phase 7 hardware features are not present yet.
+Use this guide to validate ACPI parsing, APIC mode selection, CPU startup and PCI discovery.
+The [driver reference](../drivers/README.md) covers the NVMe and xHCI drivers.
+The [roadmap](ROADMAP.md) defines the hardware qualification criteria.
 
 ## 1. Run the ACPI parser tests
 
@@ -76,4 +78,4 @@ The APIC mode line verifies which register path was selected. AP callback startu
 
 ACPI table discovery currently validates RSDP, root SDT, child SDT checksums and bounds, and parses MADT topology, DMAR remapping-unit descriptors, and selected FADT fields. DMAR is diagnostic only. FADT supplies the limited Q35 shutdown and compatible reset controls. MADT data is not yet the source of I/O APIC routing or AP startup. The kernel still uses its existing APIC setup and Limine MP callback path.
 
-Remaining implementation work includes IOMMU isolation, Ring 3 NVMe/XHCI drivers, broad ACPI power transitions, kernel AP startup via INIT/SIPI, or end-to-end TLB shootdown; the full Phase 7 deliverables remain unfinished. x2APIC selection and AP callback startup are QEMU-tested; mailbox acknowledgement behavior is not yet exercised end to end. The roadmap records their current boundaries. For the live CLI, run `make iso data`, `scripts/boot-smoke.sh` and `python3 scripts/userland-smoke.py` (including shell `shutdown`/`reboot` on Q35).
+Remaining implementation work includes IOMMU isolation, Ring 3 NVMe/XHCI drivers, broad ACPI power transitions, kernel AP startup via INIT/SIPI, or end-to-end TLB shootdown; see [kernel reliability](ROADMAP.md#3-keep-the-kernel-reliable-under-load) for the stress criteria. x2APIC selection and AP callback startup are QEMU-tested; mailbox acknowledgement behavior is not yet exercised end to end. For the live CLI, run `make iso data`, `scripts/boot-smoke.sh` and `python3 scripts/userland-smoke.py` (including shell `shutdown`/`reboot` on Q35).

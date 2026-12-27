@@ -4,6 +4,11 @@
 
 ### Added
 
+- Linux HTree lookup and paged directory listing. New directories use the linear layout.
+- Replace the private log format with internal JBD2 recovery for selected ext4 data partitions, followed by read-only service.
+  The formatter creates journal-free filesystems. [Recovery limits](ext4d/README.md#recovery-on-the-optional-data-partition)
+  and [Linux/QEMU fixtures](scripts/journal-smoke.py) describe the tested subset.
+- VirtIO-blk negotiates write-through to order recovery writes.
 - Explicit spawn standard-stream and general non-stdio descriptor inheritance: 96-byte `SYS_SPAWN` request with up to 16 map/close entries, attenuated rights, shared open-file cursors, child-token results, rollback on failed setup, and `ulib` wrappers `spawn_at_with_stdio_fds`, `fd_inherit` and `fd_close`.
 - Shell pipelines, RAM and inline-extent ext4 output truncation, new-file redirection and append. Pipe drop handling is atomic, and tests cover malformed pipelines, read-only destinations, early reader close (EPIPE path), shared cursor, rollback, close and generation reuse.
 - Generic polled xHCI driver with boot-protocol USB HID keyboard support, hotplug and input routing into the existing keyboard queue. QEMU typing works with PS/2 absent, and disconnect/reconnect passes.
@@ -15,7 +20,7 @@
 ### Documentation
 
 - Reconcile the v0.1.0 architecture, native ABI, boot flow, memory ownership, hardware and subsystem references with the released implementation and test evidence.
-- Document the `dev`-only workflow and the next milestone for descriptor inheritance, persistent storage and USB input.
+- Consolidate the development and long-term roadmaps into [eight milestones](docs/ROADMAP.md), starting with storage reliability.
 
 ## [v0.1.0] - 2026-12-19
 

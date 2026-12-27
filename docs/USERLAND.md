@@ -107,9 +107,9 @@ Partition 2 is found by convention (same disk, partition 2), which is why the bo
 
 | Partition | Type | Filesystem | Contents | Access |
 |---|---|---|---|---|
-| 1 | Linux filesystem | ext4 | user data, mounted at `/mnt` | read/write |
+| 1 | Linux filesystem | ext4 | user data, mounted at `/mnt` | journal-free read/write or recovered read-only |
 
-The kernel lists attached VirtIO and NVMe GPT partitions. Init mounts a partition at `/mnt` only when the Limine command line contains `serix.data=/dev/<name>`, for example `serix.data=/dev/nvme0n1p1`. The live device `/dev/live` is rejected. Missing or unselected data leaves `/mnt` empty.
+The kernel lists attached VirtIO and NVMe GPT partitions. Init mounts a partition at `/mnt` only when the Limine command line contains `serix.data=/dev/<name>`, for example `serix.data=/dev/nvme0n1p1`. The live device `/dev/live` is rejected. Missing, unselected or rejected data leaves `/mnt` empty. On supported journaled partitions, ext4d can write during [recovery](../ext4d/README.md#recovery-on-the-optional-data-partition) and rejects mutations afterward.
 
 ### 4.3 Host build
 
@@ -189,7 +189,7 @@ After init finishes, a program sees this tree. Sources differ per path, and only
 | Exit | `SYS_EXIT(0..255)`; parent receives wait-status, code in bits 8–15 |
 | Capability slots | 0 stdin, 1 stdout, 2 stderr, 3 root lookup for ordinary programs. Daemon slots are described in B10. |
 | Open handles | Returned as one opaque `u64` token, presented on every later call (section 11, decision 1) |
-| Descriptor inheritance | Legacy spawn gives fresh stdio. Extended spawn accepts three source tokens; other descriptors are not implicitly inherited. |
+| Descriptor inheritance | Legacy spawn gives fresh stdio. Extended spawn maps selected streams and explicitly granted descriptors. See B9. |
 | Stdio | fd 0 keyboard, fd 1 framebuffer console and serial, fd 2 serial |
 | cwd | None in the kernel. `rsh` holds an opendir handle and resolves relative paths itself |
 | Runtime | `ulib`-compatible ABI. `rsh` is built in this workspace against the same `ulib` |
@@ -209,7 +209,7 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 | Starting and restarting `ext4d`, `policyd`, `rsh` | init |
 | Loading policy from the payload | init |
 | Path lookups, capability checks, VFS | kernel |
-| ext4 parsing, including hardlinks | `ext4d`, read-only for payload; read/write for `/mnt` |
+| ext4 parsing, including hardlinks | `ext4d`, read-only for payload; writes on journal-free `/mnt`, read-only after JBD2 recovery |
 | Shell behavior, builtins, cwd | `rsh` |
 
 ---
@@ -223,12 +223,12 @@ Generation 1 is reserved for startup grants. Dynamic handles carry their actual 
 | GPT parsing | `fs/src/gpt.rs` | primary header only; CRC-validated; backup table, overlap detection, and MBR fallback absent |
 | ext2 read | `fs/src/ext2/` | sufficient for the bootstrap volume (marker scan, `/sbin/init`, `/sbin/ext4d`) |
 | FAT32 read/write | `fs/src/fat32/` | not used by the payload; kept for interoperability |
-| ext4 read/write through `ext4d` | `fs/src/ext4/` | Separate read-only payload and writable data states. Existing hardlinks resolve to the same inode. |
+| ext4 read/write through `ext4d` | `fs/src/ext4/` | Separate payload and data states. Only journal-free data permits mutations. Existing hardlinks resolve to the same inode. |
 | Mount table | `vfs/src/lib.rs` | Longest-prefix lookup, replacement on remount, `SYS_MOUNT` and `SYS_UMOUNT` |
 | ELF loading | `kernel/src/process.rs` | Disk ELFs, initial argument block and bootstrap grants |
 | `SYS_SPAWN` | `kernel/src/syscall.rs` | A directory token, executable leaf, argv and envp. Only init and RSH have startup launch grants. |
 | `SYS_WAIT` | `kernel/src/syscall.rs` | works, wait-status encoding |
-| Descriptor handling | `kernel/src/fd.rs` | Generation-checked handles, shared duplicate offsets and explicitly mapped stdio in development |
+| Descriptor handling | `kernel/src/fd.rs` | Generation-checked handles, shared duplicate offsets and explicit stream and descriptor mappings in development |
 | RamDir/RamFile | `vfs/src/lib.rs` | Temporary root and independent `/dev`, `/proc`, `/tmp`, `/root` mounts |
 | Policy | `ulib/examples/init.rs` | Init requests a reload from the payload and checks the daemon response. |
 | kshell | `kernel/src/kshell.rs` | Ring 0 fallback only |
@@ -360,22 +360,15 @@ The B10 request carries argv and envp. The kernel copies and checks the UTF-8 st
 
 ### B9 — Descriptor inheritance
 
-**Not a v0.1.0 blocker** (demoted 2026-11-14). Only the redirect and pipe items need it; the acceptance session's core path does not.
+**Development state.** Legacy spawn creates fresh standard streams. Extended spawn maps
+selected parent streams to child slots 0–2 and supports up to 16 explicit descriptor mappings
+or closes. Each child gets its own capability tokens. References to the same open file share
+a cursor. The kernel checks rights and rolls back a failed launch before the child can run.
 
-**Development state.** The extended spawn request maps selected parent standard streams to child slots 0–2 with new capabilities and shared cursor ownership. The legacy request still mints fresh console inodes. The shell uses this for pipelines and redirection. General non-stdio descriptor inheritance and deep ext4 extent-tree truncation remain open.
-
-**Why it was a blocker.** The decision is all descriptors, shared `OpenFile`, so redirects, pipes, and descriptor passing work.
-
-**Work.**
-
-- [ ] Copy the parent's fd table at spawn, incrementing `OpenFile` references.
-- [ ] Share offsets: parent and child see the same cursor for the same `OpenFile`.
-- [ ] Release the reference on close in either process; free at zero.
-- [ ] No close-on-spawn flag; document that a program may see descriptors it did not open.
-- [ ] Pipes: both ends inherited, with read/write end semantics preserved.
-- [ ] Rework `init_stdio` so it is only used for the first process (init) and when a parent genuinely has no stdio.
-
-**Done when.** `ls /bin > /tmp/list` writes the listing through an inherited descriptor, and a pipe to a child delivers data with a shared offset.
+The shell closes unused pipe endpoints and supports redirection and append. QEMU covers
+shared offsets, stale handles, failed setup, early reader exit and denial on the live root.
+Truncating deeper ext4 extent trees remains open. See the [native ABI](KERNEL_API.md) and
+[application portability goals](ROADMAP.md#4-make-applications-portable).
 
 ### B10 — Syscall authorization and delegation
 
@@ -449,7 +442,7 @@ The host matrix checks correct and incorrect object classes and rights, stale ge
 **Work.**
 
 - [x] Enable `CR4.OSFXSR` and `CR4.OSXMMEXCPT` on every CPU (plus `OSXSAVE` and `XCR0` if XSAVE is used). — FXSAVE form only; `hal::cpu::enable_sse()` runs on the BSP and on every AP.
-- [x] Give each task a save area (FXSAVE: 512 bytes, 16-byte aligned; XSAVE: sized from CPUID leaf 0xD) and save/restore it across context switches, eagerly or lazily. — eager FXSAVE; XSAVE and lazy restore stay deferred (see Phase 10 below).
+- [x] Give each task a save area (FXSAVE: 512 bytes, 16-byte aligned; XSAVE: sized from CPUID leaf 0xD) and save/restore it across context switches, eagerly or lazily. — eager FXSAVE; XSAVE and lazy restore stay deferred (see [kernel reliability](ROADMAP.md#3-keep-the-kernel-reliable-under-load)).
 - [x] Decide and document whether kernel code may use SSE; if it may not, enforce it in the target spec. — kernel code may use SSE: `CR0.EM` is cleared and the same eager save covers Ring 0 tasks such as `kshell`, so no target-spec change is needed. Nothing in the kernel uses SSE today.
 - [x] Stress test: two Ring 3 programs each hold a distinct XMM/x87 pattern and verify it across preemptions. — both workers report `mismatches=0`; 5/5 boots at `-smp 4`.
 
@@ -472,7 +465,7 @@ Ordered for independently demonstrable checkpoints. Each step ends in a bootable
 | 7 | B11 ABI and `ulib`, then `rsh` | 3, 6 | **C:** Ring 3 prompt |
 | 8 | B10 `SYS_GRANT`, then enforcement | 5, 7 | Scoped spawn proven by a denial |
 | 9 | B12 address-space teardown | 5 | Bounded frames over fifty starts |
-| 10 | B9 inheritance, B6 hardlinks | 6 | Follow-up to v0.1.0 |
+| 10 | B9 inheritance, B6 hardlinks | 6 | Verified in development after v0.1.0 |
 
 The live shell exercises relative handles, scoped spawn, and bounded address-space teardown. Development spawn requests add general non-stdio descriptor inheritance and close entries. Writable-volume unlink accounting keeps shared inodes until the last link; runtime hardlink creation on `/mnt` is implemented and verified (`SYS_LINK`, 26).
 

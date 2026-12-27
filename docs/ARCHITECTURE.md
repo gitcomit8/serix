@@ -50,7 +50,7 @@ The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define 
 | Syscalls | `kernel/src/syscall.rs`, `capability/src/dispatch.rs`, `ulib` | 35 Serix-native calls in v0.1.0, 36 in development, four unprotected process calls, all others gated by capability metadata. |
 | Security | `capability`, `kernel/src/les_bridge.rs`, `fs/src/policy.rs`, `policyd` | Per-task C-spaces, generation validation, rights checks, delegation, revocation and audit records. LES is Least-Elevated Security, a path-policy bridge. |
 | IPC | `ipc`, `ipc_types` | Bounded port queues, notification bitmasks, blocking receive and kernel-only send path. |
-| Storage | `drivers`, `fs`, `vfs`, `ext4d` | Multi-device VirtIO and polled NVMe, GPT partitions with backup recovery, ext2 bootstrap, read-only ext4 payload and cmdline-selected writable ext4 data. FAT32 implementation also exists. |
+| Storage | `drivers`, `fs`, `vfs`, `ext4d` | Multi-device VirtIO and polled NVMe, GPT partitions with backup recovery, ext2 bootstrap, read-only ext4 payload and explicitly selected ext4 data with a journal-dependent write policy. FAT32 implementation also exists. |
 | Console | `graphics`, `keyboard`, `drivers/src/xhci.rs`, `kernel/src/stdio.rs` | 32-bpp framebuffer TTY, PS/2 and polled USB HID keyboard input, serial mirroring and panic fallback. |
 
 ## Address spaces and process lifecycle
@@ -67,7 +67,7 @@ See [kernel API](KERNEL_API.md) and [userland ABI](USERLAND.md) for arguments an
 
 ## Storage and persistence
 
-VirtIO-blk and polled NVMe run in Ring 0 and provide block devices to the filesystem registry. NVMe uses owned contiguous DMA regions and bounded completion; VirtIO and NVMe can coexist with independent completions. The GPT parser validates primary and backup headers, entry-array CRCs, bounds and overlap, and partitions expose bounded relative sector offsets. On live boot the kernel mounts ext2 from the module, then init switches to a read-only ext4 root served by ext4d. Independent RAM mounts for `/dev`, `/proc`, `/tmp`, `/root` and `/mnt` survive the root replacement. The system ISO is never a writable root. An optional ext4 data disk is mounted at `/mnt` only when explicitly selected with `serix.data=/dev/...`. The live fixture uses journal-free ext4. For data disks, ext4d permits journal-free writes and [bounded internal JBD2 replay](../ext4d/README.md#recovery-on-the-optional-data-partition) followed by read-only access. VirtIO-blk negotiates write-through and NVMe flushes writes before completion. Full journal recovery, physical hardware qualification and unified cache writeback remain outstanding.
+VirtIO-blk and polled NVMe run in Ring 0 and provide block devices to the filesystem registry. NVMe uses owned contiguous DMA regions and bounded completion; VirtIO and NVMe can coexist with independent completions. The GPT parser validates primary and backup headers, entry-array CRCs, bounds and overlap, and partitions expose bounded relative sector offsets. On live boot the kernel mounts ext2 from the module, then init switches to a read-only ext4 root served by ext4d. Independent RAM mounts for `/dev`, `/proc`, `/tmp`, `/root` and `/mnt` survive the root replacement. The system ISO is never a writable root. An optional ext4 data disk is mounted at `/mnt` only when explicitly selected with `serix.data=/dev/...`. The live fixture uses journal-free ext4. For data disks, ext4d permits journal-free writes and [bounded internal JBD2 replay](../ext4d/README.md#recovery-on-the-optional-data-partition) followed by read-only access. VirtIO-blk negotiates write-through and NVMe flushes writes before completion. Crash-safe journaled writes, physical hardware qualification and unified cache writeback remain open.
 
 ## Workspace
 
@@ -75,4 +75,4 @@ The workspace has 22 members. Ring 0 libraries are `acpi`, `apic`, `capability`,
 
 ## Next work
 
-The [roadmap](ROADMAP.md) tracks remaining work: deep ext4 extent truncation, runtime hardlinks, journal/HTree validation, physical NVMe/USB qualification, USB hubs and other HID classes. General Linux compatibility and a desktop are long-term goals in the [vision](../VISION.md).
+The [roadmap](ROADMAP.md) defines the next storage, hardware, kernel and application acceptance tests. See the [vision](../VISION.md) for the original design goals.

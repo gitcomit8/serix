@@ -27,7 +27,7 @@ The implementation is [`kernel/src/main.rs`](../kernel/src/main.rs) and the `ker
 | 4 | `init_memory`: HHDM, boot frame pool, kernel heap, LAPIC/I/O APIC MMIO | Heap before allocations, MMIO mapped before access through its configured virtual base. |
 | 5 | ACPI discovery and capability audit initialization | Parse platform tables and initialize audit before capability use. |
 | 6 | `init_graphics`: validate framebuffer geometry and initialize TTY | Serial remains available if framebuffer is missing or invalid. |
-| 7 | `driver_init`: PCI scan, VirtIO negotiation, global page allocator, SLUB and queues | Queue and DMA allocations after allocator setup. |
+| 7 | `driver_init`: PCI scan, VirtIO negotiation, global page allocator, SLUB, queues and polled NVMe/xHCI initialization | Queue and DMA allocations after allocator setup. |
 | 8 | `init_filesystem`: VFS mounts, page-cache setup and device nodes | Preserve RAM mounts through root replacement. |
 | 9 | `init_scheduler`: syscall setup, run queue, shared stack mapping, boot IPC ports, payload discovery and enqueue init | Init is the single normal boot process. |
 | 10 | `init_smp`: suspend scheduling, set up timer and start APs via Limine MP | AP timers masked during their initialization, logical CPU IDs independent of hardware APIC IDs. |
@@ -49,7 +49,7 @@ The init program is [`ulib/examples/init.rs`](../ulib/examples/init.rs).
 1. Start `/sbin/ext4d` with the read-only payload partition and, when selected by `serix.data=/dev/...`, the optional data partition. Wait for IPC readiness.
 2. Mount `/dev/live2` read-only at `/` using `SYS_MOUNT`.
 3. Start `/sbin/policyd`, read and load the policy from the payload, verify readiness/rules.
-4. Mount the separate ext4 data partition selected by `serix.data=/dev/...` at `/mnt` when the Limine command line sets it.
+4. Mount the explicitly selected data partition at `/mnt` when ext4d reports it ready. Journal-free data permits writes. Supported internal journals undergo [recovery](../ext4d/README.md#recovery-on-the-optional-data-partition) before read-only access. A rejected data partition leaves the live system usable.
 5. Open `/bin` and `/usr/bin` with executable-directory rights, stage `/usr/bin/rsh`, grant both directories, then publish the child to the scheduler.
 6. Wait, report exit status and restart the shell. Initialization failure exits init and starts the recovery shell.
 

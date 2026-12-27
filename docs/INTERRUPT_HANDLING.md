@@ -28,7 +28,7 @@ The LAPIC timer uses vector 49, divider `0x3` (divide by 16), initial count 100,
 
 The BSP registers timer/keyboard/IPI handlers, loads the IDT, initializes PS/2, then enables interrupts. The scheduler is initialized before LAPIC periodic scheduling. `init_smp()` pauses switching before timer startup. APs mask the actual LVT timer register (`0x320`), initialize per-CPU data and run queue and unmask when ready. BSP runs the framebuffer heartbeat diagnostics and resumes scheduling only at the final idle loop. This sequencing and LVT offset were fixed after a real laptop boot hang in v0.0.9.
 
-For details about CPUID, APIC register access or architectural bit encodings, use the existing x86 hardware-reference workflow described in [CLAUDE.md](../CLAUDE.md) when available. Do not derive hardware masks from an approximate timer frequency.
+Check CPUID, APIC register layouts and instruction encodings against the Intel Software Developer’s Manual or AMD Architecture Programmer’s Manual for the target CPU. Record the volume and section for hardware masks.
 
 ## User exceptions and recovery
 
@@ -43,4 +43,4 @@ The page fault handler reads the fault address and attempts VMA demand loading w
 - QEMU `-d int,cpu_reset -no-reboot` for interrupt/reset traces.
 - `scripts/boot-smoke.sh` checks successful boot and scans for fatal exceptions.
 - `scripts/userland-smoke.py` checks keyboard navigation, shell/daemon faults, and process reaping on one and four CPU configurations.
-- [Phase 7 testing](PHASE_7_TESTING.md) covers hardware inventory and ACPI parser checks.
+- [Platform testing](PLATFORM_TESTING.md) covers hardware inventory and ACPI parser checks.

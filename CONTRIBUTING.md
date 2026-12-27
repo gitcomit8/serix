@@ -262,7 +262,7 @@ scripts/boot-smoke.sh serix.iso boot-smoke.log 120
 python3 scripts/userland-smoke.py
 ```
 
-CI runs both smoke scripts on pushes and PRs. The userland matrix tests iso-only boot, optional storage, 50 sequential starts on one and four CPUs with bounded frames, shell/daemon faults, stale capability rejection, framebuffer clear and Q35 power. Use `RESPAWNS=50` for additional shell restarts. Run host unit tests with the host target from outside the workspace as described in [USERLAND.md](docs/USERLAND.md#reproducing-b7-and-b10-checks). ACPI tests are documented in [PHASE_7_TESTING.md](docs/PHASE_7_TESTING.md). Include the actual commands/results and relevant hardware limitations in PR descriptions.
+CI runs both smoke scripts on pushes and PRs. The userland matrix tests iso-only boot, optional storage, 50 sequential starts on one and four CPUs with bounded frames, shell/daemon faults, stale capability rejection, framebuffer clear and Q35 power. Use `RESPAWNS=50` for additional shell restarts. Run host unit tests with the host target from outside the workspace as described in [USERLAND.md](docs/USERLAND.md#reproducing-b7-and-b10-checks). ACPI tests are documented in [PLATFORM_TESTING.md](docs/PLATFORM_TESTING.md). Include the actual commands/results and relevant hardware limitations in PR descriptions.
 
 For release work, update the kernel version and `CHANGELOG.md` matching the tag. GitHub Actions builds `serix.iso` and extracts only that release's notes. Do not publish a release without maintainer authorization.
 
@@ -414,18 +414,11 @@ Based on the [roadmap](docs/ROADMAP.md), here are areas where contributions are 
 
 ### Current Focus
 
-- **Descriptor inheritance**: shared open-file references and explicit child grants, shell redirection and pipelines.
-- **Native storage**: NVMe read/write validation on disposable devices and reliable GPT/Ext4 persistence.
-- **USB input**: xHCI and HID keyboard support.
-- **Ext4 daemon hardening**: journaling, HTree, writable hardlinks and Linux interoperability.
-- **Process and memory**: shared-frame ownership, robust SMP and generalized lifecycle tests.
-
-### Medium Priority (Phase 5-6)
-
-- **LES policy rules**: Declarative access control for IPC ports and device capabilities
-- **Scheduler tuning**: WFQ cache-warmth heuristic, migration penalty
-- **IOMMU Protection**: DMA memory isolation via Intel VT-d / AMD-Vi
-- **Power Management**: ACPI FADT parsing, C-States (MWAIT), Intel HWP
+- [Storage](docs/ROADMAP.md#1-trust-the-disk). Inject a failed NVMe completion, verify disk isolation and add recovery fixtures. Run `python3 scripts/journal-smoke.py --guest` on disposable images after `make iso data`. Report filesystem features, block size and any repairs from Linux tools.
+- [Hardware](docs/ROADMAP.md#2-qualify-one-laptop). Record firmware, device IDs and boot logs for USB hubs, keyboard reconnect and power transitions.
+- [Kernel](docs/ROADMAP.md#3-keep-the-kernel-reliable-under-load). Measure resource reclamation under concurrent launches, IPC failure and memory pressure.
+- [Application ports](docs/ROADMAP.md#4-make-applications-portable). Reproduce missing terminal or runtime behavior with a small native program. Include capability denial and cleanup checks.
+- [Networking](docs/ROADMAP.md#5-get-online-and-isolate-users). Start with Ethernet and packet I/O in an isolated QEMU network.
 
 ### Always Welcome
 
