@@ -58,7 +58,7 @@ unsafe impl GlobalAlloc for BumpAllocator {
 static ALLOCATOR: BumpAllocator = BumpAllocator;
 
 use fs::ext4::{
-	bgdt::BgDescTable, bitmap_alloc, dir, extent, inode::Inode, ipc as proto, journal::Journal,
+	bgdt::BgDescTable, bitmap_alloc, dir, extent, inode::Inode, ipc as proto, journal,
 	superblock::Superblock,
 };
 #[allow(unused_imports)]
@@ -86,13 +86,13 @@ struct FdBlockDev {
 impl fs::BlockDev for FdBlockDev {
 	fn read_block(&self, sector: u64, buf: &mut [u8; 512]) -> bool {
 		let offset = (sector * 512) as usize;
-		ulib::seek(self.cap, offset);
+		if ulib::seek(self.cap, offset) != 0 { return false; }
 		read(self.cap, buf) == 512
 	}
 
 	fn write_block(&self, sector: u64, buf: &[u8; 512]) -> bool {
 		let offset = (sector * 512) as usize;
-		ulib::seek(self.cap, offset);
+		if ulib::seek(self.cap, offset) != 0 { return false; }
 		write(self.cap, buf) == 512isize
 	}
 
@@ -109,7 +109,7 @@ struct State<'a> {
 	dev: &'a FdBlockDev,
 	sb: Superblock,
 	bgdt: BgDescTable,
-	journal: Journal,
+	read_only: bool,
 }
 
 /*
@@ -123,6 +123,14 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 	reply.len = 4;
 	let d = &req.data;
 
+	if state.read_only && !matches!(req.id, proto::MSG_LOOKUP | proto::MSG_READ |
+		proto::MSG_STAT | proto::MSG_SIZE | proto::MSG_READDIR) {
+		reply.id = u64::MAX;
+		/* Writes and creates return a count or inode. Other mutations return status. */
+		reply.data[0] = u8::from(!matches!(req.id,
+			proto::MSG_WRITE | proto::MSG_CREATE | proto::MSG_MKDIR));
+		return;
+	}
 	match req.id {
 		proto::MSG_LOOKUP => {
 			reply.len = 5;
@@ -220,8 +228,6 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 		}
 
 		proto::MSG_WRITE => {
-			/* Begin journal transaction */
-			state.journal.begin_transaction(state.dev);
 
 			let ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
 			let offset = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) as usize;
@@ -287,13 +293,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			if new_end > inode.size() {
 				inode.size = new_end as u32;
 			}
-			/* Buffer inode metadata for journaling */
-			let mut inode_buf = alloc::vec![0u8; bsz];
-			inode.serialize(&mut inode_buf);
-			state.journal.journal_write(ino, inode_buf);
 			inode.write(state.dev, &state.sb, &state.bgdt);
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
 			reply.data[0..4].copy_from_slice(&(avail as u32).to_le_bytes());
 		}
 
@@ -361,7 +361,6 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			 * Reply:   [0]=status (0=success, 1=failure)
 			 */
 			reply.data[0] = 1; /* failure by default */
-			state.journal.begin_transaction(state.dev);
 
 			if d.len() < 9 {
 				reply.len = 1;
@@ -439,18 +438,6 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			target_inode.links_count += 1;
 			target_inode.write(state.dev, &state.sb, &state.bgdt);
 
-			/* Buffer modified inodes for journaling (no-op on journal-free volumes) */
-			let bsz = state.sb.block_size();
-			let mut src_buf = alloc::vec![0u8; bsz];
-			target_inode.serialize(&mut src_buf);
-			state.journal.journal_write(src_ino, src_buf);
-			let mut tgt_buf = alloc::vec![0u8; bsz];
-			tgt_dir.serialize(&mut tgt_buf);
-			state.journal.journal_write(tgt_dir_ino, tgt_buf);
-
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
-
 			reply.data[0] = 0; /* success */
 			reply.len = 1;
 		}
@@ -501,8 +488,6 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 		}
 
 		proto::MSG_MKDIR => {
-			/* Begin journal transaction */
-			state.journal.begin_transaction(state.dev);
 
 			let parent_ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
 			let nlen = d[4] as usize;
@@ -586,26 +571,13 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			let g = state.sb.inode_block_group(parent_ino) as usize;
 			state.bgdt.get_mut(g).used_dirs += 1;
 			state.bgdt.write_entry(state.dev, &state.sb, g);
-
-			/* Buffer modified inodes for journaling */
-			let mut child_buf = alloc::vec![0u8; bsz];
-			child.serialize(&mut child_buf);
-			state.journal.journal_write(child_ino, child_buf);
-			let mut parent_buf = alloc::vec![0u8; bsz];
-			parent.serialize(&mut parent_buf);
-			state.journal.journal_write(parent_ino, parent_buf);
-			state.bgdt.write_entry(state.dev, &state.sb, g);
 			child.write(state.dev, &state.sb, &state.bgdt);
 			parent.write(state.dev, &state.sb, &state.bgdt);
 
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
 			reply.data[0..4].copy_from_slice(&child_ino.to_le_bytes());
 		}
 
 		proto::MSG_CREATE => {
-			/* Begin journal transaction */
-			state.journal.begin_transaction(state.dev);
 
 			let parent_ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
 			let nlen = d[4] as usize;
@@ -647,23 +619,10 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 				dir::EXT4_FT_REG_FILE,
 			);
 
-			/* Buffer modified inodes for journaling */
-			let bsz = state.sb.block_size();
-			let mut child_buf = alloc::vec![0u8; bsz];
-			child.serialize(&mut child_buf);
-			state.journal.journal_write(child_ino, child_buf);
-			let mut parent_buf = alloc::vec![0u8; bsz];
-			parent.serialize(&mut parent_buf);
-			state.journal.journal_write(parent_ino, parent_buf);
-
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
 			reply.data[0..4].copy_from_slice(&child_ino.to_le_bytes());
 		}
 
 		proto::MSG_UNLINK => {
-			/* Begin journal transaction */
-			state.journal.begin_transaction(state.dev);
 
 			let parent_ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
 			let nlen = d[4] as usize;
@@ -722,22 +681,10 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			let mut parent2 = Inode::read(state.dev, &state.sb, &state.bgdt, parent_ino).unwrap();
 			dir::remove_entry(state.dev, &state.sb, &state.bgdt, &parent2, name);
 
-			/* Buffer modified inodes for journaling */
-			let mut child_buf = alloc::vec![0u8; bsz];
-			child.serialize(&mut child_buf);
-			state.journal.journal_write(child_ino, child_buf);
-			let mut parent2_buf = alloc::vec![0u8; bsz];
-			parent2.serialize(&mut parent2_buf);
-			state.journal.journal_write(parent_ino, parent2_buf);
-
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
 			reply.data[0] = 0;
 		}
 
 		proto::MSG_RMDIR => {
-			/* Begin journal transaction */
-			state.journal.begin_transaction(state.dev);
 
 			let parent_ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
 			let nlen = d[4] as usize;
@@ -761,14 +708,6 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 				}
 			}
 
-			/* Buffer modified parent inode for journaling */
-			let bsz = state.sb.block_size();
-			let mut parent_buf = alloc::vec![0u8; bsz];
-			parent.serialize(&mut parent_buf);
-			state.journal.journal_write(parent_ino, parent_buf);
-
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
 		}
 
 		_ => {
@@ -784,18 +723,28 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 ulib::entry!(main);
 
 /* volume - Keep journal-free live volumes independent. */
-fn volume(dev: &FdBlockDev) -> Option<State<'_>> {
+fn volume(dev: &FdBlockDev, data: bool) -> Option<State<'_>> {
 	let sb = Superblock::read(dev)?;
-	if !sb.supports_live_mount() {
-		return None;
-	}
-	let bgdt = BgDescTable::read(dev, &sb);
-	let journal = Journal::new(sb.block_size() as u32, 0, 0);
+	let read_only = !sb.supports_live_mount();
+	let checkpoint = HEAP_POS.load(Ordering::Relaxed);
+	let sb = if read_only {
+		if !data { return None; }
+		let outcome = journal::recover(dev, sb);
+		/* All journal scratch allocations expired before resetting the bump heap. */
+		HEAP_POS.store(checkpoint, Ordering::Relaxed);
+		outcome?;
+		Superblock::read(dev)?
+	} else {
+		sb
+	};
+	/* Bound permanent descriptor allocations before serving any requests. */
+	if sb.num_block_groups() > 64 { return None; }
+	let bgdt = BgDescTable::read_checked(dev, &sb)?;
 	Some(State {
 		dev,
 		sb,
 		bgdt,
-		journal,
+		read_only,
 	})
 }
 
@@ -804,7 +753,7 @@ extern "C" fn main(rsp: usize) -> ! {
 	let dev = FdBlockDev {
 		cap: EXT4_DEVICE_CAP,
 	};
-	let mut state = volume(&dev).unwrap_or_else(|| ulib::exit(2));
+	let mut state = volume(&dev, false).unwrap_or_else(|| ulib::exit(2));
 	let data_dev = FdBlockDev {
 		cap: ulib::CapabilityRef {
 			slot: 6,
@@ -812,7 +761,7 @@ extern "C" fn main(rsp: usize) -> ! {
 		},
 	};
 	let mut data = if ulib::argc() > 2 {
-		volume(&data_dev)
+		volume(&data_dev, true)
 	} else {
 		None
 	};

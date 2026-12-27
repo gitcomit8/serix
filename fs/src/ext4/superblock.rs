@@ -33,14 +33,7 @@ pub struct Superblock {
 	pub first_ino: u32,
 	pub feature_incompat: u32,
 	pub feature_compat: u32,
-	/*
-	 * s_journal_inum (superblock offset 0xE0): inode number of the journal
-	 * inode, or 0 on a journal-less filesystem. This is the authoritative
-	 * "has journal" signal — mke2fs only sets it when -O has_journal is in
-	 * effect. Callers must not assume a journal exists from geometry alone:
-	 * the block right after the inode table is ordinary data on a
-	 * journal-less volume, and writing a journal there corrupts it.
-	 */
+	/* Internal journals are mapped through their inode, never inferred from layout. */
 	pub journal_inum: u32,
 	pub desc_size: u16, /* size of each BGDT entry (32 or 64 bytes) */
 	/*
@@ -118,14 +111,17 @@ impl Superblock {
 	 * journal recovery is also refused instead of mounting inconsistent metadata.
 	 */
 	pub fn supports_live_mount(&self) -> bool {
+		if self.log_block_size > 2 {
+			return false;
+		}
 		let bsz = self.block_size();
-		self.log_block_size <= 2
-			&& (1024..=4096).contains(&bsz)
+		(1024..=4096).contains(&bsz)
 			&& self.feature_incompat & INCOMPAT_EXTENTS != 0
 			&& self.feature_incompat & INCOMPAT_64BIT == 0
 			&& self.feature_incompat & INCOMPAT_RECOVER == 0
 			&& self.feature_incompat & !SUPPORTED_INCOMPAT == 0
 			&& self.journal_inum == 0
+			&& self.feature_compat & COMPAT_HAS_JOURNAL == 0
 			&& self.blocks_count_lo > self.first_data_block
 			&& self.blocks_per_group != 0
 			&& self.blocks_per_group <= bsz as u32 * 8
@@ -157,36 +153,6 @@ impl Superblock {
 
 	pub fn bgdt_block(&self) -> u64 {
 		(self.first_data_block + 1) as u64
-	}
-
-	/* Calculate the journal block position (after inode table) */
-	pub fn journal_block(&self) -> Option<u32> {
-		/*
-		 * A journal only exists when the superblock names a journal inode
-		 * (s_journal_inum != 0, offset 0xE0). On a journal-less volume the
-		 * block right after the inode table holds ordinary file data — the
-		 * historical "compute a journal position" heuristic below would
-		 * hand that data block back as a journal, and any transaction
-		 * write would silently corrupt it. Return None instead so callers
-		 * skip journaling entirely.
-		 */
-		if self.journal_inum == 0 {
-			return None;
-		}
-		/*
-		 * Heuristic journal position (ext4 reserves the block after the
-		 * inode table when it creates an inline journal, and mke2fs places
-		 * an external journal inode's data there by convention). Used only
-		 * when a journal inode exists; the authoritative location would be
-		 * the journal inode's extent tree.
-		 */
-		let inode_size = 256u32;
-		let inode_table_blocks =
-			((self.inodes_count as u32) * inode_size / self.block_size() as u32).max(1);
-		/* BGDT is at first_data_block + 1, block bitmap at BGDT+1, inode bitmap at BGDT+2 */
-		let bgdt = self.first_data_block + 1;
-		let inode_table_block = bgdt + 3; /* BGDT + block_bitmap + inode_bitmap */
-		Some(inode_table_block + inode_table_blocks)
 	}
 
 	pub fn inode_block_group(&self, ino: u32) -> u32 {

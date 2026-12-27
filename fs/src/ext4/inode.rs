@@ -126,7 +126,13 @@ impl Inode {
 		if bsz > buf.len() {
 			return None;
 		}
-		Self::read_block_into(dev, sb, table_blk as u32, &mut buf);
+		/* A failed sector must never produce a partial journal extent map. */
+		let start = sb.block_to_sector(table_blk);
+		for (i, sector) in buf[..bsz].chunks_exact_mut(512).enumerate() {
+			if !dev.read_block(start + i as u64, sector.try_into().ok()?) {
+				return None;
+			}
+		}
 		let blk_data = &buf[..bsz];
 		if blk_data.len() < off_in_blk + 128 {
 			return None;
