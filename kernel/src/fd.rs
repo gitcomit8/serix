@@ -279,6 +279,79 @@ pub fn bind_grant(
 	);
 }
 
+/*
+ * InheritedFd - One explicit non-stdio inheritance or close entry
+ *
+ * source == None closes child_slot. Otherwise the child gets a newly derived
+ * capability and OpenFile sharing the inode and cursor reference.
+ */
+pub struct InheritedFd {
+	pub child_slot: usize,
+	pub source: Option<(Arc<OpenFile>, capability::CapabilityRecord)>,
+	pub rights: capability::Rights,
+	pub parent_generation: u32,
+}
+
+/* inherit_fds - Install explicit child descriptors before child publication. */
+pub fn inherit_fds(
+	child: &task::TaskCB,
+	entries: &[InheritedFd],
+) -> Result<alloc::vec::Vec<u64>, &'static str> {
+	let mut tokens = alloc::vec::Vec::with_capacity(entries.len());
+	let mut seen = alloc::vec::Vec::new();
+	for entry in entries {
+		if entry.child_slot >= 1024 || seen.contains(&entry.child_slot) {
+			return Err("invalid descriptor slot");
+		}
+		seen.push(entry.child_slot);
+		let Some((file, record)) = &entry.source else {
+			/* Close entry: clear a default or inherited slot. */
+			let mut space = child.cspace.lock();
+			let old = space.get(entry.child_slot).map(|(id, _)| id);
+			if let Some(old) = old {
+				space.remove(entry.child_slot);
+				if !space.iter().any(|(_, other, _)| other == old) {
+					global_cap_store().lock().remove(old);
+				}
+			}
+			FD_TABLE.lock().remove(&(child.id.0, entry.child_slot as u64));
+			tokens.push(0);
+			continue;
+		};
+		if entry.child_slot < 6 || entry.rights.0 == 0 {
+			return Err("invalid descriptor slot or rights");
+		}
+		let store = global_cap_store().lock();
+		let live = store.lookup(record.id).ok_or("stream closed")?;
+		if live.revoked || live.is_expired(apic::timer::ticks()) {
+			return Err("stream authority expired");
+		}
+		let derived = store
+			.delegate(&live, entry.rights, 0)
+			.map_err(|_| "stream rights")?;
+		let mut space = child.cspace.lock();
+		let Some((_slot, generation)) = space.insert_at_new_generation(
+			entry.child_slot,
+			derived.id,
+			false,
+			entry.parent_generation,
+		) else {
+			store.remove(derived.id);
+			return Err("descriptor slot unavailable");
+		};
+		FD_TABLE.lock().insert(
+			(child.id.0, entry.child_slot as u64),
+			Arc::new(OpenFile {
+				inode: file.inode.clone(),
+				offset: file.offset.clone(),
+				cap_id: Some(derived.id),
+			}),
+		);
+		tokens.push(((generation as u64) << 32) | entry.child_slot as u64);
+	}
+	Ok(tokens)
+}
+
 /* inherit_stdio - Install an independently authorized child stream with the shared cursor. */
 pub fn inherit_stdio(
 	child: &task::TaskCB,

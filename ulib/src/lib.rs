@@ -44,6 +44,7 @@ const SYS_MKDIR: usize = 20;
 const SYS_UNLINK: usize = 21;
 const SYS_RMDIR: usize = 22;
 const SYS_FORMAT: usize = 23;
+const SYS_LINK: usize = 26;
 
 const SYS_MOUNT: usize = 94;
 const SYS_UMOUNT: usize = 95;
@@ -326,6 +327,26 @@ pub fn serix_unlink(parent_cap: CapabilityRef, path: &str) -> isize {
  */
 pub fn serix_rmdir(parent_cap: CapabilityRef, path: &str) -> isize {
 	unsafe { syscall4(SYS_RMDIR, parent_cap.slot, parent_cap.generation as usize, path.as_ptr() as usize, path.len()) as isize }
+}
+
+/*
+ * serix_link - Create a hardlink to an existing file
+ * @src_cap: Capability reference to the source file
+ * @tgt_dir_cap: Capability reference to the target directory
+ * @name: New name for the link (relative to target directory)
+ *
+ * The kernel takes only a pointer (no length), so the name is copied into a
+ * stack buffer that is explicitly NUL-terminated; a Rust &str is not. Names
+ * longer than 112 bytes or containing NUL are rejected.
+ * Return: 0 on success, negative errno on error
+ */
+pub fn serix_link(src_cap: CapabilityRef, tgt_dir_cap: CapabilityRef, name: &str) -> isize {
+	let mut buf = [0u8; 113];
+	if name.len() > 112 || name.as_bytes().contains(&0) {
+		return -22;
+	}
+	buf[..name.len()].copy_from_slice(name.as_bytes());
+	unsafe { syscall5(SYS_LINK, src_cap.slot, src_cap.generation as usize, tgt_dir_cap.slot, tgt_dir_cap.generation as usize, buf.as_ptr() as usize) as isize }
 }
 
 /*
@@ -830,6 +851,86 @@ pub fn spawn_at_with_files(
 			},
 		) as i64
 	}
+}
+
+/*
+ * FdSpec - Explicit non-stdio descriptor mapping for a new child.
+ * parent_token == 0 is an explicit close entry.
+ */
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FdSpec {
+	pub parent_token: u64,
+	pub child_slot: u64,
+	pub rights: u64,
+}
+
+pub fn fd_inherit(parent: CapabilityRef, child_slot: usize, rights: u32) -> FdSpec {
+	FdSpec {
+		parent_token: ((parent.generation as u64) << 32) | parent.slot as u64,
+		child_slot: child_slot as u64,
+		rights: rights as u64,
+	}
+}
+
+pub fn fd_close(child_slot: usize) -> FdSpec {
+	FdSpec {
+		parent_token: 0,
+		child_slot: child_slot as u64,
+		rights: 0,
+	}
+}
+
+/*
+ * spawn_at_with_stdio_fds - Start a child with explicit non-stdio descriptors.
+ * Returns (pid, child_tokens); child_tokens[i] is 0 for a close entry.
+ */
+pub fn spawn_at_with_stdio_fds(
+	dir: CapabilityRef,
+	path: &str,
+	argv: &[&str],
+	envp: &[&str],
+	streams: [Option<CapabilityRef>; 3],
+	fds: &[FdSpec],
+) -> (i64, [u64; 16]) {
+	let mut results = [0u64; 16];
+	if argv.len() > 16 || envp.len() > 16 || fds.len() > 16 {
+		return (-22, results);
+	}
+	fn descriptors(strings: &[&str]) -> [[usize; 2]; 16] {
+		let mut out = [[0; 2]; 16];
+		for (entry, s) in out.iter_mut().zip(strings) {
+			*entry = [s.as_ptr() as usize, s.len()];
+		}
+		out
+	}
+	let args = descriptors(argv);
+	let env = descriptors(envp);
+	let token = |cap: CapabilityRef| ((cap.generation as usize) << 32) | cap.slot;
+	let req = [
+		path.as_ptr() as usize,
+		path.len(),
+		args.as_ptr() as usize,
+		argv.len(),
+		env.as_ptr() as usize,
+		envp.len(),
+		token(streams[0].unwrap_or(STDIN_CAP)),
+		token(streams[1].unwrap_or(STDOUT_CAP)),
+		token(streams[2].unwrap_or(STDERR_CAP)),
+		fds.as_ptr() as usize,
+		fds.len(),
+		results.as_mut_ptr() as usize,
+	];
+	let pid = unsafe {
+		syscall4(
+			SYS_SPAWN,
+			dir.slot,
+			dir.generation as usize,
+			req.as_ptr() as usize,
+			core::mem::size_of_val(&req),
+		) as i64
+	};
+	(pid, results)
 }
 
 /*

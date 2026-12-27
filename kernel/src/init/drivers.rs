@@ -59,7 +59,7 @@ pub unsafe fn driver_init(
 	};
 
 	/* Phase 1: PCI discovery + VirtIO feature negotiation (no DMA) */
-	for dev in devices {
+	for &dev in &devices {
 		if dev.class() == pci::DeviceClass::Xhci {
 			drivers::xhci::discover(dev, &mut mmio_mapper);
 		}
@@ -77,4 +77,7 @@ pub unsafe fn driver_init(
 	/* Phase 2: Allocate virtqueues now that SLUB is available */
 	drivers::virtio::setup_queues_global();
 	drivers::virtio::register_interrupt();
+
+	/* Initialize NVMe after DMA allocation becomes available. */
+	drivers::nvme::init(&devices);
 }

@@ -12,6 +12,7 @@
 extern crate alloc;
 pub mod block;
 pub mod console;
+pub mod nvme;
 pub mod pci;
 pub mod virtio;
 pub mod virtqueue;

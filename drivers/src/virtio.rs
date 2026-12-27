@@ -332,11 +332,11 @@ impl VirtioBlock {
 		let s = read_volatile(&raw const (*cfg).device_status);
 		write_volatile(&raw mut (*cfg).device_status, s | STATUS_DRIVER);
 
-		/* Negotiate features: accept all from device word 0 */
+		/* Without a flush syscall, require write-through (no FLUSH or CONFIG_WCE). */
 		write_volatile(&raw mut (*cfg).device_feature_select, 0);
 		let features = read_volatile(&raw const (*cfg).device_feature);
 		write_volatile(&raw mut (*cfg).driver_feature_select, 0);
-		write_volatile(&raw mut (*cfg).driver_feature, features);
+		write_volatile(&raw mut (*cfg).driver_feature, features & !((1 << 9) | (1 << 11)));
 
 		/* Negotiate VIRTIO_F_VERSION_1 (bit 32 = word 1, bit 0) */
 		write_volatile(&raw mut (*cfg).device_feature_select, 1);

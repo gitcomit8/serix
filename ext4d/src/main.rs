@@ -59,7 +59,7 @@ static ALLOCATOR: BumpAllocator = BumpAllocator;
 
 use fs::ext4::{
 	bgdt::BgDescTable, bitmap_alloc, dir, extent, inode::Inode, ipc as proto,
-	journal::Journal, superblock::Superblock,
+	journal, superblock::Superblock,
 };
 #[allow(unused_imports)]
 use fs::BlockDev;
@@ -83,13 +83,13 @@ struct FdBlockDev {
 impl fs::BlockDev for FdBlockDev {
 	fn read_block(&self, sector: u64, buf: &mut [u8; 512]) -> bool {
 		let offset = (sector * 512) as usize;
-		ulib::seek(self.cap, offset);
+		if ulib::seek(self.cap, offset) != 0 { return false; }
 		read(self.cap, buf) == 512
 	}
 
 	fn write_block(&self, sector: u64, buf: &[u8; 512]) -> bool {
 		let offset = (sector * 512) as usize;
-		ulib::seek(self.cap, offset);
+		if ulib::seek(self.cap, offset) != 0 { return false; }
 		write(self.cap, buf) == 512isize
 	}
 
@@ -106,7 +106,7 @@ struct State<'a> {
 	dev: &'a FdBlockDev,
 	sb: Superblock,
 	bgdt: BgDescTable,
-	journal: Journal,
+	read_only: bool,
 }
 
 /*
@@ -120,6 +120,14 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 	reply.len = 4;
 	let d = &req.data;
 
+	if state.read_only && !matches!(req.id, proto::MSG_LOOKUP | proto::MSG_READ |
+		proto::MSG_STAT | proto::MSG_SIZE | proto::MSG_READDIR) {
+		reply.id = u64::MAX;
+		/* Writes and creates return a count or inode. Other mutations return status. */
+		reply.data[0] = u8::from(!matches!(req.id,
+			proto::MSG_WRITE | proto::MSG_CREATE | proto::MSG_MKDIR));
+		return;
+	}
 	match req.id {
 		proto::MSG_LOOKUP => {
 			reply.len = 5;
@@ -217,8 +225,6 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 		}
 
 		proto::MSG_WRITE => {
-			/* Begin journal transaction */
-			state.journal.begin_transaction(state.dev);
 
 			let ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
 			let offset = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) as usize;
@@ -278,13 +284,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			if new_end > inode.size() {
 				inode.size = new_end as u32;
 			}
-			/* Buffer inode metadata for journaling */
-			let mut inode_buf = alloc::vec![0u8; bsz];
-			inode.serialize(&mut inode_buf);
-			state.journal.journal_write(ino, inode_buf);
 			inode.write(state.dev, &state.sb, &state.bgdt);
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
 			reply.data[0..4].copy_from_slice(&(avail as u32).to_le_bytes());
 		}
 
@@ -324,6 +324,88 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			reply.data[0] = 0;
 		}
 
+		proto::MSG_LINK => {
+			/* Request: [0..4]=src_ino, [4..8]=tgt_dir_ino, [8]=tgt_nlen, [9..]=tgt_name
+			 * Reply:   [0]=status (0=success, 1=failure)
+			 */
+			reply.data[0] = 1; /* failure by default */
+
+			if req.len < 9 {
+				reply.len = 1;
+				return;
+			}
+			let src_ino = u32::from_le_bytes(d[..4].try_into().unwrap());
+			let tgt_dir_ino = u32::from_le_bytes(d[4..8].try_into().unwrap());
+			let tgt_nlen = d[8] as usize;
+			if tgt_nlen == 0 || tgt_nlen > 112 || 9 + tgt_nlen > req.len as usize || 9 + tgt_nlen > d.len() {
+				reply.len = 1;
+				return;
+			}
+			let tgt_name = match core::str::from_utf8(&d[9..9 + tgt_nlen]) {
+				Ok(s) => s,
+				Err(_) => {
+					reply.len = 1;
+					return;
+				}
+			};
+
+			/* Read the source inode (the file being linked to) */
+			let mut target_inode = match Inode::read(state.dev, &state.sb, &state.bgdt, src_ino) {
+				Some(i) => i,
+				None => {
+					reply.len = 1;
+					return;
+				}
+			};
+
+			/* Validate: must be a regular file, not a directory */
+			if !target_inode.is_file() || target_inode.links_count == 0 {
+				reply.len = 1;
+				return;
+			}
+
+			/* Read target directory */
+			let mut tgt_dir = match Inode::read(state.dev, &state.sb, &state.bgdt, tgt_dir_ino) {
+				Some(i) => i,
+				None => {
+					reply.len = 1;
+					return;
+				}
+			};
+
+			/* Validate: target must be a directory */
+			if !tgt_dir.is_dir() {
+				reply.len = 1;
+				return;
+			}
+
+			/* Check: target name must not already exist */
+			if dir::lookup_in_dir(state.dev, &state.sb, &state.bgdt, &tgt_dir, tgt_name).is_some() {
+				reply.len = 1;
+				return;
+			}
+
+			/* Check: links_count below limit */
+			if target_inode.links_count >= 65000 {
+				reply.len = 1;
+				return;
+			}
+
+			/* Create new directory entry in target directory */
+			target_inode.links_count += 1;
+			if !target_inode.write(state.dev, &state.sb, &state.bgdt) { return; }
+			if !dir::add_entry(state.dev, &mut state.sb, &mut state.bgdt, &mut tgt_dir,
+				tgt_name, src_ino, dir::EXT4_FT_REG_FILE)
+			{
+				target_inode.links_count -= 1;
+				target_inode.write(state.dev, &state.sb, &state.bgdt);
+				return;
+			}
+
+			reply.data[0] = 0; /* success */
+			reply.len = 1;
+		}
+
 		proto::MSG_READDIR => {
 			let ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
 			let skip = u16::from_le_bytes([d[4], d[5]]) as usize;
@@ -334,11 +416,20 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 					return;
 				}
 			};
-			let Some(all) = dir::readdir(state.dev, &state.sb, &state.bgdt, &inode) else { reply.id = u64::MAX; return; };
-			let slice = if skip < all.len() { &all[skip..] } else { &[] };
+			/* Paged read: only one page's worth of entries is ever built,
+			 * so the bump heap survives a listing of a large directory. */
+			const PAGE_LIMIT: usize = 8;
+			let page = dir::readdir_page(
+				state.dev,
+				&state.sb,
+				&state.bgdt,
+				&inode,
+				skip as u16,
+				PAGE_LIMIT,
+			);
 			let mut out_off = 1usize;
 			let mut count = 0u8;
-			for (name, ftype) in slice {
+			for (name, ftype) in &page {
 				let nb = name.as_bytes();
 				let nlen = nb.len();
 				if out_off + 6 + nlen > IPC_MAX_DATA {
@@ -487,8 +578,6 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 		proto::MSG_RMDIR => {
 			/* Default to failure; only a successful removal sets success. */
 			reply.data[0] = 1;
-			/* Begin journal transaction */
-			state.journal.begin_transaction(state.dev);
 
 			let parent_ino = u32::from_le_bytes(d[..4].try_into().unwrap());
 			let nlen = d[4] as usize;
@@ -512,14 +601,6 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 				}
 			}
 
-			/* Buffer modified parent inode for journaling */
-			let bsz = state.sb.block_size();
-			let mut parent_buf = alloc::vec![0u8; bsz];
-			parent.serialize(&mut parent_buf);
-			state.journal.journal_write(parent_ino, parent_buf);
-
-			/* Commit journal transaction */
-			state.journal.commit_transaction(state.dev);
 		}
 
 		_ => {
@@ -535,22 +616,48 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 ulib::entry!(main);
 
 /* volume - Keep journal-free live volumes independent. */
-fn volume(dev: &FdBlockDev) -> Option<State<'_>> {
+fn volume(dev: &FdBlockDev, data: bool) -> Option<State<'_>> {
 	let sb = Superblock::read(dev)?;
-	if !sb.supports_live_mount() {
-		return None;
-	}
-	let bgdt = BgDescTable::read(dev, &sb);
-	let journal = Journal::new(sb.block_size() as u32, 0, 0);
-	Some(State { dev, sb, bgdt, journal })
+	let read_only = !sb.supports_live_mount();
+	let checkpoint = HEAP_POS.load(Ordering::Relaxed);
+	let sb = if read_only {
+		if !data { return None; }
+		let outcome = journal::recover(dev, sb);
+		/* All journal scratch allocations expired before resetting the bump heap. */
+		HEAP_POS.store(checkpoint, Ordering::Relaxed);
+		outcome?;
+		Superblock::read(dev)?
+	} else {
+		sb
+	};
+	/* Bound permanent descriptor allocations before serving any requests. */
+	if sb.num_block_groups() > 64 { return None; }
+	let bgdt = BgDescTable::read_checked(dev, &sb)?;
+	Some(State {
+		dev,
+		sb,
+		bgdt,
+		read_only,
+	})
 }
 
 extern "C" fn main(rsp: usize) -> ! {
 	unsafe { ulib::capture_args(rsp) };
-	let dev = FdBlockDev { cap: EXT4_DEVICE_CAP };
-	let mut state = volume(&dev).unwrap_or_else(|| ulib::exit(2));
-	let data_dev = FdBlockDev { cap: ulib::CapabilityRef { slot: 6, generation: 1 } };
-	let mut data = if ulib::argc() > 2 { volume(&data_dev) } else { None };
+	let dev = FdBlockDev {
+		cap: EXT4_DEVICE_CAP,
+	};
+	let mut state = volume(&dev, false).unwrap_or_else(|| ulib::exit(2));
+	let data_dev = FdBlockDev {
+		cap: ulib::CapabilityRef {
+			slot: 6,
+			generation: 1,
+		},
+	};
+	let mut data = if ulib::argc() > 2 {
+		volume(&data_dev, true)
+	} else {
+		None
+	};
 	/* Requests borrow state and return inline bytes. Reuse their scratch
 	 * allocations after each reply, retaining the superblock and BGDT. */
 	let scratch = HEAP_POS.load(Ordering::Relaxed);
@@ -571,8 +678,11 @@ extern "C" fn main(rsp: usize) -> ! {
 					resp.id = proto::MSG_PONG;
 					resp.data[0] = u8::from(data.is_some());
 				}
-				proto::MSG_LOOKUP | proto::MSG_READ | proto::MSG_STAT |
-				proto::MSG_SIZE | proto::MSG_READDIR => handle(&mut state, &req, &mut resp),
+				proto::MSG_LOOKUP
+				| proto::MSG_READ
+				| proto::MSG_STAT
+				| proto::MSG_SIZE
+				| proto::MSG_READDIR => handle(&mut state, &req, &mut resp),
 				_ => resp.id = u64::MAX,
 			}
 		}

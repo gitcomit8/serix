@@ -1,6 +1,6 @@
 # Serix Application Binary Interface (ABI)
 
-> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (42-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
+> Status: **Experimental**, versioned with the matching kernel and `ulib` commit · Baseline: `dev` branch (43-syscall native ABI; post-v0.1.0) · Date: 2026-12-21
 
 This document is the published ABI reference for building native Ring 3 applications for Serix on x86_64. Every contract below is grounded in the current repository documentation. Because the ABI is experimental and versioned with the kernel, build applications against the matching `ulib` crate and linker script (`user.ld`).
 
@@ -156,7 +156,7 @@ For protected calls, the arguments listed in the rightmost column **follow** `sl
 | 1 | `YIELD` | — | yield CPU; returns `0` |
 | 2 | `GETPID` | — | returns current task ID |
 | 3 | `GETPPID` | — | returns parent task ID |
-| 4 | `SPAWN` | `SPAWN` | request pointer, request size (`48`, `72`, or `88`); returns child PID |
+| 4 | `SPAWN` | `SPAWN` | request pointer, request size (`48`, `72`, `88`, or `96`); returns child PID |
 | 5 | `WAIT` | `WAIT` | PID (`-1` for any), status pointer (or null), options (`0` blocking, `1` nonblocking); returns child PID or `0` |
 | 6 | `EXEC` | `SPAWN` | 48-byte path/argv/envp request; replaces the caller image on success |
 | 7 | `CLOCK_TICKS` | — | returns raw monotonic BSP timer ticks |
@@ -178,6 +178,7 @@ For protected calls, the arguments listed in the rightmost column **follow** `sl
 | 23 | `FORMAT` | `PLATFORM_ADMIN` | device path pointer, length, block size; formats filesystem |
 | 24 | `READDIR` | `READ` | buffer pointer, length; same format as `GETDENTS` |
 | 25 | `OPEN_OUTPUT` | `CREATE_OUTPUT` | child name pointer, length, flags (`0` truncate/create, `1` append/create); returns output handle token |
+| 26 | LINK | METADATA | Source file token, destination directory token and NUL-terminated leaf name. Both handles require metadata rights. OPEN_OUTPUT propagates this right only from an authorized directory. |
 | 30 | `SEND` | `SEND` (port) | message type, payload pointer, length (max `128`); returns `0` |
 | 31 | `RECV` | `RECV` (port) | payload buffer pointer; returns message ID or error |
 | 32 | `RECV_BLOCK` | `RECV` (port) | full `Message` output pointer (`152` bytes); returns `0` |
@@ -236,6 +237,11 @@ Scoped launch accepts only a single valid leaf under a delegated executable dire
 - Shell exit conventions: `126` for denied or invalid invocation, `127` for command not found.
 
 ---
+
+The 96-byte SPAWN request adds a writable child-token array pointer to the 88-byte layout.
+Use `spawn_at_with_stdio_fds` with up to 16 `fd_inherit` or `fd_close` entries.
+Inherited handles share the open cursor and can request fewer rights. Read the returned
+tokens before addressing the mapped slots.
 
 ## 7. Files, Directories, and Current Working Directory
 

@@ -165,6 +165,44 @@ impl CapabilitySpace {
 	}
 
 	/*
+	 * insert_at_new_generation - Place a capability at an exact empty slot
+	 * with a fresh generation so a parent token cannot validate by slot match.
+	 */
+	pub fn insert_at_new_generation(
+		&mut self,
+		slot_index: usize,
+		cap_id: CapabilityId,
+		close_on_exec: bool,
+		avoid_generation: u32,
+	) -> Option<(usize, u32)> {
+		if slot_index >= 1024 || self.next_generation.get() >= 0x7fff_fffe {
+			return None;
+		}
+		while self.slots.len() <= slot_index {
+			self.slots.push(Slot {
+				cap_id: None,
+				generation: 0,
+				close_on_exec: false,
+			});
+		}
+		let slot = &mut self.slots[slot_index];
+		if slot.cap_id.is_some() {
+			return None;
+		}
+		let mut generation = self.next_generation.get();
+		if generation == avoid_generation {
+			generation += 1;
+		}
+		*slot = Slot {
+			cap_id: Some(cap_id),
+			generation,
+			close_on_exec,
+		};
+		self.next_generation.set(generation + 1);
+		Some((slot_index, generation))
+	}
+
+	/*
 	 * insert - Place a capability into the next available slot
 	 *
 	 * Returns the slot index, or None if the capability should not be

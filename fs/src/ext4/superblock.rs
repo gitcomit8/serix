@@ -15,6 +15,11 @@ pub const INCOMPAT_EXTENTS: u32 = 0x0040;
 pub const INCOMPAT_64BIT: u32 = 0x0080; /* we reject this */
 pub const INCOMPAT_FLEX_BG: u32 = 0x0200; /* harmless for our use */
 
+pub const INCOMPAT_FILETYPE: u32 = 0x0002;
+pub const INCOMPAT_RECOVER: u32 = 0x0004;
+pub const INCOMPAT_META_BG: u32 = 0x0010;
+const SUPPORTED_INCOMPAT: u32 = INCOMPAT_EXTENTS | INCOMPAT_FLEX_BG | INCOMPAT_FILETYPE;
+
 pub struct Superblock {
 	pub inodes_count: u32,
 	pub blocks_count_lo: u32,
@@ -38,6 +43,8 @@ pub struct Superblock {
 	 * the block right after the inode table is ordinary data on a
 	 * journal-less volume, and writing a journal there corrupts it.
 	 */
+	pub hash_seed: [u32; 4],
+	pub hash_unsigned: bool,
 	pub journal_inum: u32,
 	pub desc_size: u16, /* size of each BGDT entry (32 or 64 bytes) */
 }
@@ -90,6 +97,13 @@ impl Superblock {
 			feature_incompat,
 			feature_compat: u32::from_le_bytes(raw[92..96].try_into().ok()?),
 			feature_ro_compat: u32::from_le_bytes(raw[100..104].try_into().ok()?),
+			hash_seed: [
+				u32::from_le_bytes(raw[236..240].try_into().ok()?),
+				u32::from_le_bytes(raw[240..244].try_into().ok()?),
+				u32::from_le_bytes(raw[244..248].try_into().ok()?),
+				u32::from_le_bytes(raw[248..252].try_into().ok()?),
+			],
+			hash_unsigned: u32::from_le_bytes(raw[352..356].try_into().ok()?) & 0x2 != 0,
 			journal_inum: u32::from_le_bytes(raw[224..228].try_into().ok()?),
 			desc_size,
 		})
@@ -105,26 +119,23 @@ impl Superblock {
 	 * never written through.
 	 */
 	pub fn supports_live_mount(&self) -> bool {
-		/* filetype (0x2), extents (0x40) and flex_bg (0x200) are the only
-		 * incompatible features understood; everything else (compression,
-		 * recovery needed, journal device, meta_bg, dirdata, large dir,
-		 * inline data, 64-bit) must be absent. */
-		const SUPPORTED_INCOMPAT: u32 = 0x0002 | 0x0040 | 0x0200;
-		self.feature_incompat & 0x0040 != 0
+		if self.log_block_size > 2 { return false; }
+		let bsz = self.block_size();
+		self.feature_incompat & INCOMPAT_EXTENTS != 0
 			&& self.feature_incompat & !SUPPORTED_INCOMPAT == 0
-			&& self.feature_compat & 0x0004 == 0 /* has_journal feature bit */
+			&& self.feature_compat & COMPAT_HAS_JOURNAL == 0
 			&& self.journal_inum == 0
-			/* metadata checksums (0x400) and a read-only flag (0x1000) */
 			&& self.feature_ro_compat & (0x0400 | 0x1000) == 0
 			&& self.first_data_block <= 1
-			&& self.log_block_size <= 2
 			&& self.blocks_per_group.is_power_of_two()
+			&& self.blocks_per_group <= bsz as u32 * 8
 			&& self.blocks_count_lo > self.first_data_block
 			&& self.inodes_per_group != 0
 			&& self.inodes_count >= self.first_ino
 			&& self.first_ino >= 1
 			&& matches!(self.inode_size, 128 | 256)
 			&& matches!(self.desc_size, 32 | 64)
+			&& self.num_block_groups() <= 1024
 	}
 
 	pub fn block_size(&self) -> usize {
@@ -145,36 +156,6 @@ impl Superblock {
 
 	pub fn bgdt_block(&self) -> u64 {
 		(self.first_data_block + 1) as u64
-	}
-
-	/* Calculate the journal block position (after inode table) */
-	pub fn journal_block(&self) -> Option<u32> {
-		/*
-		 * A journal only exists when the superblock names a journal inode
-		 * (s_journal_inum != 0, offset 0xE0). On a journal-less volume the
-		 * block right after the inode table holds ordinary file data — the
-		 * historical "compute a journal position" heuristic below would
-		 * hand that data block back as a journal, and any transaction
-		 * write would silently corrupt it. Return None instead so callers
-		 * skip journaling entirely.
-		 */
-		if self.journal_inum == 0 {
-			return None;
-		}
-		/*
-		 * Heuristic journal position (ext4 reserves the block after the
-		 * inode table when it creates an inline journal, and mke2fs places
-		 * an external journal inode's data there by convention). Used only
-		 * when a journal inode exists; the authoritative location would be
-		 * the journal inode's extent tree.
-		 */
-		let inode_size = 256u32;
-		let inode_table_blocks = ((self.inodes_count as u32) * inode_size / self.block_size() as u32)
-			.max(1);
-		/* BGDT is at first_data_block + 1, block bitmap at BGDT+1, inode bitmap at BGDT+2 */
-		let bgdt = self.first_data_block + 1;
-		let inode_table_block = bgdt + 3; /* BGDT + block_bitmap + inode_bitmap */
-		Some(inode_table_block + inode_table_blocks)
 	}
 
 	pub fn inode_block_group(&self, ino: u32) -> u32 {

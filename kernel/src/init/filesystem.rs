@@ -107,13 +107,24 @@ pub(super) fn expose_block_devices() -> Vec<(String, String, bool)> {
 		return paths;
 	};
 
-	let disk_count = drivers::virtio::device_count();
-	serial_println!("VFS: {} block device(s) detected", disk_count);
+	let virtio_count = drivers::virtio::device_count();
+	let nvme_count = drivers::nvme::device_count();
+	serial_println!(
+		"VFS: {} block device(s) detected ({} VirtIO, {} NVMe)",
+		virtio_count + nvme_count,
+		virtio_count,
+		nvme_count
+	);
 
-	let physical = (0..disk_count).map(|index| {
+	let mut physical: Vec<(String, Arc<dyn fs::BlockDev>)> = Vec::new();
+	for index in 0..virtio_count {
 		let dev: Arc<dyn fs::BlockDev> = Arc::new(fs::VirtioBlockDev::new(index));
-		(fs::disk_name(index), dev)
-	});
+		physical.push((fs::disk_name(index), dev));
+	}
+	for index in 0..nvme_count {
+		let dev: Arc<dyn fs::BlockDev> = Arc::new(fs::NvmeBlockDev::new(index));
+		physical.push((fs::nvme_name(index), dev));
+	}
 	let live = live_image().map(|image| {
 		let dev: Arc<dyn fs::BlockDev> = Arc::new(image);
 		(String::from("live"), dev)
@@ -135,7 +146,11 @@ pub(super) fn expose_block_devices() -> Vec<(String, String, bool)> {
 					partitions.len()
 				);
 				for part in partitions {
-					let part_name = alloc::format!("{}{}", disk_name, part.number);
+					let part_name = if disk_name.starts_with("nvme") {
+						alloc::format!("{}p{}", disk_name, part.number)
+					} else {
+						alloc::format!("{}{}", disk_name, part.number)
+					};
 					paths.push((
 						alloc::format!("/dev/{}", disk_name),
 						alloc::format!("/dev/{}", part_name),

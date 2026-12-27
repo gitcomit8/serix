@@ -11,7 +11,29 @@
 
 use alloc::sync::Arc;
 use hal::serial_println;
+use limine::request::ExecutableCmdlineRequest;
 use task::Scheduler;
+
+static EXECUTABLE_CMDLINE: ExecutableCmdlineRequest = ExecutableCmdlineRequest::new();
+
+/* selected_data_device - Read serix.data=/dev/... from the boot command line. */
+fn selected_data_device() -> Option<alloc::string::String> {
+	let cmdline = EXECUTABLE_CMDLINE.get_response()?.cmdline().to_str().ok()?;
+	for arg in cmdline.split_whitespace() {
+		if let Some(path) = arg.strip_prefix("serix.data=") {
+			if path.starts_with("/dev/")
+				&& !path.starts_with("/dev/live")
+				&& !path.contains("..")
+				&& path.len() <= 64
+			{
+				return Some(alloc::string::String::from(path));
+			}
+			serial_println!("[boot] rejecting invalid serix.data value");
+			return Some(alloc::string::String::new());
+		}
+	}
+	None
+}
 
 /*
  * init_scheduler - Initialize the task scheduler and spawn initial processes
@@ -124,20 +146,24 @@ fn boot_payload() -> Result<u64, &'static str> {
 		vfs::mount_with_flags("/", root, true);
 
 		let mut args = alloc::vec!["/system/services/init", disk.as_str()];
-		/* Select the first compatible data partition. Only a named Serix data
-		 * fixture is authorized for automatic hierarchy provisioning. */
-		if let Some((candidate, provision)) =
-			partitions.iter().find_map(|(parent, candidate, named)| {
-				if parent == disk {
-					return None;
-				}
-				let dev = fs::lookup_block_device(candidate)?;
-				let sb = fs::ext4::Superblock::read(&*dev)?;
-				sb.supports_live_mount()
-					.then_some((candidate.as_str(), *named))
-			}) {
-			args.push(candidate);
-			if provision {
+		/* Only explicitly selected volumes may trigger journal writes. Keep automatic
+		 * provisioning confined to opt-in, named, journal-free fixtures. */
+		let selected = selected_data_device();
+		if let Some((_, candidate, named)) = partitions.iter().find(|(parent, path, named)| {
+			if parent == disk { return false; }
+			if let Some(ref path_arg) = selected {
+				return path == path_arg;
+			}
+			if !named { return false; }
+			fs::lookup_block_device(path)
+				.and_then(|dev| fs::ext4::Superblock::read(&*dev))
+				.is_some_and(|sb| sb.supports_live_mount())
+		}) {
+			args.push(candidate.as_str());
+			if *named && fs::lookup_block_device(candidate)
+				.and_then(|dev| fs::ext4::Superblock::read(&*dev))
+				.is_some_and(|sb| sb.supports_live_mount())
+			{
 				args.push("--provision-data");
 			}
 		}

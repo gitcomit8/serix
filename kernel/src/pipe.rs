@@ -183,9 +183,12 @@ impl INode for PipeWriteEnd {
 
 impl Drop for PipeWriteEnd {
 	fn drop(&mut self) {
-		self.0.lock().write_closed = true;
-		/* Wake blocked readers so they can see EOF */
-		let waiters: Vec<_> = self.0.lock().waiters.drain(..).collect();
+		/* Set EOF and take all waiters under one lock, then wake them. */
+		let waiters: Vec<_> = {
+			let mut inner = self.0.lock();
+			inner.write_closed = true;
+			inner.waiters.drain(..).collect()
+		};
 		for w in waiters {
 			task::scheduler::wake_task(w);
 		}

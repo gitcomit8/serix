@@ -82,6 +82,19 @@ pub trait INode: Send + Sync {
 	}
 
 	/*
+	 * link - Create a new hardlink to this inode
+	 * @target_dir: Target directory inode
+	 * @target_name: Name for the new link
+	 *
+	 * Creates a new directory entry in target_dir pointing to this inode.
+	 * Increments the inode's link count. Default implementation returns
+	 * "link unsupported".
+	 */
+	fn link(&self, _target_dir: &Arc<dyn INode>, _target_name: &str) -> Result<(), &'static str> {
+		Err("link unsupported")
+	}
+
+	/*
 	 * rmdir - Remove an empty directory
 	 * @name: Name of the directory to remove
 	 *

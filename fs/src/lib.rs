@@ -141,6 +141,48 @@ impl BlockDev for VirtioBlockDev {
 }
 
 /*
+ * struct NvmeBlockDev - BlockDev over one initialized NVMe controller
+ */
+#[cfg(feature = "kernel")]
+pub struct NvmeBlockDev {
+	index: usize,
+}
+
+#[cfg(feature = "kernel")]
+impl NvmeBlockDev {
+	pub fn new(index: usize) -> Self {
+		Self { index }
+	}
+}
+
+#[cfg(feature = "kernel")]
+impl BlockDev for NvmeBlockDev {
+	fn read_block(&self, sector: u64, buf: &mut [u8; 512]) -> bool {
+		drivers::nvme::nvme_at(self.index)
+			.map(|dev| dev.lock().read_sector(sector, buf))
+			.unwrap_or(false)
+	}
+
+	fn write_block(&self, sector: u64, buf: &[u8; 512]) -> bool {
+		drivers::nvme::nvme_at(self.index)
+			.map(|dev| dev.lock().write_sector(sector, buf))
+			.unwrap_or(false)
+	}
+
+	fn sector_count(&self) -> u64 {
+		drivers::nvme::nvme_at(self.index)
+			.map(|dev| dev.lock().sector_count())
+			.unwrap_or(0)
+	}
+}
+
+/* nvme_name - User-visible whole-disk name for an NVMe controller index. */
+#[cfg(feature = "kernel")]
+pub fn nvme_name(index: usize) -> alloc::string::String {
+	alloc::format!("nvme{}n1", index)
+}
+
+/*
  * disk_name - Device name for a block-device index
  * @index: Device table index
  *

@@ -152,6 +152,34 @@ impl INode for Ext4FileStub {
 		fn ino(&self) -> Option<u32> {
 			Some(self.ino)
 		}
+
+	fn link(&self, target_dir: &Arc<dyn INode>, target_name: &str) -> Result<(), &'static str> {
+		if self.volume != proto::DATA_VOLUME {
+			return Err("read-only volume");
+		}
+		/* mk_req writes src_ino at data[0..4]; d carries the rest:
+		 * [tgt_dir_ino(4)][tgt_nlen(1)][tgt_name]. Final wire layout:
+		 * [src_ino(4)][tgt_dir_ino(4)][tgt_nlen(1)][tgt_name] */
+		let tgt_ino = match target_dir.ino() {
+			Some(ino) => ino,
+			None => return Err("target not ext4"),
+		};
+		let nb = target_name.as_bytes();
+		let nlen = nb.len();
+		if nlen == 0 || nlen > 112 || nlen + 9 > ipc::MAX_MSG_SIZE {
+			return Err("invalid link name length");
+		}
+		let mut d = [0u8; 4 + 1 + 112];
+		d[0..4].copy_from_slice(&tgt_ino.to_le_bytes());
+		d[4] = nlen as u8;
+		d[5..5 + nlen].copy_from_slice(&nb[..nlen]);
+		let resp = send_and_recv(mk_req(self.volume | proto::MSG_LINK, self.ino, &d));
+		if resp.id == proto::MSG_LINK | 0x8000_0000 && resp.len == 1 && resp.data[0] == 0 {
+			Ok(())
+		} else {
+			Err("link failed")
+		}
+	}
 }
 
 impl INode for Ext4DirStub {
@@ -281,7 +309,7 @@ impl INode for Ext4DirStub {
 		}
 	}
 
-		fn rmdir(&self, name: &str) -> Result<(), &'static str> {
+	fn rmdir(&self, name: &str) -> Result<(), &'static str> {
 		let nb = name.as_bytes();
 		let nlen = nb.len().min(112);
 		let mut d = [0u8; 1 + 112];

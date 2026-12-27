@@ -73,7 +73,7 @@ def monitor_reply(mon):
 
 
 def keyboard(mon, line):
-    special = {".": "dot", " ": "spc", "/": "slash", "-": "minus", "\n": "ret",
+    special = {".": "dot", "_": "shift-minus", " ": "spc", "/": "slash", "-": "minus", "\n": "ret",
                "$": "shift-4", "?": "shift-slash", "|": "shift-backslash", ">": "shift-dot",
                "<": "shift-comma", "&": "shift-7", ";": "semicolon"}
     for char in line + "\n":
@@ -104,7 +104,7 @@ def replace_file(work, path, replacement=None, root=False, data=False):
     return disk
 
 
-def image_with_module(work, module):
+def image_with_module(work, module, *, cmdline=None):
     iso = work / "test.iso"
     stage = work / "iso-root"
     if not stage.exists():
@@ -116,6 +116,11 @@ def image_with_module(work, module):
         destination.unlink(missing_ok=True)
     else:
         shutil.copyfile(module, destination)
+    if cmdline is not None:
+        config = config.replace(
+            "kernel_path: boot():/boot/kernel",
+            f"kernel_path: boot():/boot/kernel\n    cmdline: {cmdline}",
+        )
     (stage / "limine.conf").write_text(config.rstrip() + "\n")
     subprocess.run(["make", "pack-test-iso", f"TEST_STAGE={stage}", f"TEST_ISO={iso}"],
                    check=True, stdout=subprocess.DEVNULL)
@@ -579,6 +584,7 @@ def test(work):
             assert "native executable lookup cannot grant spawn" in result
             assert "bounded ramfs growth, zero fill and truncation verified" in result
             assert "syscall gate verified" in result and "directory and duplicate handles verified" in result
+            assert "unauthorized hardlink denied" in result, result[-800:]
             assert "restricted admin verified" in result and "pipeline bytes verified" in result, result[-800:]
     print("PASS mount isolation and data write", flush=True)
     # Exercise an actual user exception via a test ELF, not a production shell command.
@@ -644,8 +650,11 @@ def test_usb_uefi(work):
 
 def test_inheritance(work):
     # This mode requires an ISO built with SERIX_TEST_GRANTS=1.
-    with guest(work, []) as (expect, monitor):
+    disk = work / "hardlink.img"
+    subprocess.run(["make", "data", f"DATA_IMG={disk}"], check=True)
+    with guest(work, [disk]) as (expect, monitor):
         boot = expect("rsh> ")
+        assert "[init] hardlink verified" in boot, boot[-1000:]
         assert "[rsh] inherited descriptor verified" in boot
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))

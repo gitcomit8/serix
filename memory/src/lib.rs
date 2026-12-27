@@ -6,6 +6,7 @@
 
 #![no_std]
 extern crate alloc;
+pub mod dma;
 pub mod heap;
 pub mod kstack;
 pub mod slub;
@@ -17,7 +18,7 @@ use alloc::boxed::Box;
 use limine::memory_map::Entry;
 use spin::{Mutex, Once};
 use x86_64::registers::control::Cr3;
-use x86_64::structures::paging::{FrameAllocator, OffsetPageTable, PageTable, PhysFrame, Size4KiB};
+use x86_64::structures::paging::{FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB};
 use x86_64::{PhysAddr, VirtAddr};
 
 use crate::heap::StaticBootFrameAllocator;
@@ -97,6 +98,42 @@ unsafe fn active_level_table(offset: VirtAddr) -> &'static mut PageTable {
  */
 pub unsafe fn init_offset_page_table(offset: VirtAddr) -> OffsetPageTable<'static> {
 	OffsetPageTable::new(active_level_table(offset), offset)
+}
+
+/*
+ * map_mmio_region - Map a checked physical MMIO range into the HHDM
+ * @phys_start: Physical address inside a device BAR or ACPI region
+ * @size:       Minimum number of bytes that must be accessible
+ *
+ * Returns the HHDM virtual base for @phys_start. Existing mappings are
+ * accepted; mapping failures are reported as None.
+ */
+pub unsafe fn map_mmio_region(phys_start: u64, size: u64) -> Option<VirtAddr> {
+	if size == 0 {
+		return None;
+	}
+	let hhdm = hhdm_offset().as_u64();
+	let end_phys = phys_start.checked_add(size)?;
+	let page_start = phys_start & !0xFFF;
+	let page_end = (end_phys.checked_add(0xFFF)?) & !0xFFF;
+	let mut guard = PAGE_ALLOC.get()?.lock();
+	let PageAllocator { mapper, frame_alloc } = &mut *guard;
+	let mut phys = page_start;
+	while phys < page_end {
+		let virt = VirtAddr::new(hhdm.checked_add(phys)?);
+		let page = Page::<Size4KiB>::containing_address(virt);
+		let frame = PhysFrame::containing_address(PhysAddr::new(phys));
+		let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_CACHE;
+		match unsafe { mapper.map_to(page, frame, flags, frame_alloc) } {
+			Ok(mapping) => mapping.flush(),
+			/* Existing mappings (including a huge HHDM page) are usable. */
+			Err(x86_64::structures::paging::mapper::MapToError::PageAlreadyMapped(_)) => {}
+			Err(x86_64::structures::paging::mapper::MapToError::ParentEntryHugePage) => {}
+			Err(_) => return None,
+		}
+		phys = phys.checked_add(4096)?;
+	}
+	Some(VirtAddr::new(hhdm.checked_add(phys_start)?))
 }
 
 /*

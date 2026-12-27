@@ -4,9 +4,18 @@
 
 ### Added
 
-- Explicit spawn standard-stream inheritance with shared cursor and independent attenuated capabilities; shell pipelines, RAM and inline-extent ext4 output truncation, new-file redirection and append.
-- Explicit additional descriptor mappings in spawn, with attenuated rights, shared cursors, and independent child startup slots. Legacy spawn request sizes remain supported.
+- Linux HTree lookup and paged directory listing. New directories use the linear layout.
+- Replace the private log format with internal JBD2 recovery for selected ext4 data partitions, followed by read-only service.
+  The formatter creates journal-free filesystems. [Recovery limits](ext4d/README.md#recovery-on-the-optional-data-partition)
+  and [Linux/QEMU fixtures](scripts/journal-smoke.py) describe the tested subset.
+- VirtIO-blk negotiates write-through to order recovery writes.
+- Explicit spawn standard-stream and general non-stdio descriptor inheritance: 96-byte `SYS_SPAWN` request with up to 16 map/close entries, attenuated rights, shared open-file cursors, child-token results, rollback on failed setup, and `ulib` wrappers `spawn_at_with_stdio_fds`, `fd_inherit` and `fd_close`.
+- Shell pipelines, RAM and inline-extent ext4 output truncation, new-file redirection and append. Pipe drop handling is atomic, and tests cover malformed pipelines, read-only destinations, early reader close (EPIPE path), shared cursor, rollback, close and generation reuse.
+- Generic polled xHCI driver with boot-protocol USB HID keyboard support, hotplug and input routing into the existing keyboard queue. QEMU typing works with PS/2 absent, and disconnect/reconnect passes.
+- Generic polled NVMe driver with owned contiguous DMA regions, admin/I/O queues, 512/4096-byte LBA support, bounded completion and quarantine, plus `/dev/nvme0n1` and GPT partition exposure.
+- Explicit data-device selection with `serix.data=/dev/...` on the Limine command line; `the default selects a compatible journal-free partition named `serix-data`. An invalid explicit selector disables automatic selection.
 - Strict GPT partition bounds and overlap rejection, retaining original GPT entry numbers, with validated backup metadata recovery.
+- Ext4 unlink now keeps inode blocks while other links remain and reclaims blocks/inode on the last link.
 
 - Begin the native filesystem hierarchy migration with `/system/bin/core`, the shared executable inode, and capability-scoped user commands in `/ubin`.
 - Shell background child management through `start`, `jobs` and `wait`, with nonblocking idle reaping and closed terminal input.
@@ -20,7 +29,7 @@
 - Record the proposed writable Serix-native filesystem hierarchy and shared application dependencies.
 
 - Reconcile the v0.1.0 architecture, native ABI, boot flow, memory ownership, hardware and subsystem references with the released implementation and test evidence.
-- Document the `dev`-only workflow, B9 descriptor inheritance, and bare-metal keyboard input as the next priority before native storage. Record maintainer-reported working laptop input and partial desktop USB port coverage.
+- Consolidate the development and long-term roadmaps into [eight milestones](docs/ROADMAP.md), starting with storage reliability.
 
 ## [v0.1.0] - 2026-12-19
 

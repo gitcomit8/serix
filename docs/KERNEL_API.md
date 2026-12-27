@@ -22,7 +22,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 1 | YIELD | — | yield, returns 0 |
 | 2 | GETPID | — | current task ID |
 | 3 | GETPPID | — | parent task ID |
-| 4 | SPAWN | SPAWN | request pointer, 48-byte legacy, 72-byte stream or 88-byte descriptor-mapping size; child PID |
+| 4 | SPAWN | SPAWN | request pointer, 48-byte legacy, 72-byte stream 88-byte descriptor-mapping or 96-byte token-result size; child PID |
 | 5 | WAIT | WAIT | PID (-1 for any), status pointer (or null), options (0/1); child PID or 0 |
 | 6 | EXEC | SPAWN | 48-byte path/argv/envp request; replaces current image on success |
 | 7 | CLOCK_TICKS | — | raw monotonic BSP tick count |
@@ -44,6 +44,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 23 | FORMAT | PLATFORM_ADMIN | device path pointer, length, block size; filesystem format |
 | 24 | READDIR | READ | buffer pointer, length; same format as GETDENTS |
 | 25 | OPEN_OUTPUT | CREATE_OUTPUT | child name pointer, length, flags (0 truncate/create, 1 append/create); output handle |
+| 26 | LINK | METADATA | Source file token, destination directory token and NUL-terminated leaf name. Both handles require metadata rights. |
 | 30 | SEND | SEND (port) | message type, payload pointer, length (max 128); 0 |
 | 31 | RECV | RECV (port) | payload buffer pointer; message ID or error |
 | 32 | RECV_BLOCK | RECV (port) | full Message output pointer; 0 |
@@ -70,6 +71,11 @@ Spawn takes six `u64` fields: `name_ptr`, `name_len`, `argv_ptr`, `argc`, `envp_
 The per-task C-space owns file handles. `kernel/src/fd.rs::OpenFile` holds an inode and shared cursor. Duplicating within a task shares the cursor. Replacement and close invalidate old generations. `open_at` and `opendir` accept single-child lookup from non-root directory capabilities. Root lookup normalizes paths across mounts. Directory entries are aligned to 8 bytes with `u64 ino`, `u64 off`, `u16 reclen`, `u8 type`, NUL-terminated name and padding; the offset tracks the next entry index. Rewind using seek(0). Shell cwd belongs to userspace.
 
 The 72-byte spawn request appends three 64-bit parent tokens for stdin/stdout/stderr. Child streams have fixed slots/generation 1 and independent attenuated capabilities sharing the underlying cursor. Zero keeps fresh stdio; legacy 48-byte requests keep the old behavior. The ulib wrapper defaults to inheriting parent streams. The 88-byte request appends two 64-bit words: pointer to the explicit file mapping array and entry count (at most 16). Each entry holds three 64-bit words: the source token, a unique child slot in 8–63, and a nonzero rights mask. The source must be a live inode descriptor with DUP and all requested rights. Allowed mapping rights are READ, WRITE, SEEK, DUP, LOOKUP and CREATE_OUTPUT. The child receives generation 1 at the selected startup slot, an independent attenuated capability and a shared inode and cursor. Closing either handle leaves the other usable, and subsequent reuse of the child slot rotates its generation. Explicit mappings reserve slots 0–7 for stdio and bootstrap grants. Invalid mappings fail spawn without publishing a child. Use `ulib::spawn_at_with_files` and `InheritFile` to request mappings. Only the selected handles are inherited; unused pipe endpoints can close normally. OPEN_OUTPUT creates a new file or appends; truncation works on RAM and supported inline-extent ext4 files, and unsupported truncation fails. Use matching wrappers and verify capability rights instead of assuming POSIX file APIs.
+
+The 96-byte SPAWN request adds a writable child-token array pointer to the 88-byte layout.
+Use `spawn_at_with_stdio_fds` with up to 16 `fd_inherit` or `fd_close` entries.
+Inherited handles share the open cursor and can request fewer rights. Read the returned
+tokens before addressing the mapped slots.
 
 ## IPC and mount ABI
 

@@ -33,6 +33,15 @@ pub struct UserArg {
 	pub len: u64,
 }
 
+/* SpawnFdRequest - One explicit child descriptor mapping or close entry. */
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SpawnFdRequest {
+	pub parent_token: u64,
+	pub child_slot: u64,
+	pub rights: u64,
+}
+
 /* Argument-vector limits; each string and the total are capped so a caller
  * cannot make the kernel walk unbounded user memory. */
 const MAX_ARG_COUNT: usize = 64;
@@ -171,6 +180,17 @@ fn copy_user_string(ptr: u64, len: usize) -> Result<String, u64> {
  * nothing in this function dereferences user memory directly; each string is
  * then range-checked, copied, and validated as UTF-8 on the kernel copy.
  */
+fn copy_user_nul_string(ptr: u64, max_len: usize) -> Result<String, u64> {
+	let mut bytes = alloc::vec![0u8; max_len + 1];
+	for i in 0..=max_len {
+		copy_from_user(ptr.checked_add(i as u64).ok_or(ERRNO_EFAULT)?, &mut bytes[i..i + 1])?;
+		if bytes[i] == 0 {
+			return String::from_utf8(bytes[..i].to_vec()).map_err(|_| ERRNO_EINVAL);
+		}
+	}
+	Err(ERRNO_EINVAL)
+}
+
 fn copy_user_args(ptr: u64, count: usize, out: &mut alloc::vec::Vec<String>) -> Result<(), u64> {
 	if count > MAX_ARG_COUNT {
 		return Err(ERRNO_EINVAL);
@@ -814,8 +834,8 @@ extern "C" fn syscall_dispatcher(
 
 		SYS_SPAWN | SYS_EXEC => {
 			let (dir, rights, _) = authorized.unwrap();
-			let mut req = [0u64; 11];
-			if !matches!(arg4, 48 | 72 | 88) || (nr == SYS_EXEC && arg4 != 48) {
+			let mut req = [0u64; 12];
+			if !matches!(arg4, 48 | 72 | 88 | 96) || (nr == SYS_EXEC && arg4 != 48) {
 				return ERRNO_EINVAL;
 			}
 			let bytes =
@@ -835,6 +855,7 @@ extern "C" fn syscall_dispatcher(
 				stderr,
 				files_ptr,
 				files_len,
+				result_ptr,
 			] = req;
 			let path = match copy_user_string(ptr, len as usize) {
 				Ok(p) => p,
@@ -930,6 +951,27 @@ extern "C" fn syscall_dispatcher(
 			if files_len > 16 {
 				return ERRNO_EINVAL;
 			}
+			/* The 88-byte ABI installs fixed-generation handles. The 96-byte
+			 * ABI additionally supports close entries and returns child tokens. */
+			let (map_ptr, map_count) = if arg4 == 96 { (files_ptr, files_len) } else { (0, 0) };
+			let files_len = if arg4 == 88 { files_len } else { 0 };
+			if let Err(error) = validate_user_range(result_ptr, map_count as usize * 8, true) {
+				return error;
+			}
+			let mut map_entries = alloc::vec::Vec::new();
+			if map_count > 0 {
+				let map_bytes = map_count as usize * core::mem::size_of::<SpawnFdRequest>();
+				if !is_user_accessible(map_ptr as *const u8, map_bytes) {
+					return ERRNO_EFAULT;
+				}
+				map_entries.resize(map_count as usize, SpawnFdRequest { parent_token: 0, child_slot: 0, rights: 0 });
+				let dst = unsafe {
+					core::slice::from_raw_parts_mut(map_entries.as_mut_ptr() as *mut u8, map_bytes)
+				};
+				if let Err(e) = copy_from_user(map_ptr, dst) {
+					return e;
+				}
+			}
 			let mut files = alloc::vec::Vec::new();
 			let allowed = Rights::READ
 				| Rights::WRITE
@@ -999,6 +1041,46 @@ extern "C" fn syscall_dispatcher(
 				});
 			}
 
+			let mut inherited_fds = alloc::vec::Vec::new();
+			for entry in map_entries {
+				let child_slot = entry.child_slot as usize;
+				if entry.parent_token == 0 {
+					if child_slot >= 1024 {
+						return ERRNO_EINVAL;
+					}
+					inherited_fds.push(crate::fd::InheritedFd {
+						child_slot,
+						source: None,
+						rights: Rights(0),
+						parent_generation: 0,
+					});
+					continue;
+				}
+				if child_slot < 6 || child_slot >= 1024 || entry.rights == 0 || entry.rights > u32::MAX as u64 {
+					return ERRNO_EINVAL;
+				}
+				let token = entry.parent_token;
+				let reference = capability::CapabilityRef::from_syscall(token as u32 as usize, (token >> 32) as u32);
+				let requested = Rights(entry.rights as u32);
+				let record = match {
+					let space_guard = space.lock();
+					let store = capability::global_cap_store().lock();
+					authorize(&store, &space_guard, tid, reference, SyscallAuthorization::Capability { rights: requested }, apic::timer::ticks())
+				} {
+					Ok(record) => record,
+					Err(error) => return deny(error),
+				};
+				let Some(file) = crate::fd::get(tid, token as u32 as u64) else { return deny(ERRNO_EBADF); };
+				if file.cap_id != Some(record.id) || !matches!(record.cap_type, capability::CapabilityType::Inode { ptr } if ptr == Arc::as_ptr(&file.inode) as *const () as u64) {
+					return deny(ERRNO_EBADF);
+				}
+				inherited_fds.push(crate::fd::InheritedFd {
+					child_slot,
+					source: Some((file, record)),
+					rights: requested,
+					parent_generation: (token >> 32) as u32,
+				});
+			}
 			drop(space);
 			drop(task);
 			let argv: alloc::vec::Vec<_> = args.iter().map(String::as_str).collect();
@@ -1019,8 +1101,16 @@ extern "C" fn syscall_dispatcher(
 				&envp,
 				&streams,
 				&files,
+				&inherited_fds,
 			) {
-				Ok(child_id) => child_id,
+				Ok(spawned) => {
+					for (index, token) in spawned.fd_tokens.iter().enumerate() {
+						if let Err(error) = copy_to_user(result_ptr + (index * 8) as u64, &token.to_ne_bytes()) {
+							return error;
+						}
+					}
+					spawned.pid
+				}
 				Err(msg) => {
 					if msg != "spawn: path not found" {
 						hal::serial_println!("[SPAWN] failed: {}", msg);
@@ -1103,7 +1193,7 @@ extern "C" fn syscall_dispatcher(
 		}
 
 		SYS_OPEN_OUTPUT => {
-			let (parent, _, _) = authorized.unwrap();
+			let (parent, authority, _) = authorized.unwrap();
 			let name = match copy_user_string(arg3, arg4 as usize) { Ok(name) if valid_leaf(&name) => name, _ => return ERRNO_EINVAL };
 			if parent.is_read_only() { return ERRNO_EROFS; }
 			if parent.metadata() != vfs::FileType::Directory || arg5 > 1 { return ERRNO_EINVAL; }
@@ -1118,7 +1208,11 @@ extern "C" fn syscall_dispatcher(
 			};
 			let offset = if arg5 == 1 { inode.size() } else { 0 };
 			let tid = task::scheduler::current_task_id();
-			let token = crate::fd::insert_inode(tid, inode.clone(), Rights::WRITE | Rights::SEEK);
+			let mut rights = Rights::WRITE | Rights::SEEK;
+			if authority.contains(Rights::METADATA) {
+				rights = rights | Rights::METADATA;
+			}
+			let token = crate::fd::insert_inode(tid, inode.clone(), rights);
 			if (token as i64) < 0 { return token; }
 			if truncate && inode.truncate().is_err() {
 				crate::fd::close(tid, token as u32 as u64);
@@ -1472,6 +1566,63 @@ extern "C" fn syscall_dispatcher(
 				Ok(()) => 0,
 				Err("Read-only filesystem") => ERRNO_EROFS,
 				Err(_) => ERRNO_ENOENT,
+			}
+		}
+
+		SYS_LINK => {
+			/*
+			 * Create a hardlink.
+			 * arg1: source capability slot, arg2: source capability generation
+			 * arg3: target directory capability slot, arg4: target directory generation
+			 * arg5: pointer to a NUL-terminated target name
+			 * The source capability is already resolved into `authorized` above
+			 * (METADATA right); resolve the target directory the same way.
+			 */
+			let name = match copy_user_nul_string(arg5, 112) {
+				Ok(name) if valid_leaf(&name) => name,
+				Ok(_) => return ERRNO_EINVAL,
+				Err(e) => return e,
+			};
+			let source = authorized.unwrap().0;
+			if arg4 > u32::MAX as u64 {
+				return deny(ERRNO_EBADF);
+			}
+			let Some(task) = task::scheduler::current_task_arc() else {
+				return deny(ERRNO_EPERM);
+			};
+			let space = task.lock().cspace.clone();
+			let tid = task::scheduler::current_task_id();
+			let reference = capability::CapabilityRef::from_syscall(arg3 as usize, arg4 as u32);
+			let record = match {
+				let space = space.lock();
+				let store = capability::global_cap_store().lock();
+				authorize(
+					&store,
+					&space,
+					tid,
+					reference,
+					descriptor,
+					apic::timer::ticks(),
+				)
+			} {
+				Ok(record) => record,
+				Err(e) => return deny(e),
+			};
+			let capability::CapabilityType::Inode { ptr } = record.cap_type else {
+				return deny(ERRNO_EPERM);
+			};
+			let Some(file) = crate::fd::get(tid, arg3) else {
+				return deny(ERRNO_EBADF);
+			};
+			if file.cap_id != Some(record.id)
+				|| Arc::as_ptr(&file.inode) as *const () as u64 != ptr
+			{
+				return deny(ERRNO_EBADF);
+			}
+			match source.link(&file.inode, &name) {
+				Ok(()) => 0,
+				Err("Read-only filesystem") | Err("read-only volume") => ERRNO_EROFS,
+				Err(_) => ERRNO_EINVAL,
 			}
 		}
 

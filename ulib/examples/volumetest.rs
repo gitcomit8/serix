@@ -31,7 +31,7 @@ extern "C" fn main(rsp: usize) -> ! {
 	let data_test = !interactive || arg(1) == Some(b"data");
 	/* Every protected number must reject a stale token before touching pointers. */
 	for nr in [
-		4usize, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 31, 32, 33, 34,
+		4usize, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34,
 		35, 36, 37, 38, 90, 91, 92, 93, 94, 95, 96, 999,
 	] {
 		let result: isize;
@@ -147,6 +147,11 @@ extern "C" fn main(rsp: usize) -> ! {
 	}
 	assert!(total > 4096);
 	println!("[probe] pipeline bytes verified");
+	if !interactive {
+		let mnt = opendir(ROOT_CAP, "/mnt").unwrap();
+		assert_eq!(serix_link(copy.cap(), mnt.0.cap(), "linkdst"), -2);
+		println!("[probe] unauthorized hardlink denied");
+	}
 	println!("[probe] read-only root and restricted admin verified");
 	println!("[probe] selftest complete");
 	exit(0)

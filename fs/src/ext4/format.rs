@@ -23,7 +23,7 @@
 
 extern crate alloc;
 use super::bgdt::BgDesc;
-use super::superblock::{Superblock, EXT4_MAGIC, INCOMPAT_EXTENTS};
+use super::superblock::{EXT4_MAGIC, INCOMPAT_EXTENTS, Superblock};
 use crate::BlockDev;
 use alloc::vec::Vec;
 
@@ -36,16 +36,6 @@ const EXT4_S_IFREG: u16 = 0x8000;
 const EXT4_EXTENTS_FL: u32 = 0x0008_0000;
 const EXT4_FT_DIR: u8 = 2;
 const EXT4_FT_REG_FILE: u8 = 1;
-
-/*
- * JOURNAL_INO - inode number reserved for the journal inode.
- *
- * mke2fs reserves inode 8 for the journal and starts allocating ordinary
- * inodes at 11 (s_first_ino). We mirror that so Superblock::journal_inum is
- * non-zero on mkfs'd volumes, which is the authoritative "has journal" signal
- * read back by Superblock::journal_block().
- */
-const JOURNAL_INO: u32 = 8;
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                             */
@@ -89,17 +79,11 @@ pub struct LayoutResult {
 	pub inode_bitmap_block: u32,
 	pub inode_table_block: u32,
 	pub inode_table_blocks: u32,
-	pub journal_block: u32,
-	pub journal_blocks: u32,
 	pub first_data_block: u32,
 	pub first_ino: u32,
 }
 
-pub fn calculate_layout(
-	block_size: usize,
-	inode_count: u32,
-	block_count: u32,
-) -> LayoutResult {
+pub fn calculate_layout(block_size: usize, inode_count: u32, block_count: u32) -> LayoutResult {
 	let blocks_per_group = block_count;
 	let inodes_per_group = inode_count;
 	let num_block_groups = 1u32;
@@ -116,17 +100,11 @@ pub fn calculate_layout(
 
 	/* Inode table: inode_count * inode_size / block_size */
 	let inode_size = 256u32;
-	let inode_table_blocks = ((inode_count as u32) * inode_size / block_size as u32)
-		.max(1);
+	let inode_table_blocks = ((inode_count as u32) * inode_size / block_size as u32).max(1);
 	let inode_table_block = inode_bitmap_block + 1;
 
-	/* Journal: fixed JOURNAL_BLOCKS after inode table */
-	use super::journal::JOURNAL_BLOCKS;
-	let journal_block = inode_table_block + inode_table_blocks;
-	let journal_blocks = JOURNAL_BLOCKS;
-
-	/* First data block: after journal */
-	let first_data_block = journal_block + journal_blocks;
+	/* Serix has no JBD2 writer. Format journal-free volumes. */
+	let first_data_block = inode_table_block + inode_table_blocks;
 
 	LayoutResult {
 		block_size,
@@ -140,8 +118,6 @@ pub fn calculate_layout(
 		inode_bitmap_block,
 		inode_table_block,
 		inode_table_blocks,
-		journal_block,
-		journal_blocks,
 		first_data_block,
 		first_ino: 11, /* reserved inodes */
 	}
@@ -176,12 +152,7 @@ fn write_superblock(dev: &dyn BlockDev, layout: &LayoutResult) {
 	raw[12..16].copy_from_slice(&free_blocks.to_le_bytes());
 
 	/* s_free_inodes (offset 16) */
-	raw[16..20].copy_from_slice(
-		&layout
-			.inode_count
-			.saturating_sub(3) /* inodes 1, 2, 8 reserved (unallocated, root, journal) */
-			.to_le_bytes(),
-	);
+	raw[16..20].copy_from_slice(&layout.inode_count.saturating_sub(2).to_le_bytes());
 
 	/* s_first_data_block (offset 20) */
 	raw[20..24].copy_from_slice(&0u32.to_le_bytes()); /* block 0 is reserved */
@@ -204,17 +175,6 @@ fn write_superblock(dev: &dyn BlockDev, layout: &LayoutResult) {
 
 	/* s_feature_incompat (offset 96) */
 	raw[96..100].copy_from_slice(&INCOMPAT_EXTENTS.to_le_bytes());
-
-	/* s_feature_compat (offset 92) — has_journal */
-	raw[92..96].copy_from_slice(&super::superblock::COMPAT_HAS_JOURNAL.to_le_bytes());
-
-	/*
-	 * s_journal_inum (offset 0xE0 = 224): inode number of the journal inode.
-	 * This is the authoritative "has journal" signal read back by
-	 * Superblock::journal_block(); without it a journaled mkfs volume would
-	 * be misread as journal-less. Reserve inode 8 (the mke2fs convention).
-	 */
-	raw[224..228].copy_from_slice(&JOURNAL_INO.to_le_bytes());
 
 	/* s_desc_size (offset 254) */
 	raw[254..256].copy_from_slice(&32u16.to_le_bytes());
@@ -249,9 +209,7 @@ fn write_bgdt(dev: &dyn BlockDev, layout: &LayoutResult) {
 
 	let free_blocks = layout.block_count - layout.first_data_block;
 	entry[12..14].copy_from_slice(&(free_blocks as u16).to_le_bytes());
-	entry[14..16].copy_from_slice(
-		&(layout.inode_count.saturating_sub(2) as u16).to_le_bytes(),
-	);
+	entry[14..16].copy_from_slice(&(layout.inode_count.saturating_sub(2) as u16).to_le_bytes());
 	entry[16..18].copy_from_slice(&1u16.to_le_bytes()); /* used_dirs = 1 (root) */
 
 	/* BGDT lives in one block */
@@ -276,21 +234,31 @@ fn init_block_bitmap(dev: &dyn BlockDev, layout: &LayoutResult) {
 		bitmap[byte] |= 1 << bit;
 	}
 
-	write_block(dev, &Superblock::fake(layout), layout.block_bitmap_block, &bitmap);
+	write_block(
+		dev,
+		&Superblock::fake(layout),
+		layout.block_bitmap_block,
+		&bitmap,
+	);
 }
 
 fn init_inode_bitmap(dev: &dyn BlockDev, layout: &LayoutResult) {
 	let bsz = layout.block_size;
 	let mut bitmap = alloc::vec![0u8; bsz];
 
-	/* Reserve inodes 1 (unallocated), 2 (root), and 8 (journal) */
-	for ino in [1u32, 2, JOURNAL_INO] {
+	/* Reserve inodes 1 (unallocated) and 2 (root) */
+	for ino in [1u32, 2] {
 		let byte = (ino as usize / 8) % bsz;
 		let bit = (ino as usize % 8) as usize;
 		bitmap[byte] |= 1 << bit;
 	}
 
-	write_block(dev, &Superblock::fake(layout), layout.inode_bitmap_block, &bitmap);
+	write_block(
+		dev,
+		&Superblock::fake(layout),
+		layout.inode_bitmap_block,
+		&bitmap,
+	);
 }
 
 /* ------------------------------------------------------------------ */
@@ -421,23 +389,7 @@ pub fn format_device(
 	}
 	init_inode_table(dev, &layout);
 
-	/* 6. Write journal superblock */
-	let jsb = super::journal::JournalSuperblock::new(
-		layout.block_size as u32,
-		layout.journal_block,
-		layout.journal_blocks,
-	);
-	let jsb_bytes = jsb.serialize();
-	/* Write journal superblock to first journal block */
-	let mut jsb_buf = alloc::vec![0u8; layout.block_size];
-	jsb_buf[..jsb_bytes.len()].copy_from_slice(&jsb_bytes);
-	write_block(dev, &sb, layout.journal_block, &jsb_buf);
-	/* Zero remaining journal blocks */
-	for blk in 1..layout.journal_blocks {
-		zero_block(dev, &sb, layout.journal_block + blk);
-	}
-
-	/* 7. Create root directory */
+	/* 6. Create root directory */
 	create_root_dir(dev, &layout);
 
 	Ok(())
@@ -471,8 +423,10 @@ impl Superblock {
 			feature_incompat: INCOMPAT_EXTENTS,
 			feature_compat: 0,
 			feature_ro_compat: 0,
-			journal_inum: JOURNAL_INO,
+			journal_inum: 0,
 			desc_size: 32,
+			hash_seed: [0; 4],
+			hash_unsigned: false,
 		}
 	}
 }
