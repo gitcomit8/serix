@@ -181,7 +181,22 @@ extern "C" fn main(rsp: usize) -> ! {
 				println!("[init] persistent {} unavailable", target);
 			}
 		}
-
+		if option_env!("SERIX_TEST_GRANTS").is_some() && provision {
+			/* Hardlink on the writable data partition: create, link, unlink. */
+			let mnt = opendir(ROOT_CAP, "/mnt").unwrap();
+			assert!(open_at(mnt, "linksrc").is_err());
+			let src = open_output(mnt, "linksrc", false).unwrap();
+			assert_eq!(write(src.cap(), b"linked"), 6);
+			assert_eq!(serix_link(src.cap(), mnt.0.cap(), "linkdst"), 0);
+			let via_link = open_at(mnt, "linkdst").unwrap();
+			let mut linked = [0u8; 6];
+			assert_eq!(read(via_link.cap(), &mut linked), 6);
+			assert_eq!(&linked, b"linked");
+			assert_eq!(serix_unlink(mnt.0.cap(), "linkdst"), 0);
+			assert!(open_at(mnt, "linksrc").is_ok());
+			assert_eq!(serix_unlink(mnt.0.cap(), "linksrc"), 0);
+			println!("[init] hardlink verified");
+		}
 	}
 	if option_env!("SERIX_TEST_GRANTS").is_some() {
 		let mut pair = [0; 2];

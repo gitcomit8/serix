@@ -337,13 +337,15 @@ pub fn serix_rmdir(parent_cap: CapabilityRef, path: &str) -> isize {
  *
  * The kernel takes only a pointer (no length), so the name is copied into a
  * stack buffer that is explicitly NUL-terminated; a Rust &str is not. Names
- * longer than 112 bytes are truncated, matching the kernel cap.
+ * longer than 112 bytes or containing NUL are rejected.
  * Return: 0 on success, negative errno on error
  */
 pub fn serix_link(src_cap: CapabilityRef, tgt_dir_cap: CapabilityRef, name: &str) -> isize {
 	let mut buf = [0u8; 113];
-	let n = name.len().min(112);
-	buf[..n].copy_from_slice(&name.as_bytes()[..n]);
+	if name.len() > 112 || name.as_bytes().contains(&0) {
+		return -22;
+	}
+	buf[..name.len()].copy_from_slice(name.as_bytes());
 	unsafe { syscall5(SYS_LINK, src_cap.slot, src_cap.generation as usize, tgt_dir_cap.slot, tgt_dir_cap.generation as usize, buf.as_ptr() as usize) as isize }
 }
 

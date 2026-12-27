@@ -1193,7 +1193,7 @@ extern "C" fn syscall_dispatcher(
 		}
 
 		SYS_OPEN_OUTPUT => {
-			let (parent, _, _) = authorized.unwrap();
+			let (parent, authority, _) = authorized.unwrap();
 			let name = match copy_user_string(arg3, arg4 as usize) { Ok(name) if valid_leaf(&name) => name, _ => return ERRNO_EINVAL };
 			if parent.is_read_only() { return ERRNO_EROFS; }
 			if parent.metadata() != vfs::FileType::Directory || arg5 > 1 { return ERRNO_EINVAL; }
@@ -1208,7 +1208,11 @@ extern "C" fn syscall_dispatcher(
 			};
 			let offset = if arg5 == 1 { inode.size() } else { 0 };
 			let tid = task::scheduler::current_task_id();
-			let token = crate::fd::insert_inode(tid, inode.clone(), Rights::WRITE | Rights::SEEK);
+			let mut rights = Rights::WRITE | Rights::SEEK;
+			if authority.contains(Rights::METADATA) {
+				rights = rights | Rights::METADATA;
+			}
+			let token = crate::fd::insert_inode(tid, inode.clone(), rights);
 			if (token as i64) < 0 { return token; }
 			if truncate && inode.truncate().is_err() {
 				crate::fd::close(tid, token as u32 as u64);

@@ -584,7 +584,7 @@ def test(work):
             assert "native executable lookup cannot grant spawn" in result
             assert "bounded ramfs growth, zero fill and truncation verified" in result
             assert "syscall gate verified" in result and "directory and duplicate handles verified" in result
-            assert "hardlink verified" in result, result[-800:]
+            assert "unauthorized hardlink denied" in result, result[-800:]
             assert "restricted admin verified" in result and "pipeline bytes verified" in result, result[-800:]
     print("PASS mount isolation and data write", flush=True)
     # Exercise an actual user exception via a test ELF, not a production shell command.
@@ -650,8 +650,11 @@ def test_usb_uefi(work):
 
 def test_inheritance(work):
     # This mode requires an ISO built with SERIX_TEST_GRANTS=1.
-    with guest(work, []) as (expect, monitor):
+    disk = work / "hardlink.img"
+    subprocess.run(["make", "data", f"DATA_IMG={disk}"], check=True)
+    with guest(work, [disk]) as (expect, monitor):
         boot = expect("rsh> ")
+        assert "[init] hardlink verified" in boot, boot[-1000:]
         assert "[rsh] inherited descriptor verified" in boot
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))

@@ -178,7 +178,7 @@ For protected calls, the arguments listed in the rightmost column **follow** `sl
 | 23 | `FORMAT` | `PLATFORM_ADMIN` | device path pointer, length, block size; formats filesystem |
 | 24 | `READDIR` | `READ` | buffer pointer, length; same format as `GETDENTS` |
 | 25 | `OPEN_OUTPUT` | `CREATE_OUTPUT` | child name pointer, length, flags (`0` truncate/create, `1` append/create); returns output handle token |
-| 26 | LINK | METADATA | Source file token, destination directory token and NUL-terminated leaf name. Both handles require metadata rights. |
+| 26 | LINK | METADATA | Source file token, destination directory token and NUL-terminated leaf name. Both handles require metadata rights. OPEN_OUTPUT propagates this right only from an authorized directory. |
 | 30 | `SEND` | `SEND` (port) | message type, payload pointer, length (max `128`); returns `0` |
 | 31 | `RECV` | `RECV` (port) | payload buffer pointer; returns message ID or error |
 | 32 | `RECV_BLOCK` | `RECV` (port) | full `Message` output pointer (`152` bytes); returns `0` |

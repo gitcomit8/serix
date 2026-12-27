@@ -148,19 +148,9 @@ extern "C" fn main(rsp: usize) -> ! {
 	assert!(total > 4096);
 	println!("[probe] pipeline bytes verified");
 	if !interactive {
-		/* Hardlink on the writable data partition: create, link, unlink. */
 		let mnt = opendir(ROOT_CAP, "/mnt").unwrap();
-		let src = open_output(mnt, "linksrc", false).unwrap();
-		assert_eq!(write(src.cap(), b"linked"), 6);
-		assert_eq!(serix_link(src.cap(), mnt.0.cap(), "linkdst"), 0);
-		let via_link = open_at(mnt, "linkdst").unwrap();
-		let mut linked = [0u8; 6];
-		assert_eq!(read(via_link.cap(), &mut linked), 6);
-		assert_eq!(&linked, b"linked");
-		assert_eq!(serix_unlink(mnt.0.cap(), "linkdst"), 0);
-		assert!(open_at(mnt, "linksrc").is_ok());
-		println!("[probe] hardlink verified");
-		assert_eq!(serix_unlink(mnt.0.cap(), "linksrc"), 0);
+		assert_eq!(serix_link(copy.cap(), mnt.0.cap(), "linkdst"), -2);
+		println!("[probe] unauthorized hardlink denied");
 	}
 	println!("[probe] read-only root and restricted admin verified");
 	println!("[probe] selftest complete");
