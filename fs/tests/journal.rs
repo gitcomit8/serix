@@ -45,7 +45,7 @@ fn linux_recovery() {
 		writes: AtomicUsize::new(0),
 		fail,
 	};
-	let result = journal::recover(&dev, Superblock::read(&dev).unwrap());
+	let result = Superblock::read(&dev).and_then(|sb| journal::recover(&dev, sb));
 	assert_eq!(result.is_some(), std::env::var_os("REJECT").is_none());
 	let count = dev.writes.load(Ordering::Relaxed);
 	if result.is_some() {

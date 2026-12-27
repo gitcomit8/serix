@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+os.environ["LC_ALL"] = "C"
 smoke = runpy.run_path("scripts/userland-smoke.py")
 
 
@@ -37,6 +38,18 @@ def verify(image, expected):
     report = run("e2fsck", "-fn", image)
     assert b"Pass 5" in report and b"WARNING" not in report, report
     print(image.name, report.splitlines()[-1].decode(), flush=True)
+
+
+def unsupported(work):
+    for flags in ("64bit,metadata_csum", "^64bit,metadata_csum", "^64bit,^metadata_csum,fast_commit"):
+        image = work / "unsupported"
+        with image.open("wb") as f:
+            f.truncate(62 << 20)
+        run("mkfs.ext4", "-q", "-O", flags, image)
+        before = image.read_bytes()
+        replay(image, REJECT="1")
+        assert image.read_bytes() == before
+        print("PASS rejected", flags, flush=True)
 
 
 def fixture(work, size):
@@ -69,6 +82,11 @@ def compare(work, part, expected):
     output = run("e2fsck", "-fy", "-E", "journal_only", linux)
     assert b"recovering journal" in output, output
     replay(ours)
+    # Force a full repair-capable check only on a separate, unmounted copy.
+    repair = work / "repair"
+    shutil.copyfile(ours, repair)
+    output = run("e2fsck", "-fy", repair)
+    assert b"Pass 5" in output and b"MODIFIED" not in output and b"Fix?" not in output, output
     for image in (linux, ours):
         verify(image, expected)
     assert debug(linux, "ls -p /indexed") == debug(ours, "ls -p /indexed")
@@ -213,6 +231,7 @@ def guest_check(work, part, expected=b"replayed\n", attempts=2):
 
 with tempfile.TemporaryDirectory() as directory:
     work = Path(directory)
+    unsupported(work)
     for size in (1024, 2048, 4096):
         print("Testing", size, flush=True)
         part, journal = fixture(work, size)
