@@ -129,14 +129,22 @@ impl Queue {
 		self.tail = (self.tail + 1) % self.size;
 		unsafe { self.ring_sq(self.tail) };
 
+		let inject = self.qid == 1 && opcode == OPCODE_WRITE
+			&& option_env!("SERIX_NVME_TEST") == Some("late");
 		let mut spins = 0usize;
-		while spins < 60_000_000 {
+		let budget = if inject { 100_000 } else { 60_000_000 };
+		while spins < budget {
 			let offset = self.head as usize * 16;
 			let base = self.cq.as_ptr();
 			let dword3 = unsafe { read_volatile(base.add(offset + 12) as *const u32) };
 			let status_field = (dword3 >> 16) as u16;
 			let entry_phase = status_field & 1 != 0;
 			if entry_phase == self.phase {
+				if inject {
+					spins += 1;
+					core::hint::spin_loop();
+					continue;
+				}
 				let done_cid = (dword3 & 0xFFFF) as u16;
 				let raw = status_field >> 1;
 				let sc = (raw & 0xFF) as u8;
@@ -164,6 +172,7 @@ impl Queue {
 			spins += 1;
 			core::hint::spin_loop();
 		}
+		serial_println!("[NVMe] timeout queue={} cid={} spins={}", self.qid, cid, spins);
 		Err("nvme timeout")
 	}
 }
@@ -478,6 +487,10 @@ impl NvmeController {
 
 	/* write_sector - Write one 512-byte block, using read-modify-write for 4K LBAs. */
 	pub fn write_sector(&mut self, sector: u64, buf: &[u8; 512]) -> bool {
+		/* A timed-out command may still DMA from the shared staging page. */
+		if self.failed {
+			return false;
+		}
 		let lba_size = self.lba_size as u64;
 		let total_sectors = self.nsze.saturating_mul(lba_size / 512);
 		if sector >= total_sectors {
@@ -545,6 +558,26 @@ pub fn init(devices: &[PciDevice]) {
 				dev.function
 			),
 		}
+	}
+	if found == 2 && option_env!("SERIX_NVME_TEST").is_some() {
+		let mut a = nvme_at(0).unwrap().lock();
+		let mut b = nvme_at(1).unwrap().lock();
+		let mut buf = [0; 512];
+		assert!(b.read_sector(0, &mut buf) && buf == [42; 512]);
+		assert!(a.read_sector(0, &mut buf) && buf == [17; 512]);
+		if option_env!("SERIX_NVME_TEST") == Some("late") {
+			assert!(!a.write_sector(0, &[17; 512]));
+			assert!(!a.write_sector(0, &[99; 512]));
+			assert!(!a.read_sector(0, &mut buf));
+			let entry = unsafe {
+				read_volatile(a.io.cq.as_ptr().add(a.io.head as usize * 16 + 12) as *const u32)
+			};
+			assert_eq!((entry >> 16) & 1, a.io.phase as u32);
+			assert_eq!(entry >> 17, 0);
+			serial_println!("[NVMe] late cid={} status={}", entry as u16, entry >> 17);
+		}
+		assert!(b.read_sector(0, &mut buf) && buf == [42; 512]);
+		serial_println!("[NVMe] isolation passed");
 	}
 	if found > 0 {
 		serial_println!("[NVMe] {} controller(s) initialized", found);
