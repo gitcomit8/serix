@@ -428,3 +428,76 @@ Superblock parse @0xEC) — lookups on seeded images fail without it. SIPHASH
   -> exit 0, "11 passed"; e2e /tmp/gt2/e2e.py -> "E2E PASS" against Linux-created
   dir_index image; scripts/boot-smoke.sh serix.iso -> exit 0 (rsh prompt);
   scripts/userland-smoke.py -> exit 0, 14 PASS / 0 FAIL).
+
+## Phase 2 — internal JBD2 replay and Linux fixtures (2026-12-27)
+
+Resumed at the HTree ledger tip. The data path runs through ext4d volume
+discovery before readiness, then the kernel proxy and volume-tagged IPC.
+The old live mount rejected journal inode 8 and needs_recovery. The old
+writer serialized inode numbers as targets and the private little-endian
+superblock could not describe a Linux transaction.
+
+**Reproduction and format ruling.** The historical journal note is superseded.
+Checked Linux include/linux/jbd2.h, fs/jbd2/journal.c (journal_tag_bytes),
+fs/jbd2/recovery.c and https://docs.kernel.org/filesystems/ext4/journal.html.
+Headers use big-endian 0xc03b3998, descriptor 1, commit 2, v2 superblock 4
+and revoke 5. s_start and s_sequence identify the first live transaction.
+Map journal blocks through inode 8's extents. Never infer an offset after
+the inode table. The Serix formatter now advertises a journal-free image.
+
+- Baseline: 11 host tests passed. On an unmounted 62 MiB image with
+  `mkfs.ext4 -b 1024 -O ^64bit,^metadata_csum`, write an old file, then run
+  `debugfs -w -f -` with jo, jw -b HOME NEW, jc. Confirm the descriptor and
+  commit with `debugfs -R logdump`. A disposable GPT copy selected at boot
+  reached the shell but cat of test_file failed with "not found".
+  The executable reproduction lives in scripts/journal-smoke.py (fixture,
+  compare, cases and guest_check). Each test uses a fresh temporary directory.
+- The first host run refused the zero-filled tag UUID from debugfs. Linux
+  replay restored the committed bytes. Accept that encoding for internal
+  journal tags and still require the journal superblock UUID to match.
+  Linux 4 KiB fixtures split the journal into three extents, so resolve
+  initialized inline extents individually. The initial 64-bit refusal test
+  unwrapped an absent superblock in the host adapter. Fixed the adapter.
+- `cargo test -p fs --target x86_64-unknown-linux-gnu` passed all 11 unit
+  tests. The additional ignored integration test needs disposable images.
+  `python3 scripts/journal-smoke.py` runs it explicitly, compares debugfs
+  contents and indexed entries with `e2fsck -fy -E journal_only` on a sibling
+  copy, and remounts without additional writes. Committed and incomplete
+  transactions, committed and incomplete revokes, a later rewrite, log wrap,
+  escaped magic, and synthesized v2/v3 checksum transactions passed.
+- Corrupt headers, tags, targets, feature bits and checksum failures refused
+  recovery with zero writes. Linux 64bit, metadata_csum and fast_commit
+  fixtures remained byte-identical. Failed writes at the home block,
+  journal reset and filesystem clean marker all recovered on retry.
+- `make iso data` rebuilt the release kernel, ext4d and ISO. After the initial
+  guest reproduction, `python3 scripts/journal-smoke.py --guest` passed nine
+  QEMU boots on disposable GPT copies. Two boots per block size (1024, 2048,
+  4096) read replayed content and listed 60/60 indexed entries exactly once.
+  Guest writes left recovered bytes intact. Incomplete and revoked transactions
+  retained old bytes. A corrupt control block left the optional image unchanged
+  while the live shell booted. Underscores use shift-minus.
+- After QEMU exited, extracted the partition and checked `e2fsck -fn`.
+  All five passes completed with exit 0. Separate recovered copies checked
+  with `e2fsck -fy` required **no repairs**. Linux journal recovery on the
+  reference copies was expected. Fixture creation uses `e2fsck -fyD` to
+  construct the indexed directory before injecting log records.
+- Boot smoke reached all checkpoints and the shell prompt in five seconds.
+  Commands: `scripts/boot-smoke.sh serix.iso boot-smoke.log 120` and
+  `python3 scripts/userland-smoke.py`. Both exited 0.
+  Userland smoke passed 14/14, including 50 launches on one and four CPUs,
+  recovery, mount isolation, writable journal-free data and daemon failure.
+
+**Limits.** See ext4d/README.md. Journaled data is exposed read-only after
+recovery. The live root stays journal-free. The two reusable block buffers,
+512 records, four inline extents and 64-group ceiling bound daemon memory.
+The tests use constructed transactions and injected I/O failures. Physical
+power loss, broad malformed-metadata stress, deeper extent trees, superblock
+targets and general Linux feature coverage remain open. The next independent
+roadmap task is Phase 3 NVMe timeout fault injection.
+
+Signed development commits:
+
+- cd6acd7 fix(virtio): negotiate write-through for ordered block recovery
+- a929867 feat(fs): recover committed internal JBD2 transactions before read-only data mounts
+- f21db56 test(fs): compare disposable journal recovery with Linux and repeated QEMU mounts
+- 21a3ef9 test(fs): assert zero writes on unsupported Linux images and check for repairs
