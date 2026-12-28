@@ -77,6 +77,7 @@ fn panic(_info: &PanicInfo) -> ! {
 /* ------------------------------------------------------------------ */
 
 mod redo;
+mod tree;
 
 struct FdBlockDev {
 	log: Option<&'static redo::Redo>,
@@ -319,36 +320,8 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			reply.data[0] = 1;
 			let ino = u32::from_le_bytes(d[..4].try_into().unwrap());
 			let Some(mut inode) = Inode::read(state.dev, &state.sb, &state.bgdt, ino) else { return; };
-			if !inode.is_file() || inode.flags & fs::ext4::inode::EXT4_EXTENTS_FL == 0 { return; }
-			/* Only inline, initialized extents are currently supported for destructive truncation. */
-			let mut raw = [0u8; 60];
-			for (chunk, word) in raw.chunks_exact_mut(4).zip(inode.block) { chunk.copy_from_slice(&word.to_le_bytes()); }
-			let entries = u16::from_le_bytes([raw[2], raw[3]]) as usize;
-			let magic = u16::from_le_bytes([raw[0], raw[1]]);
-			let depth = u16::from_le_bytes([raw[6], raw[7]]);
-			if inode.size() != 0 && magic != 0xF30A || depth != 0 || entries > 4 { return; }
-			let mut ranges: alloc::vec::Vec<core::ops::Range<u32>> = alloc::vec::Vec::new();
-			let mut count = 0u32;
-			for entry in raw[12..12 + entries * 12].chunks_exact(12) {
-				let len = u16::from_le_bytes([entry[4], entry[5]]) as u32;
-				let first = u32::from_le_bytes(entry[8..12].try_into().unwrap());
-				if len == 0 || len > 32768 || entry[6..8] != [0, 0] || first < state.sb.first_data_block || first.checked_add(len).is_none_or(|end| end > state.sb.blocks_count_lo) { return; }
-				if ranges.iter().any(|range| first < range.end && range.start < first + len) { return; }
-				count += len;
-				ranges.push(first..first + len);
-			}
-			if count * state.sb.sectors_per_block() as u32 != inode.blocks { return; }
-			inode.size = 0;
-			inode.blocks = 0;
-			inode.block = [0; 15];
-			/* Keep a valid empty extent root (magic 0xF30A, zero entries)
-			 * so e2fsck sees a well-formed truncated inode. */
-			inode.block[0] = u32::from_le_bytes([0x0A, 0xF3, 0, 0]);
-			inode.block[1] = 4;
-			if !inode.write(state.dev, &state.sb, &state.bgdt) { reply.data[0] = 1; return; }
-			for range in ranges {
-				for block in range { bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block); }
-			}
+			if tree::release(state, &mut inode).is_none() { return; }
+			if !inode.write(state.dev, &state.sb, &state.bgdt) { return; }
 			reply.data[0] = 0;
 		}
 
@@ -571,7 +544,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 				return;
 			};
 			/* Directories need rmdir; stale or reserved inodes are refused. */
-			if child.is_dir() || child.links_count == 0 {
+			if child_ino < state.sb.first_ino || !child.is_file() || child.links_count == 0 {
 				reply.data[0] = 1;
 				return;
 			}
@@ -586,19 +559,14 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 				reply.data[0] = 0;
 				return;
 			}
+			if !state.dev.log.is_some_and(|log| log.enabled()) && child.block[1] >> 16 != 0 { return; }
 			/* Final link: unlink the entry first so a failed removal
 			 * cannot leave freed blocks still referenced. */
 			if !dir::remove_entry(state.dev, &state.sb, &state.bgdt, &parent, name) {
 				reply.data[0] = 1;
 				return;
 			}
-			let bsz = state.sb.block_size();
-			let n_blks = (child.size() + bsz - 1) / bsz;
-			for b in 0..n_blks as u32 {
-				if let Some(phys) = extent::get_block(state.dev, &state.sb, &child.block, b) {
-					bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, phys);
-				}
-			}
+			if tree::release(state, &mut child).is_none() { return; }
 			bitmap_alloc::free_inode(state.dev, &mut state.sb, &mut state.bgdt, child_ino);
 			reply.data[0] = 0;
 		}
