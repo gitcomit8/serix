@@ -17,12 +17,9 @@ rsh shell. On a compatible named data volume, init provisions persistent home di
 and clears temporary files on startup. See the [filesystem hierarchy](FHS.md).
 
 
-**Milestone 1 is in progress.** The first task is to force a missing NVMe completion in
-QEMU. Use two independent controllers and disposable disk images. Hold one completion
-past the driver's deadline, check that the affected device rejects new work, and read back the other disk before and
-after reboot. Capture request IDs, completion status, elapsed time and the serial log.
-Inject a late completion to check that the driver retains DMA ownership until the controller
-is quiescent. Repeat with 512-byte and 4 KiB sectors and save a clean control run.
+**Milestone 1 passed for the QEMU storage profile on 2026-12-28.**
+Fresh transactional data images are the supported crash-safe write profile.
+The qualification results and commands appear below.
 
 Work on the application runtime and Ethernet can proceed in parallel. Choose the reference
 laptop and a small list of daily applications early. Investigate browser memory, graphics
@@ -45,6 +42,45 @@ Journaled data mounts read-only after recovery. Journal-free data remains writab
 **Pass when** each injected interruption recovers to a permitted transaction boundary,
 the second disk stays usable, and Linux tools confirm contents and consistency on
 unmounted copies. Record every repair and repeat the mount to prove recovery is idempotent.
+
+### Qualification record, 2026-12-28
+
+Tested on `dev` through `33a3f26`, using QEMU 11.0.3, Q35/TCG, CPU max,
+four vCPUs, 4 GiB RAM and e2fsprogs 1.47.4. Tests used private disk copies.
+The grants-test init exercised METADATA authority. Both ISOs used the existing
+external rsh binary. These results cover emulated storage.
+
+| Test | Observed result |
+| --- | --- |
+| NVMe fault matrix | All 14 runs passed. Two independent controllers, 512 and 4096 byte LBAs. Held read CID 2 timed out at 2,000,175 and 2,000,086 microseconds respectively. The peer remained usable, the late completion returned status 0 into retained DMA, and changed peer bytes survived reboot. Controls, retries, exhausted reads, write errors and failed flushes passed. |
+| Metadata interruption | Nine transactions spanning create, write, link, rename, unlink, mkdir and rmdir. Two captured cuts per transaction, immediately after commit and during checkpoint. All 18 recovered ext4 regions matched the uninterrupted image byte for byte. Each passed offline e2fsck and a second recovery boot. |
+| Application durability | A writable descriptor passed FSYNC; data survived reboot. Truncate and separate write requests recovered at their individual boundaries. |
+| Space pressure | With three filesystem blocks free, create, write, link, failed and successful rename, unlink, mkdir and rmdir completed as expected. After two boots the free count was unchanged and e2fsck passed. |
+| Extent trees | Truncated a 420-extent sparse file with two external tree levels. Guest readback and e2fsck passed across reboot. Invalid depth, zero length and duplicate physical references left the damaged partitions byte-identical. |
+| Malformed redo | Excess record count, bad checksum, reserved and out-of-range targets, duplicate targets and invalid filesystem geometry each refused the mount twice without changing the image. |
+| Backup, restore and repair | Linux-checked offline copies booted after restore. The repair fixture deliberately set the superblock free count to zero. e2fsck repaired the copy, the source stayed byte-identical, and the repaired filesystem passed guest I/O and subsequent offline checks. |
+| Journal compatibility | Linux internal-journal fixtures at 1, 2 and 4 KiB passed the guest replay suite, including interrupted recovery and malformed-log refusal. Recovered journaled data mounts read-only. |
+
+To reproduce, save the test ISO before rebuilding the normal ISO:
+
+```sh
+SERIX_TEST_GRANTS=1 make iso data
+cp serix.iso /tmp/serix-grants.iso
+python3 scripts/low-space-smoke.py
+make iso
+python3 scripts/metadata-crash-smoke.py /tmp/serix-grants.iso serix.iso
+python3 scripts/redo-smoke.py
+python3 scripts/redo-malformed-smoke.py
+python3 scripts/extent-smoke.py
+python3 scripts/journal-smoke.py --guest
+python3 scripts/nvme-smoke.py
+```
+
+The NVMe harness prints the directory containing serial logs, including clean
+controls. The writable profile uses a bounded partition-tail log and ordered
+durable sector writes. Unmarked legacy data images retain their prior write
+semantics. Rename supports an unused destination within one directory. See
+[transactional data partitions](../ext4d/README.md#transactional-data-partitions).
 
 ## 2. Qualify one laptop
 

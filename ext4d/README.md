@@ -30,3 +30,29 @@ needs e2fsprogs, Cargo and QEMU. It creates private image copies and checks the
 unmounted results with Linux tools.
 
 General ext4 crash recovery, full writable hardlink accounting and wider Linux ext4 feature compatibility remain unfinished. A startup failure makes init enter recovery; an ext4d exit after readiness also leads to init failure/recovery. See [filesystem](../fs/README.md), [payload](../payload/README.md) and [userland B5](../docs/USERLAND.md#b5--init-orchestration-switch-root-respawn).
+
+### Transactional data partitions
+
+Fresh `make data` images contain a 62,464 KiB ext4 filesystem and a private
+redo log in the remainder of the partition. The partition boot sector carries
+the format marker `SERIXTX1`. The daemon stages the distinct 512-byte sectors
+changed by one mutation request, writes the redo payload, then writes one
+commit sector. It checkpoints committed sectors to ext4 and clears the commit
+sector before acknowledging success. Recovery validates the record and its
+payload before replay. The header and individual log slots occupy separate
+4 KiB units. This protocol relies on ordered durable sector writes from the
+block device. A committed record can be applied repeatedly.
+
+One transaction holds up to 56 distinct sectors. The driver or daemon can
+quarantine a volume after I/O failure. Large application writes may span
+several IPC transactions. Applications can call `serix_fsync` on a writable
+file descriptor. Rename takes a directory with METADATA authority and two
+leaf names. It supports same-directory moves to an unused name.
+
+Older unmarked journal-free images retain their legacy write path. To use
+transactional writes, provision a fresh data image and copy files into it.
+For offline maintenance use `python3 scripts/ext4-offline.py ACTION SRC DST`
+on unmounted **partition** images. Actions are `backup`, `restore` and
+`repair`. The destination must be new. Preserve the partition tail when
+copying the image. Replay a pending transaction by booting a private copy
+before running Linux repair on it.

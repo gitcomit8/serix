@@ -68,7 +68,9 @@ See [kernel API](KERNEL_API.md) and [userland ABI](USERLAND.md) for arguments an
 ## Storage and persistence
 
 VirtIO-blk runs in Ring 0 and provides block devices to the filesystem registry. The GPT parser validates the primary header and entry-array CRCs, and partitions expose bounded relative sector offsets. On live boot the kernel mounts ext2 from the module, then init switches to a read-only ext4 root served by ext4d. Independent RAM mounts for `/dev`, `/proc`, `/tmp`, `/root` and `/mnt` survive the root replacement. The system ISO is never a writable root. An optional ext4 data disk provides persistence at `/mnt`. The live fixture uses journal-free ext4. A journal-free GPT partition named
-`serix-data` enables automatic provisioning of home and temporary storage.
+`serix-data` enables automatic provisioning of home and temporary storage. Fresh data images also reserve
+a partition tail for ext4d's per-request redo log. Recovery precedes mounting.
+See the [transaction format and durability limits](../ext4d/README.md#transactional-data-partitions).
 The boot option `serix.data=/dev/...` overrides selection. Explicitly selected journaled
 data uses [bounded recovery](../ext4d/README.md) and mounts read-only. Full journal recovery, concurrent multi-disk completion, overlap checks, and unified cache writeback remain outstanding.
 
