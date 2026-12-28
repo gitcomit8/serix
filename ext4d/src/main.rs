@@ -325,6 +325,30 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			reply.data[0] = 0;
 		}
 
+		proto::MSG_RENAME => {
+			reply.data[0] = 1;
+			if !state.dev.log.is_some_and(|log| log.enabled()) { return; }
+			let ino = u32::from_le_bytes(d[..4].try_into().unwrap());
+			let mid = 6 + d[4] as usize;
+			let end = mid + d[5] as usize;
+			if end > d.len() || end as u64 > req.len { return; }
+			let Ok(old) = core::str::from_utf8(&d[6..mid]) else { return; };
+			let Ok(new) = core::str::from_utf8(&d[mid..end]) else { return; };
+			if [old, new].iter().any(|s| matches!(*s, "" | "." | "..") || s.contains(['/', '\0'])) { return; }
+			let Some(mut parent) = Inode::read(state.dev, &state.sb, &state.bgdt, ino) else { return; };
+			if !parent.is_dir() { return; }
+			let Some(child) = dir::lookup_in_dir(state.dev, &state.sb, &state.bgdt, &parent, old) else { return; };
+			if old == new { reply.data[0] = 0; return; }
+			if dir::lookup_in_dir(state.dev, &state.sb, &state.bgdt, &parent, new).is_some() { return; }
+			let Some(node) = Inode::read(state.dev, &state.sb, &state.bgdt, child) else { return; };
+			let kind = if node.is_dir() { dir::EXT4_FT_DIR } else if node.is_file() {
+				dir::EXT4_FT_REG_FILE
+			} else { return; };
+			if dir::remove_entry(state.dev, &state.sb, &state.bgdt, &parent, old) &&
+				dir::add_entry(state.dev, &mut state.sb, &mut state.bgdt, &mut parent, new, child, kind) {
+				reply.data[0] = 0;
+			}
+		}
 		proto::MSG_LINK => {
 			/* Request: [0..4]=src_ino, [4..8]=tgt_dir_ino, [8]=tgt_nlen, [9..]=tgt_name
 			 * Reply:   [0]=status (0=success, 1=failure)
@@ -612,7 +636,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 fn transaction(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 	let log = state.dev.log.unwrap();
 	let count_result = matches!(req.id, proto::MSG_CREATE | proto::MSG_MKDIR | proto::MSG_WRITE);
-	let mutation = count_result || matches!(req.id, proto::MSG_LINK | proto::MSG_UNLINK |
+	let mutation = count_result || matches!(req.id, proto::MSG_RENAME | proto::MSG_LINK | proto::MSG_UNLINK |
 		proto::MSG_TRUNCATE | proto::MSG_RMDIR);
 	if !log.failed.get() {
 		handle(state, req, reply);

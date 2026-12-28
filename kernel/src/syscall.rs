@@ -1563,6 +1563,15 @@ extern "C" fn syscall_dispatcher(
 			}
 		}
 
+		SYS_RENAME => {
+			let names = match copy_user_string(arg3, arg4 as usize) {
+				Ok(names) => names,
+				Err(e) => return e,
+			};
+			let Some((old, new)) = names.split_once('/') else { return ERRNO_EINVAL; };
+			if !valid_leaf(old) || !valid_leaf(new) { return ERRNO_EINVAL; }
+			if authorized.unwrap().0.rename(old, new).is_ok() { 0 } else { ERRNO_EINVAL }
+		}
 		SYS_UNLINK => {
 			let name = match copy_user_string(arg3, arg4 as usize) {
 				Ok(name) if valid_leaf(&name) => name,

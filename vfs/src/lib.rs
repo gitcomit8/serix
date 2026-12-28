@@ -91,6 +91,9 @@ pub trait INode: Send + Sync {
 	 * Increments the inode's link count. Default implementation returns
 	 * "link unsupported".
 	 */
+	fn rename(&self, _old: &str, _new: &str) -> Result<(), &'static str> {
+		Err("rename unsupported")
+	}
 	fn link(&self, _target_dir: &Arc<dyn INode>, _target_name: &str) -> Result<(), &'static str> {
 		Err("link unsupported")
 	}

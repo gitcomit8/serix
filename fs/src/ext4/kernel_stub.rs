@@ -304,6 +304,20 @@ impl INode for Ext4DirStub {
 		Ok(Arc::new(Ext4FileStub { ino: child_ino, volume: self.volume }))
 	}
 
+	fn rename(&self, old: &str, new: &str) -> Result<(), &'static str> {
+		if self.volume != proto::DATA_VOLUME || old.len() + new.len() > 112 {
+			return Err("unsupported rename");
+		}
+		let mut names = Vec::new();
+		names.push(old.len() as u8);
+		names.push(new.len() as u8);
+		names.extend_from_slice(old.as_bytes());
+		names.extend_from_slice(new.as_bytes());
+		let reply = send_and_recv(mk_req(self.volume | proto::MSG_RENAME, self.ino, &names));
+		if reply.id == proto::MSG_RENAME | 0x8000_0000 && reply.data[0] == 0 {
+			Ok(())
+		} else { Err("rename failed") }
+	}
 	fn unlink(&self, name: &str) -> Result<(), &'static str> {
 		let nb = name.as_bytes();
 		let nlen = nb.len().min(112);

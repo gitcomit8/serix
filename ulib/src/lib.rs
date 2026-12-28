@@ -319,6 +319,16 @@ pub fn serix_mkdir(parent_cap: CapabilityRef, path: &str) -> isize {
  *
  * Return: 0 on success, negative errno on error
  */
+pub fn serix_rename(parent: CapabilityRef, old: &str, new: &str) -> isize {
+	if old.contains('/') || new.contains('/') || old.len() + new.len() > 112 { return -22; }
+	let mut names = [0u8; 113];
+	names[..old.len()].copy_from_slice(old.as_bytes());
+	names[old.len()] = b'/';
+	let len = old.len() + new.len() + 1;
+	names[old.len()+1..len].copy_from_slice(new.as_bytes());
+	unsafe { syscall4(40, parent.slot, parent.generation as usize, names.as_ptr() as usize, len) as isize }
+}
+
 pub fn serix_unlink(parent_cap: CapabilityRef, path: &str) -> isize {
 	unsafe { syscall4(SYS_UNLINK, parent_cap.slot, parent_cap.generation as usize, path.as_ptr() as usize, path.len()) as isize }
 }

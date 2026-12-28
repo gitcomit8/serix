@@ -88,6 +88,7 @@ pub const SYS_CREATE_NOTIFICATION_PORT: u64 = 34;
 pub const SYS_GRANT: u64 = 36;
 pub const SYS_NOTIFY: u64 = 35;
 pub const SYS_SIGNAL: u64 = 37;
+pub const SYS_RENAME: u64 = 40;
 pub const SYS_FSYNC: u64 = 39;
 pub const SYS_CLONE: u64 = 38;
 
@@ -141,7 +142,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 		SYS_PIPE => SyscallAuthorization::Capability {
 			rights: Rights::PIPE,
 		},
-		SYS_MKDIR | SYS_UNLINK | SYS_RMDIR | SYS_LINK => SyscallAuthorization::Capability {
+		SYS_RENAME | SYS_MKDIR | SYS_UNLINK | SYS_RMDIR | SYS_LINK => SyscallAuthorization::Capability {
 			rights: Rights::METADATA,
 		},
 		SYS_OPEN_OUTPUT => SyscallAuthorization::Capability { rights: Rights::CREATE_OUTPUT },

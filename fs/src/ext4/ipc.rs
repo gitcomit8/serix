@@ -37,4 +37,5 @@ pub const MSG_PONG: u64 = 12;
 pub const MSG_TRUNCATE: u64 = 13;
 pub const MSG_LINK: u64 = 14;
 pub const MSG_SYNC: u64 = 15;
+pub const MSG_RENAME: u64 = 16;
 pub const DATA_VOLUME: u64 = 1 << 32;

@@ -53,6 +53,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 35 | NOTIFY | NOTIFY (port) | event bitmask; 0 |
 | 36 | GRANT | DELEGATE | child PID, reduced rights mask; child token |
 | 37 | SIGNAL | SIGNAL | child PID, 9 or 15; accepts termination request |
+| 40 | RENAME | METADATA on directory | Same-directory rename to an unused name on a transactional data volume. Wrapper accepts old and new leaf names. |
 | 39 | FSYNC | WRITE | Wait for prior writes on a writable ext4 file, 0 on success or -5 on failure |
 | 38 | CLONE | SPAWN | 48-byte entry/argument/stack/grant request; returns child task ID |
 | 90 | MMAP | MMAP | flags, file offset, length; address (experimental) |
