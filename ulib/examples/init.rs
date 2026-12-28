@@ -198,6 +198,9 @@ extern "C" fn main(rsp: usize) -> ! {
 			assert_eq!(serix_unlink(mnt.0.cap(), "renamed"), 0);
 			assert!(open_at(mnt, "linksrc").is_ok());
 			assert_eq!(serix_unlink(mnt.0.cap(), "linksrc"), 0);
+			assert_eq!(serix_mkdir(mnt.0.cap(), "emptydir"), 0);
+			assert_eq!(serix_rename(mnt.0.cap(), "emptydir", "moveddir"), 0);
+			assert_eq!(serix_rmdir(mnt.0.cap(), "moveddir"), 0);
 			println!("[init] hardlink verified");
 		}
 	}
