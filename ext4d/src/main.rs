@@ -129,6 +129,8 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 		return;
 	}
 	match req.id {
+		/* Serialized requests and write-through block devices make this a barrier. */
+		proto::MSG_SYNC => reply.data[0] = 0,
 		proto::MSG_LOOKUP => {
 			reply.len = 5;
 			let parent_ino = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);

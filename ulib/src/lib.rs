@@ -28,6 +28,7 @@ const SYS_OPEN: usize = 10;
 const SYS_CLOSE: usize = 11;
 const SYS_READ: usize = 12;
 const SYS_WRITE: usize = 13;
+const SYS_FSYNC: usize = 39;
 const SYS_SEEK: usize = 14;
 const SYS_DUP: usize = 15;
 const SYS_DUP2: usize = 16;
@@ -237,6 +238,10 @@ unsafe fn syscall0(nr: usize) -> usize {
  *
  * Return: Number of bytes written, or negative errno on error
  */
+pub fn serix_fsync(cap: CapabilityRef) -> isize {
+	unsafe { syscall2(SYS_FSYNC, cap.slot, cap.generation as usize) as isize }
+}
+
 pub fn write(cap: CapabilityRef, buf: &[u8]) -> isize {
 	unsafe { syscall4(SYS_WRITE, cap.slot, cap.generation as usize, buf.as_ptr() as usize, buf.len()) as isize }
 }

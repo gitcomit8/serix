@@ -88,6 +88,7 @@ pub const SYS_CREATE_NOTIFICATION_PORT: u64 = 34;
 pub const SYS_GRANT: u64 = 36;
 pub const SYS_NOTIFY: u64 = 35;
 pub const SYS_SIGNAL: u64 = 37;
+pub const SYS_FSYNC: u64 = 39;
 pub const SYS_CLONE: u64 = 38;
 
 /* ------------------------------------------------------------------ */
@@ -128,7 +129,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 		SYS_READ | SYS_GETDENTS | SYS_READDIR => SyscallAuthorization::Capability {
 			rights: Rights::READ,
 		},
-		SYS_WRITE => SyscallAuthorization::Capability {
+		SYS_WRITE | SYS_FSYNC => SyscallAuthorization::Capability {
 			rights: Rights::WRITE,
 		},
 		SYS_SEEK => SyscallAuthorization::Capability {

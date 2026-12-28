@@ -106,6 +106,10 @@ extern "C" fn main(rsp: usize) -> ! {
 	let name = argument(0).unwrap().rsplit('/').next().unwrap();
 	match name {
 		"hello" => println!("Hello, {}! argc={}", argument(1).unwrap_or("world"), argc()),
+		"sync" => {
+			if serix_fsync(STDOUT_CAP) != 0 { exit(1); }
+			println!("synced");
+		}
 		"echo" => {
 			for i in 1..argc() {
 				if i > 1 {

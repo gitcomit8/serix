@@ -84,6 +84,15 @@ pub struct Ext4DirStub {
 }
 
 impl INode for Ext4FileStub {
+	fn sync(&self) -> Result<(), &'static str> {
+		if self.volume != proto::DATA_VOLUME { return Err("read-only volume"); }
+		let reply = send_and_recv(mk_req(self.volume | proto::MSG_SYNC, self.ino, &[]));
+		if reply.id == (proto::MSG_SYNC | 0x8000_0000) && reply.data[0] == 0 {
+			Ok(())
+		} else {
+			Err("sync failed")
+		}
+	}
 	fn truncate(&self) -> Result<(), &'static str> {
 		if self.volume != proto::DATA_VOLUME { return Err("read-only volume"); }
 		let reply = send_and_recv(mk_req(self.volume | proto::MSG_TRUNCATE, self.ino, &[]));

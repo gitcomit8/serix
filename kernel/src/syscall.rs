@@ -1236,6 +1236,13 @@ extern "C" fn syscall_dispatcher(
 			}
 		}
 
+		SYS_FSYNC => {
+			let tid = task::scheduler::current_task_id();
+			let Some(file) = crate::fd::get(tid, arg1) else { return ERRNO_EBADF; };
+			let _cursor = file.lock_offset();
+			if file.inode.sync().is_ok() { 0 } else { (-5i64) as u64 }
+		}
+
 		SYS_SEEK => {
 			/*
 			 * Seek system call: cap_slot, cap_gen, offset

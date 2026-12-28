@@ -46,6 +46,7 @@ pub enum FileType {
  * that drivers only need to implement operations they support.
  */
 pub trait INode: Send + Sync {
+	fn sync(&self) -> Result<(), &'static str> { Err("sync unsupported") }
 	fn is_keyboard(&self) -> bool { false }
 	fn is_pipe(&self) -> bool { false }
 	fn truncate(&self) -> Result<(), &'static str> { Err("truncate unsupported") }

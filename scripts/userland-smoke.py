@@ -388,7 +388,8 @@ def test_persistent_namespaces(work):
                 ("ls /home", "\nayaan\n"),
                 ("ls /home/config", "\nayaan\n"),
                 ("echo persisted > /home/ayaan/probe", "[reap]"),
-                ("cat /mnt/home/ayaan/probe", "\npersisted\n"),
+                ("sync >> /home/ayaan/probe", "[reap]"),
+                ("cat /mnt/home/ayaan/probe", "\npersisted\nsynced\n"),
                 ("echo disk > /tmp/probe", "[reap]"),
                 ("cat /mnt/tmp/probe", "\ndisk\n"),
             ]
@@ -396,11 +397,11 @@ def test_persistent_namespaces(work):
                 keyboard(mon, command)
                 assert marker in expect("rsh> ", n).split("rsh> ")[-2]
             keyboard(mon, "reboot")
-            expect("rsh> ", 8)
+            expect("rsh> ", 9)
             keyboard(mon, "cat /home/ayaan/probe")
-            assert "\npersisted\n" in expect("rsh> ", 9).split("rsh> ")[-2]
+            assert "\npersisted\nsynced\n" in expect("rsh> ", 10).split("rsh> ")[-2]
             keyboard(mon, "ls /tmp")
-            assert "probe" not in expect("rsh> ", 10).split("rsh> ")[-2]
+            assert "probe" not in expect("rsh> ", 11).split("rsh> ")[-2]
             keyboard(mon, "shutdown")
     with disk.open("rb") as image:
         image.seek(2048 * 512)
