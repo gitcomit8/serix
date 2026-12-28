@@ -35,7 +35,8 @@ pub(super) fn run() {
 	assert!(a.read_sector(0, &mut buf) && &buf[..10] == b"SERIX-TEST");
 	let mode = buf[10];
 	assert!(b.read_sector(0, &mut buf) && &buf[..10] == b"SERIX-PEER");
-	assert!(b.read_sector(TARGET, &mut buf) && buf == [42; 512]);
+	let expected = if mode == b'c' { 42 } else { 73 };
+	assert!(b.read_sector(TARGET, &mut buf) && buf == [expected; 512]);
 	serial_println!("[NVMe] controller=0 test={} lba_size={}", mode, a.lba_size);
 	match mode {
 		b'c' | b'r' => {
@@ -56,12 +57,12 @@ pub(super) fn run() {
 		assert_eq!(a.io.cid, cid);
 	}
 	serial_println!("[NVMe] controller=1 checking peer");
-	assert!(b.read_sector(TARGET, &mut buf) && buf == [42; 512]);
-	assert!(b.write_sector(TARGET, &[42; 512]));
+	assert!(b.read_sector(TARGET, &mut buf) && buf == [expected; 512]);
+	assert!(b.write_sector(TARGET, &[73; 512]));
 	if mode == b'l' {
 		late_completion(&a);
 		assert!(!a.write_sector(TARGET, &[99; 512]));
 	}
-	assert!(b.read_sector(TARGET, &mut buf) && buf == [42; 512]);
+	assert!(b.read_sector(TARGET, &mut buf) && buf == [73; 512]);
 	serial_println!("[NVMe] isolation passed");
 }

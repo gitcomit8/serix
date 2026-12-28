@@ -117,10 +117,12 @@ def main():
             original = b"SERIX-PEER".ljust(1 << 20, b"*")
             peer.write_bytes(original)
             for case in CASES:
-                pattern = (b"SERIX-TEST" + case[:1].encode()).ljust(1 << 20, b"\x11")
+                pattern = (b"SERIX-TEST" + (b"r" if case == "clean-reboot" else case[:1].encode())).ljust(1 << 20, b"\x11")
                 primary.write_bytes(pattern)
                 log = logs / f"{case}-{size}.log"
                 boot(iso, primary, peer, size, case, log)
+                if case == "control":
+                    original = original[:TARGET] + bytes([73]) * 512 + original[TARGET + 512:]
                 if peer.read_bytes() != original or primary.read_bytes() != pattern:
                     raise AssertionError(f"data changed during {log}")
                 print("PASS", log, flush=True)
