@@ -9,3 +9,5 @@ ulib = { path = "../ulib" }
 fs   = { package = "fs-user", path = "../fs/user" }
 vfs  = { path = "../vfs" }
 
+
+spin = "0.10.0"

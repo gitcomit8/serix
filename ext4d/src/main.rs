@@ -76,21 +76,46 @@ fn panic(_info: &PanicInfo) -> ! {
 /*  Block device adapter: fd + cap → BlockDev                          */
 /* ------------------------------------------------------------------ */
 
+mod redo;
+
 struct FdBlockDev {
+	log: Option<&'static redo::Redo>,
 	cap: ulib::CapabilityRef,
 }
 
-impl fs::BlockDev for FdBlockDev {
-	fn read_block(&self, sector: u64, buf: &mut [u8; 512]) -> bool {
+impl FdBlockDev {
+	fn raw_read(&self, sector: u64, buf: &mut [u8; 512]) -> bool {
 		let offset = (sector * 512) as usize;
 		if ulib::seek(self.cap, offset) != 0 { return false; }
 		read(self.cap, buf) == 512
 	}
 
-	fn write_block(&self, sector: u64, buf: &[u8; 512]) -> bool {
+	fn raw_write(&self, sector: u64, buf: &[u8; 512]) -> bool {
 		let offset = (sector * 512) as usize;
 		if ulib::seek(self.cap, offset) != 0 { return false; }
 		write(self.cap, buf) == 512isize
+	}
+
+}
+
+impl fs::BlockDev for FdBlockDev {
+	fn read_block(&self, sector: u64, buf: &mut [u8; 512]) -> bool {
+		if let Some(log) = self.log {
+			if log.read(sector, buf) { return true; }
+			if !self.raw_read(sector, buf) {
+				log.failed.set(true);
+				return false;
+			}
+			return true;
+		}
+		self.raw_read(sector, buf)
+	}
+
+	fn write_block(&self, sector: u64, buf: &[u8; 512]) -> bool {
+		if let Some(log) = self.log.filter(|log| log.enabled()) {
+			return log.stage(sector, buf);
+		}
+		self.raw_write(sector, buf)
 	}
 
 	fn sector_count(&self) -> u64 {
@@ -286,7 +311,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			if new_end > inode.size() {
 				inode.size = new_end as u32;
 			}
-			inode.write(state.dev, &state.sb, &state.bgdt);
+			if !inode.write(state.dev, &state.sb, &state.bgdt) { return; }
 			reply.data[0..4].copy_from_slice(&(avail as u32).to_le_bytes());
 		}
 
@@ -319,6 +344,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 			/* Keep a valid empty extent root (magic 0xF30A, zero entries)
 			 * so e2fsck sees a well-formed truncated inode. */
 			inode.block[0] = u32::from_le_bytes([0x0A, 0xF3, 0, 0]);
+			inode.block[1] = 4;
 			if !inode.write(state.dev, &state.sb, &state.bgdt) { reply.data[0] = 1; return; }
 			for range in ranges {
 				for block in range { bitmap_alloc::free_block(state.dev, &mut state.sb, &mut state.bgdt, block); }
@@ -470,7 +496,7 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 				links_count: if directory { 2 } else { 1 },
 				size: 0, blocks: 0, flags: fs::ext4::inode::EXT4_EXTENTS_FL,
 				/* Valid empty extent root: magic 0xF30A, zero entries. */
-				block: [0x0000_0AF3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+				block: [0x0000_F30A, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 				ino: child_ino,
 			};
 			let mut allocated_block = None;
@@ -615,11 +641,46 @@ fn handle(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
 /*  Entry point                                                        */
 /* ------------------------------------------------------------------ */
 
+fn transaction(state: &mut State, req: &IpcMsg, reply: &mut IpcMsg) {
+	let log = state.dev.log.unwrap();
+	let count_result = matches!(req.id, proto::MSG_CREATE | proto::MSG_MKDIR | proto::MSG_WRITE);
+	let mutation = count_result || matches!(req.id, proto::MSG_LINK | proto::MSG_UNLINK |
+		proto::MSG_TRUNCATE | proto::MSG_RMDIR);
+	if !log.failed.get() {
+		handle(state, req, reply);
+		if !log.failed.get() && (!mutation || !log.enabled()) { return; }
+		let success = if count_result { reply.data[..4] != [0; 4] } else { reply.data[0] == 0 };
+		if !log.failed.get() && success && log.commit(state.dev) {
+			log.discard();
+			return;
+		}
+		log.discard();
+		if !success && !log.failed.get() {
+			/* Discard speculative allocation counters along with staged sectors. */
+			if let Some(sb) = Superblock::read(state.dev) {
+				if let Some(table) = BgDescTable::read_checked(state.dev, &sb) {
+					state.sb = sb;
+					state.bgdt.entries.clone_from_slice(&table.entries);
+					return;
+				}
+			}
+		}
+		log.failed.set(true);
+	}
+	reply.id = u64::MAX;
+	reply.data[..4].fill(0);
+	reply.data[0] = u8::from(!count_result);
+}
+
 ulib::entry!(main);
 
 /* volume - Keep journal-free live volumes independent. */
 fn volume(dev: &FdBlockDev, data: bool) -> Option<State<'_>> {
-	let sb = Superblock::read(dev)?;
+	let mut sb = Superblock::read(dev)?;
+	if let Some(log) = dev.log {
+		if !log.recover(dev, &sb) { return None; }
+		sb = Superblock::read(dev)?;
+	}
 	let read_only = !sb.supports_live_mount();
 	let checkpoint = HEAP_POS.load(Ordering::Relaxed);
 	let sb = if read_only {
@@ -646,10 +707,14 @@ fn volume(dev: &FdBlockDev, data: bool) -> Option<State<'_>> {
 extern "C" fn main(rsp: usize) -> ! {
 	unsafe { ulib::capture_args(rsp) };
 	let dev = FdBlockDev {
+		log: None,
 		cap: EXT4_DEVICE_CAP,
 	};
 	let mut state = volume(&dev, false).unwrap_or_else(|| ulib::exit(2));
+	/* The single service loop exclusively owns this buffer for its lifetime. */
+	static LOG: redo::Redo = redo::Redo::new();
 	let data_dev = FdBlockDev {
+		log: Some(&LOG),
 		cap: ulib::CapabilityRef {
 			slot: 6,
 			generation: 1,
@@ -672,7 +737,7 @@ extern "C" fn main(rsp: usize) -> ! {
 		if req.id & proto::DATA_VOLUME != 0 {
 			req.id &= !proto::DATA_VOLUME;
 			if let Some(volume) = &mut data {
-				handle(volume, &req, &mut resp);
+				transaction(volume, &req, &mut resp);
 			}
 		} else {
 			match req.id {

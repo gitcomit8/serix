@@ -17,6 +17,11 @@ if not args.source.is_file():
 with tempfile.TemporaryDirectory(dir=args.destination.parent) as directory:
     image = Path(directory) / "partition"
     shutil.copyfile(args.source, image)
+    with image.open("rb") as source:
+        if source.read(8) == b"SERIXTX1":
+            source.seek(62464 * 1024)
+            if source.read(512) != bytes(512):
+                parser.error("boot a private copy in Serix to replay the pending transaction first")
     if args.action == "repair":
         result = subprocess.run(["e2fsck", "-fy", image])
         if result.returncode not in (0, 1):

@@ -182,7 +182,8 @@ data:
 		truncate -s 64M "$$tmp"; \
 		printf 'label: gpt\nstart=2048, size=126976, type=linux, name="serix-data"\n' | sfdisk --quiet "$$tmp"; \
 		mke2fs -q -F -t ext4 -b 1024 -O ^has_journal,^64bit,^metadata_csum,^dir_index \
-		  -E offset=1048576 -d "$$stage" "$$tmp" 63488; \
+		  -E offset=1048576 -d "$$stage" "$$tmp" 62464; \
+		printf SERIXTX1 | dd of="$$tmp" bs=512 seek=2048 conv=notrunc status=none; \
 		mv "$$tmp" "$(DATA_IMG)"; \
 	fi
 
