@@ -97,7 +97,7 @@ impl Redo {
 		let mut header = [0; 512];
 		if !dev.raw_read(0, &mut header) { return false; }
 		if &header[..8] != MAGIC { return true; }
-		if sb.block_to_sector(sb.blocks_count_lo as u64) != BASE ||
+		if !sb.supports_live_mount() || sb.block_to_sector(sb.blocks_count_lo as u64) != BASE ||
 			!dev.raw_read(BASE + SLOTS as u64 * 8, &mut header) ||
 			!dev.raw_read(BASE, &mut header) { return false; }
 		self.enabled.set(true);
