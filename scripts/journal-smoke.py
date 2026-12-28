@@ -226,6 +226,17 @@ def guest_check(work, part, expected=b"replayed\n", attempts=2):
             copy.write_bytes(f.read(part.stat().st_size))
         verify(copy, expected)
         assert b"needs_recovery" not in run("dumpe2fs", "-h", copy)
+        if attempt == 0:
+            backup = work / f"{copy.stat().st_size}-{copy.name}-backup"
+            restored = work / "restored"
+            restored.unlink(missing_ok=True)
+            backup.unlink(missing_ok=True)
+            for action, source, destination in (("backup", copy, backup), ("restore", backup, restored)):
+                subprocess.run([sys.executable, "scripts/ext4-offline.py", action, source, destination], check=True)
+            assert restored.read_bytes() == copy.read_bytes()
+            with disk.open("r+b") as output:
+                output.seek(1 << 20)
+                output.write(restored.read_bytes())
         print("PASS QEMU", attempt+1, expected.strip(), "60/60", flush=True)
 
 
