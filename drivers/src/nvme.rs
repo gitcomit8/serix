@@ -8,7 +8,7 @@
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
-use hal::serial_println;
+use hal::{acpi_time::Deadline, serial_println};
 use memory::dma::DmaRegion;
 use spin::{Mutex, Once};
 
@@ -36,6 +36,16 @@ const OPCODE_READ: u8 = 0x02;
 const OPCODE_CREATE_SQ: u8 = 0x01;
 const OPCODE_CREATE_CQ: u8 = 0x05;
 const OPCODE_IDENTIFY: u8 = 0x06;
+
+mod smoke;
+
+const COMMAND_MS: u32 = 2000;
+const SMOKE: bool = option_env!("SERIX_NVME_TEST").is_some();
+
+enum CommandError {
+	Completed(u16),
+	Uncertain,
+}
 
 struct Queue {
 	sq: DmaRegion,
@@ -105,12 +115,13 @@ impl Queue {
 		cdw11: u32,
 		cdw12: u32,
 		cdw13: u32,
-	) -> Result<(), &'static str> {
+	) -> Result<(), CommandError> {
 		self.cid = self.cid.wrapping_add(1);
 		if self.cid == 0 {
 			self.cid = 1;
 		}
 		let cid = self.cid;
+		let deadline = Deadline::after_ms(COMMAND_MS);
 		let offset = self.tail as usize * 64;
 		let base = self.sq.as_mut_ptr();
 		unsafe {
@@ -129,24 +140,26 @@ impl Queue {
 		self.tail = (self.tail + 1) % self.size;
 		unsafe { self.ring_sq(self.tail) };
 
-		let inject = self.qid == 1 && opcode == OPCODE_WRITE
-			&& option_env!("SERIX_NVME_TEST") == Some("late");
 		let mut spins = 0usize;
-		let budget = if inject { 100_000 } else { 60_000_000 };
-		while spins < budget {
+		while spins < 60_000_000 {
+			if spins % 256 == 0 && deadline.as_ref().is_some_and(Deadline::expired) {
+				break;
+			}
 			let offset = self.head as usize * 16;
 			let base = self.cq.as_ptr();
 			let dword3 = unsafe { read_volatile(base.add(offset + 12) as *const u32) };
 			let status_field = (dword3 >> 16) as u16;
 			let entry_phase = status_field & 1 != 0;
 			if entry_phase == self.phase {
-				if inject {
-					spins += 1;
-					core::hint::spin_loop();
-					continue;
-				}
 				let done_cid = (dword3 & 0xFFFF) as u16;
 				let raw = status_field >> 1;
+				if SMOKE && self.qid == 1 {
+					serial_println!(
+						"[NVMe] op={} cid={} status={:#x} elapsed_us={}",
+						opcode, done_cid, raw,
+						deadline.as_ref().map_or(0, Deadline::elapsed_us)
+					);
+				}
 				let sc = (raw & 0xFF) as u8;
 				let sct = ((raw >> 8) & 0x7) as u8;
 				self.head = (self.head + 1) % self.size;
@@ -161,19 +174,22 @@ impl Queue {
 						done_cid,
 						cid
 					);
-					return Err("cid mismatch");
+					return Err(CommandError::Uncertain);
 				}
 				if sct != 0 || sc != 0 {
 					serial_println!("[NVMe] command opcode {:#x} status sct={} sc={}", opcode, sct, sc);
-					return Err("nvme status");
+					return Err(CommandError::Completed(raw));
 				}
 				return Ok(());
 			}
 			spins += 1;
 			core::hint::spin_loop();
 		}
-		serial_println!("[NVMe] timeout queue={} cid={} spins={}", self.qid, cid, spins);
-		Err("nvme timeout")
+		serial_println!(
+			"[NVMe] timeout queue={} op={} cid={} spins={} elapsed_us={:?}",
+			self.qid, opcode, cid, spins, deadline.as_ref().map(Deadline::elapsed_us)
+		);
+		Err(CommandError::Uncertain)
 	}
 }
 
@@ -259,9 +275,9 @@ impl NvmeController {
 		let admin_cq = DmaRegion::alloc(1)?;
 		let io_sq = DmaRegion::alloc(1)?;
 		let io_cq = DmaRegion::alloc(1)?;
-		let mut io_buf = DmaRegion::alloc(1)?;
-		let mut admin = Queue::new(admin_sq, admin_cq, admin_entries, 0, doorbell, stride);
-		let mut io = Queue::new(io_sq, io_cq, io_entries, 1, doorbell, stride);
+		let io_buf = DmaRegion::alloc(1)?;
+		let admin = Queue::new(admin_sq, admin_cq, admin_entries, 0, doorbell, stride);
+		let io = Queue::new(io_sq, io_cq, io_entries, 1, doorbell, stride);
 
 		let aqa = ((admin_entries - 1) as u32) | (((admin_entries - 1) as u32) << 16);
 		unsafe {
@@ -272,6 +288,34 @@ impl NvmeController {
 			let cc = CC_EN | (6 << 16) | (4 << 20);
 			wr32(regs, REG_CC, cc);
 		}
+		let mut controller = Self {
+			regs,
+			admin,
+			io,
+			io_buf,
+			nsid: 0,
+			lba_size: 0,
+			nsze: 0,
+			failed: false,
+		};
+		if controller.configure().is_none() {
+			/* Even failed probe commands may still own the queues and staging page. */
+			unsafe { wr32(regs, REG_CC, 0) };
+			if !wait_spin(|| unsafe { rd32(regs, REG_CSTS) & CSTS_RDY == 0 }, 50_000_000) {
+				serial_println!("[NVMe] failed to quiesce probe, retaining DMA");
+				core::mem::forget(controller);
+			}
+			return None;
+		}
+		Some(controller)
+	}
+
+	/* Keep all DMA in the controller until it is safe to release on probe failure. */
+	fn configure(&mut self) -> Option<()> {
+		let regs = self.regs;
+		let admin = &mut self.admin;
+		let io = &self.io;
+		let io_entries = io.size;
 		if !wait_spin(
 			|| unsafe {
 				let csts = rd32(regs, REG_CSTS);
@@ -285,8 +329,7 @@ impl NvmeController {
 		}
 
 		/* Identify Controller to confirm basic queue support and namespace count. */
-		io_buf.zero();
-		let mut identify = DmaRegion::alloc(1)?;
+		let identify = &mut self.io_buf;
 		identify.zero();
 		unsafe {
 			admin
@@ -309,12 +352,13 @@ impl NvmeController {
 		let mut selected: Option<(u32, u32, u64)> = None;
 		for nsid in 1..=nn.min(16) {
 			identify.zero();
-			if unsafe {
-				admin
-					.command(OPCODE_IDENTIFY, nsid, identify.phys().as_u64(), 0, 0, 0, 0)
-					.is_err()
-			} {
-				continue;
+			let result = unsafe {
+				admin.command(OPCODE_IDENTIFY, nsid, identify.phys().as_u64(), 0, 0, 0, 0)
+			};
+			match result {
+				Ok(()) => {}
+				Err(CommandError::Completed(_)) => continue,
+				Err(CommandError::Uncertain) => return None,
 			}
 			let ns = unsafe { core::slice::from_raw_parts(identify.as_ptr(), 4096) };
 			let nsze = u64::from_le_bytes(ns[0..8].try_into().ok()?);
@@ -381,19 +425,13 @@ impl NvmeController {
 			nsze,
 			lba_size,
 			(lba_size as u64 * nsze) / (1024 * 1024),
-			admin_entries,
+			admin.size,
 			io_entries
 		);
-		Some(Self {
-			regs,
-			admin,
-			io,
-			io_buf,
-			nsid,
-			lba_size,
-			nsze,
-			failed: false,
-		})
+		self.nsid = nsid;
+		self.lba_size = lba_size;
+		self.nsze = nsze;
+		Some(())
 	}
 
 	fn fail(&mut self, what: &'static str) {
@@ -423,24 +461,30 @@ impl NvmeController {
 		if self.failed {
 			return false;
 		}
-		self.io_buf.zero();
-		let result = unsafe {
-			self.io.command(
-				OPCODE_READ,
-				self.nsid,
-				self.io_buf.phys().as_u64(),
-				lba as u32,
-				(lba >> 32) as u32,
-				0, /* one logical block */
-				0,
-			)
-		};
-		if result.is_err() || len > self.io_buf.len() {
-			self.fail("read");
-			false
-		} else {
-			true
+		for attempt in 0..=1 {
+			self.io_buf.zero();
+			let result = unsafe {
+				self.io.command(
+					OPCODE_READ,
+					self.nsid,
+					self.io_buf.phys().as_u64(),
+					lba as u32,
+					(lba >> 32) as u32,
+					0, /* one logical block */
+					0,
+				)
+			};
+			match result {
+				Ok(()) => return len <= self.io_buf.len(),
+				/* Only a matching completion releases the page. Honor Do Not Retry. */
+				Err(CommandError::Completed(status)) if attempt == 0 && status & 0x4000 == 0 => {
+					serial_println!("[NVMe] retry read lba={} cid={}", lba, self.io.cid);
+				}
+				Err(_) => break,
+			}
 		}
+		self.fail("read");
+		false
 	}
 
 	fn io_write(&mut self, lba: u64) -> bool {
@@ -559,25 +603,8 @@ pub fn init(devices: &[PciDevice]) {
 			),
 		}
 	}
-	if found == 2 && option_env!("SERIX_NVME_TEST").is_some() {
-		let mut a = nvme_at(0).unwrap().lock();
-		let mut b = nvme_at(1).unwrap().lock();
-		let mut buf = [0; 512];
-		assert!(b.read_sector(0, &mut buf) && buf == [42; 512]);
-		assert!(a.read_sector(0, &mut buf) && buf == [17; 512]);
-		if option_env!("SERIX_NVME_TEST") == Some("late") {
-			assert!(!a.write_sector(0, &[17; 512]));
-			assert!(!a.write_sector(0, &[99; 512]));
-			assert!(!a.read_sector(0, &mut buf));
-			let entry = unsafe {
-				read_volatile(a.io.cq.as_ptr().add(a.io.head as usize * 16 + 12) as *const u32)
-			};
-			assert_eq!((entry >> 16) & 1, a.io.phase as u32);
-			assert_eq!(entry >> 17, 0);
-			serial_println!("[NVMe] late cid={} status={}", entry as u16, entry >> 17);
-		}
-		assert!(b.read_sector(0, &mut buf) && buf == [42; 512]);
-		serial_println!("[NVMe] isolation passed");
+	if SMOKE && found == 2 {
+		smoke::run();
 	}
 	if found > 0 {
 		serial_println!("[NVMe] {} controller(s) initialized", found);

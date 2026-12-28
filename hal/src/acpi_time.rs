@@ -54,7 +54,15 @@ impl Deadline {
 		})
 	}
 
+	fn elapsed_ticks(&self) -> u32 {
+		self.timer.read().wrapping_sub(self.start) & self.timer.mask
+	}
+
+	pub fn elapsed_us(&self) -> u64 {
+		self.elapsed_ticks() as u64 * 1_000_000 / 3_579_545
+	}
+
 	pub fn expired(&self) -> bool {
-		(self.timer.read().wrapping_sub(self.start) & self.timer.mask) >= self.ticks
+		self.elapsed_ticks() >= self.ticks
 	}
 }
