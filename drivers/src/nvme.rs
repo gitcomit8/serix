@@ -138,6 +138,7 @@ impl Queue {
 		}
 		fence(Ordering::SeqCst);
 		self.tail = (self.tail + 1) % self.size;
+		crate::submitted();
 		unsafe { self.ring_sq(self.tail) };
 
 		let mut spins = 0usize;
@@ -176,6 +177,7 @@ impl Queue {
 					);
 					return Err(CommandError::Uncertain);
 				}
+				crate::completed();
 				if sct != 0 || sc != 0 {
 					serial_println!("[NVMe] command opcode {:#x} status sct={} sc={}", opcode, sct, sc);
 					return Err(CommandError::Completed(raw));

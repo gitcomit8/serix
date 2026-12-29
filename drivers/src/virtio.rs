@@ -490,6 +490,7 @@ impl VirtioBlock {
 			];
 
 			let head = vq.push_chain(&chain).ok_or(BlockError::IoError)?;
+			crate::submitted();
 
 			/* Notify device */
 			core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
@@ -513,6 +514,7 @@ impl VirtioBlock {
 			}
 
 			/* Check status */
+			crate::completed();
 			let status = read_volatile(&raw const (*dma).status);
 			if status != VIRTIO_BLK_S_OK {
 				vq.free_chain(head);
@@ -566,6 +568,7 @@ impl VirtioBlock {
 			];
 
 			let head = vq.push_chain(&chain).ok_or(BlockError::IoError)?;
+			crate::submitted();
 
 			core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
 			Self::notify_queue(
@@ -586,6 +589,7 @@ impl VirtioBlock {
 				return Err(BlockError::IoError);
 			}
 
+			crate::completed();
 			let status = read_volatile(&raw const (*dma).status);
 			vq.free_chain(head);
 
