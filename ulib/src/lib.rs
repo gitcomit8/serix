@@ -42,6 +42,7 @@ const SYS_SIGNAL: usize = 37;
 const SYS_CLONE: usize = 38;
 const SYS_FD_FLAGS: usize = 41;
 const SYS_THREAD_WORD: usize = 42;
+const SYS_FOREGROUND: usize = 43;
 const SYS_GETDENTS: usize = 18;
 
 const SYS_MKDIR: usize = 20;
@@ -533,7 +534,17 @@ pub fn file_read(parent_cap: CapabilityRef, path: &str, buf: &mut [u8]) -> isize
 }
 
 /* serix_getpid - Return the calling task's ID */
-/* Request default termination for a locally runnable or timer-sleeping child. */
+/* Give a direct child group the console. An empty slice restores normal access. */
+pub fn serix_foreground(cap: CapabilityRef, children: &[i64]) -> i64 {
+	unsafe {
+		syscall4(
+			SYS_FOREGROUND, cap.slot, cap.generation as usize,
+			children.as_ptr() as usize, children.len(),
+		) as i64
+	}
+}
+
+/* Signal a direct child. */
 pub fn serix_signal(cap: CapabilityRef, pid: u64, signal: u8) -> i64 {
 	unsafe { syscall4(SYS_SIGNAL, cap.slot, cap.generation as usize, pid as usize, signal as usize) as i64 }
 }

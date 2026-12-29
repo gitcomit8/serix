@@ -12,6 +12,8 @@ pub fn execute(command: &str, args: &[String], state: &mut ShellState) -> i32 {
 		}
 		"wait" => state.jobs.wait(args),
 		"kill" => kill(args),
+		"stop" => state.jobs.control(args, true),
+		"cont" => state.jobs.control(args, false),
 		"processcheck" if args.is_empty() => { crate::processcheck(); 0 }
 		"threadcheck" if args.is_empty() => { crate::threadcheck(); 0 }
 		"jobs" => {
@@ -173,7 +175,9 @@ fn fork(args: &[String], state: &ShellState) -> i32 {
 	let pid = serix_fork(SEARCH_DIRS[0], &grants);
 	if pid == 0 { exit(exec(args, state)); }
 	if pid < 0 { println!("fork failed ({})", pid); return 1; }
+	let owned = serix_foreground(ROOT_CAP, &[pid]) == 0;
 	let (child, status) = serix_wait(pid);
+	if owned { serix_foreground(ROOT_CAP, &[]); }
 	if child == pid { status >> 8 } else { 1 }
 }
 
@@ -201,7 +205,9 @@ fn run(name: &str, args: &[String], state: &ShellState) -> i32 {
 		Ok(pid) => pid,
 		Err(status) => return status,
 	};
+	let owned = serix_foreground(ROOT_CAP, &[pid]) == 0;
 	let (child, status) = serix_wait(pid);
+	if owned { serix_foreground(ROOT_CAP, &[]); }
 	if child == pid { status >> 8 } else { 1 }
 }
 
@@ -412,11 +418,18 @@ pub fn execute_pipeline(input: &str, state: &mut ShellState) -> Option<i32> {
 	if let Some(handle) = output_handle {
 		handle.close();
 	}
+	let owned = !children.is_empty() && serix_foreground(ROOT_CAP, &children) == 0;
+	if launch_error != 0 || !owned {
+		for &pid in &children {
+			serix_signal(ROOT_CAP, pid as u64, 15);
+		}
+	}
 	let mut status = 0;
 	for pid in children {
 		let (child, code) = serix_wait(pid);
 		status = if child == pid { code >> 8 } else { 1 };
 	}
+	if owned { serix_foreground(ROOT_CAP, &[]); }
 	Some(if launch_error != 0 {
 		launch_error
 	} else {

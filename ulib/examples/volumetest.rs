@@ -32,7 +32,7 @@ extern "C" fn main(rsp: usize) -> ! {
 	/* Every protected number must reject a stale token before touching pointers. */
 	for nr in [
 		4usize, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 30, 31, 32, 33, 34,
-		35, 36, 37, 38, 90, 91, 92, 93, 94, 95, 96, 999,
+		35, 36, 37, 38, 39, 40, 41, 43, 90, 91, 92, 93, 94, 95, 96, 999,
 	] {
 		let result: isize;
 		unsafe {
@@ -44,6 +44,7 @@ extern "C" fn main(rsp: usize) -> ! {
 	assert_eq!(serix_power(ROOT_CAP, PowerAction::Shutdown), -2);
 	assert_eq!(serix_power(ROOT_CAP, PowerAction::Reboot), -2);
 	assert_eq!(serix_signal(ROOT_CAP, 1, 9), -2);
+	assert_eq!(serix_foreground(ROOT_CAP, &[1]), -2);
 	assert!(serix_spawn("/system/services/policyd") < 0);
 	let native = opendir(ROOT_CAP, "/ubin").unwrap();
 	assert_eq!(spawn_at(native.0.cap(), "hello", &["hello"], &[]), -2);

@@ -93,6 +93,7 @@ pub const SYS_FSYNC: u64 = 39;
 pub const SYS_CLONE: u64 = 38;
 pub const SYS_FD_FLAGS: u64 = 41;
 pub const SYS_THREAD_WORD: u64 = 42;
+pub const SYS_FOREGROUND: u64 = 43;
 
 /* ------------------------------------------------------------------ */
 /*  Capability authorization metadata                                  */
@@ -122,7 +123,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 		SYS_SPAWN | SYS_EXEC | SYS_FORK | SYS_CLONE => SyscallAuthorization::Capability {
 			rights: Rights::SPAWN,
 		},
-		SYS_SIGNAL => SyscallAuthorization::Capability { rights: Rights::SIGNAL },
+		SYS_SIGNAL | SYS_FOREGROUND => SyscallAuthorization::Capability { rights: Rights::SIGNAL },
 		SYS_WAIT => SyscallAuthorization::Capability {
 			rights: Rights::WAIT,
 		},
@@ -274,6 +275,7 @@ mod tests {
 			(39, Rights::WRITE),
 			(40, Rights::METADATA),
 			(41, Rights(0)),
+			(43, Rights::SIGNAL),
 			(90, Rights::MMAP),
 			(91, Rights::MUNMAP),
 			(92, Rights::READ),

@@ -37,6 +37,7 @@ pub struct RunQueue {
 	pub current: Option<Arc<Mutex<TaskCB>>>,
 	pub zombies: Vec<Arc<Mutex<TaskCB>>>,
 	sleepers: Vec<(u64, Arc<Mutex<TaskCB>>)>,
+	stopped: Vec<(Option<u64>, Arc<Mutex<TaskCB>>)>,
 }
 
 impl RunQueue {
@@ -51,6 +52,7 @@ impl RunQueue {
 			current: None,
 			zombies: Vec::new(),
 			sleepers: Vec::new(),
+			stopped: Vec::new(),
 		}
 	}
 
@@ -235,29 +237,84 @@ pub fn wake_sleepers(cpu: u8, now: u64) {
 	}
 }
 
-/* Request default termination of a local ready or timer-blocked child. */
+/* Resume a stopped task without completing an outstanding sleep early. */
+fn resume(rq: &mut RunQueue, index: usize, signal: Option<u8>) {
+	let (deadline, task) = rq.stopped.swap_remove(index);
+	task.lock().pending_signal = signal;
+	if let Some(end) = deadline.filter(|_| signal.is_none()) {
+		rq.sleepers.push((end, task));
+	} else {
+		rq.enqueue(task);
+	}
+}
+
+/* Do not strand a stopped child when its supervising process goes away. */
+pub fn resume_children(parent: u64) {
+	let mut rq = get_per_cpu_run_queue(current_cpu_id()).lock();
+	for i in (0..rq.stopped.len()).rev() {
+		if rq.stopped[i].1.lock().parent_id == parent {
+			resume(&mut rq, i, None);
+		}
+	}
+	for task in &rq.queue {
+		let mut task = task.lock();
+		if task.parent_id == parent && task.pending_signal == Some(19) {
+			task.pending_signal = None;
+		}
+	}
+}
+
+/* Only a direct child on the caller's CPU is eligible. */
 pub fn signal_child(parent: u64, pid: u64, signal: u8) -> bool {
 	let mut rq = get_per_cpu_run_queue(current_cpu_id()).lock();
 	let matches_child = |task: &Arc<Mutex<TaskCB>>| {
 		let task = task.lock();
 		task.id.0 == pid && task.parent_id == parent && task.address_space.is_some()
 	};
+	if let Some(index) = rq.stopped.iter().position(|(_, task)| matches_child(task)) {
+		if signal != 19 {
+			resume(&mut rq, index, (signal != 18).then_some(signal));
+		}
+		return true;
+	}
 	if let Some(index) = rq.sleepers.iter().position(|(_, task)| matches_child(task)) {
-		let (_, task) = rq.sleepers.swap_remove(index);
-		task.lock().pending_signal = Some(signal);
-		rq.enqueue(task);
+		if signal != 18 {
+			let (deadline, task) = rq.sleepers.swap_remove(index);
+			if signal == 19 {
+				rq.stopped.push((Some(deadline), task));
+			} else {
+				task.lock().pending_signal = Some(signal);
+				rq.enqueue(task);
+			}
+		}
 		return true;
 	}
 	if let Some(task) = rq.queue.iter().find(|task| matches_child(task)) {
-		task.lock().pending_signal = Some(signal);
+		let mut task = task.lock();
+		match signal {
+			18 if task.pending_signal == Some(19) => task.pending_signal = None,
+			18 => (),
+			19 if task.pending_signal.is_some() => return false,
+			_ => task.pending_signal = Some(signal),
+		}
 		return true;
 	}
 	false
 }
 
-/* Take a pending signal only at a safe boundary in the target task. */
+/* Suspend only at a user-return boundary. No task or queue lock crosses the switch. */
 pub fn take_current_signal() -> Option<u8> {
-	current_task_arc()?.lock().pending_signal.take()
+	let current = current_task_arc()?;
+	loop {
+		let signal = current.lock().pending_signal.take()?;
+		if signal != 19 {
+			return Some(signal);
+		}
+		let queue = get_per_cpu_run_queue(current_cpu_id());
+		queue.lock().stopped.push((None, current.clone()));
+		crate::block_current_and_switch();
+		/* A second stop can arrive between resume and this task running. */
+	}
 }
 
 pub fn current_has_signal() -> bool {
@@ -458,7 +515,10 @@ pub fn find_task_by_id(id: u64) -> Option<Arc<Mutex<TaskCB>>> {
 		}
 	}
 	let rq = get_per_cpu_run_queue(current_cpu_id()).lock();
-	for task in rq.current.iter().chain(&rq.queue).chain(rq.sleepers.iter().map(|s| &s.1)) {
+	for task in rq.current.iter().chain(&rq.queue)
+		.chain(rq.sleepers.iter().map(|s| &s.1))
+		.chain(rq.stopped.iter().map(|s| &s.1))
+	{
 		if task.lock().id.0 == id {
 			return Some(Arc::clone(task));
 		}

@@ -439,7 +439,9 @@ unsafe extern "C" fn syscall_return() {
 }
 
 extern "C" fn check_signal_return(result: u64) -> u64 {
-	if let Some(signal) = task::scheduler::take_current_signal() {
+	let pending = task::scheduler::take_current_signal();
+	let interrupted = crate::terminal::interrupted(task::scheduler::current_task_id());
+	if let Some(signal) = pending.or(interrupted.then_some(2)) {
 		syscall_dispatcher(SYS_EXIT, (128 + signal) as u64, 0, 0, 0, 0, core::ptr::null());
 		unreachable!();
 	}
@@ -548,6 +550,9 @@ extern "C" fn syscall_dispatcher(
 			if let Err(error) = validate_user_range(arg3, len, true) { return error; }
 			let file = opened.unwrap();
 			if file.inode.is_keyboard() {
+				if !crate::terminal::can_read(task::scheduler::current_task_id()) {
+					return ERRNO_EAGAIN;
+				}
 				return keyboard::pop_key().map_or(ERRNO_EAGAIN, |key| {
 					copy_to_user(arg3, &[key]).map_or_else(|error| error, |_| 1)
 				});
@@ -606,6 +611,8 @@ extern "C" fn syscall_dispatcher(
 			 * then context-switches away. Never returns to the caller.
 			 */
 			let status = arg1 as i32;
+			crate::terminal::release(task::scheduler::current_task_id());
+			task::scheduler::resume_children(task::scheduler::current_task_id());
 			crate::process::cancel_pending(task::scheduler::current_task_id());
 			if task::scheduler::current_task_arc().is_some_and(|t| t.lock().name == "init") {
 				hal::serial_println!("[boot] init exited, starting recovery kshell");
@@ -783,6 +790,11 @@ extern "C" fn syscall_dispatcher(
 					return 0;
 				}
 
+				if crate::terminal::poll(task_id, pid) {
+					task::task_yield();
+					continue;
+				}
+
 				/* No zombie yet — block until a child exits */
 				x86_64::instructions::interrupts::without_interrupts(|| {
 					if let Some(arc) = task::scheduler::current_task_arc() {
@@ -794,8 +806,21 @@ extern "C" fn syscall_dispatcher(
 			}
 		}
 
+		SYS_FOREGROUND => {
+			if arg4 > crate::terminal::LIMIT as u64 { return ERRNO_EINVAL; }
+			let mut ids = [0u64; crate::terminal::LIMIT];
+			let count = arg4 as usize;
+			if count != 0 {
+				let bytes = unsafe {
+					core::slice::from_raw_parts_mut(ids.as_mut_ptr().cast(), count * 8)
+				};
+				if let Err(error) = copy_from_user(arg3, bytes) { return error; }
+			}
+			crate::terminal::assign(&ids[..count])
+		}
+
 		SYS_SIGNAL => {
-			if !matches!(arg4, 9 | 15) || arg3 == 0 { return ERRNO_EINVAL; }
+			if !matches!(arg4, 9 | 15 | 18 | 19) || arg3 == 0 { return ERRNO_EINVAL; }
 			let parent = task::scheduler::current_task_id();
 			let child = task::scheduler::current_task_arc().is_some_and(|task| task.lock().children.contains(&arg3));
 			if !child { return ERRNO_ECHILD; }

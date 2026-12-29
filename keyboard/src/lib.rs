@@ -12,6 +12,20 @@ use spin::{Mutex, Once};
 pub mod ps2;
 pub mod usb;
 
+use core::sync::atomic::{AtomicBool, Ordering};
+static INTERRUPT: AtomicBool = AtomicBool::new(false);
+
+pub fn clear_interrupt() {
+	INTERRUPT.store(false, Ordering::Release);
+}
+
+pub fn take_interrupt() -> bool {
+	if let Some(poll) = POLLER.get() {
+		poll();
+	}
+	INTERRUPT.swap(false, Ordering::AcqRel)
+}
+
 static POLLER: Once<fn()> = Once::new();
 
 /* Register the native host-controller poller once during boot. */
@@ -109,7 +123,18 @@ pub fn handle_scancode(scancode: u8) {
 	static CAPS: AtomicU8 = AtomicU8::new(0);
 	static CAPS_DOWN: AtomicU8 = AtomicU8::new(0);
 	static EXTENDED: AtomicU8 = AtomicU8::new(0);
+	static CONTROL: AtomicU8 = AtomicU8::new(0);
 	let remaining = EXTENDED.load(Ordering::Relaxed);
+	if scancode & 0x7f == 0x1d && remaining <= 1 {
+		let bit = 1 << remaining;
+		if scancode == 0x1d {
+			CONTROL.fetch_or(bit, Ordering::Relaxed);
+		} else {
+			CONTROL.fetch_and(!bit, Ordering::Relaxed);
+		}
+		EXTENDED.store(0, Ordering::Relaxed);
+		return;
+	}
 	if remaining != 0 {
 		EXTENDED.store(remaining - 1, Ordering::Relaxed);
 		if remaining == 1 && scancode == 0x1c {
@@ -142,6 +167,11 @@ pub fn handle_scancode(scancode: u8) {
 		return;
 	}
 	if scancode & 0x80 != 0 {
+		return;
+	}
+
+	if key == 0x2e && CONTROL.load(Ordering::Relaxed) != 0 {
+		push_key(3);
 		return;
 	}
 
@@ -179,6 +209,10 @@ pub fn handle_scancode(scancode: u8) {
 }
 
 fn push_key(key: u8) {
+	if key == 3 {
+		INTERRUPT.store(true, Ordering::Release);
+		return;
+	}
 	x86_64::instructions::interrupts::without_interrupts(|| INPUT_BUF.lock().push(key));
 }
 
