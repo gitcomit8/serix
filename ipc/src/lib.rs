@@ -377,6 +377,17 @@ pub struct IpcSpace {
 }
 
 impl IpcSpace {
+	/* Bootstrap ports outlive individual servers. Dynamic ports belong to
+	 * their creator and use the syscall allocator's disjoint ID range. */
+	pub fn remove_owned_ports(&self, owner: u64) -> usize {
+		let mut ports = self.ports.write();
+		let before = ports.len();
+		ports.retain(|id, port| *id < Self::DYNAMIC_BASE || port.owner_id != owner);
+		before - ports.len()
+	}
+
+	pub const DYNAMIC_BASE: u64 = 1 << 32;
+
 	/*
 	 * new - Create a new IPC namespace
 	 *

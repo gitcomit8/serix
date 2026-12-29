@@ -1358,7 +1358,7 @@ extern "C" fn syscall_dispatcher(
 				return ERRNO_EFAULT;
 			}
 			static NEXT: core::sync::atomic::AtomicU64 =
-				core::sync::atomic::AtomicU64::new(1 << 32);
+				core::sync::atomic::AtomicU64::new(ipc::IpcSpace::DYNAMIC_BASE);
 			let id = NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 			let (_, handle) = if nr == SYS_CREATE_PORT {
 				ipc::IPC_GLOBAL.create_port(id)

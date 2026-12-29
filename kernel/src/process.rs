@@ -63,6 +63,7 @@ pub fn reap_exited() {
 
 /* reclaim_process - Release the resources of a task that can never run again. */
 pub fn reclaim_process(task: &mut task::TaskCB) {
+	ipc::IPC_GLOBAL.remove_owned_ports(task.id.0);
 	crate::fd::cleanup(task.id.0);
 	let mut space = task.cspace.lock();
 	let store = capability::global_cap_store().lock();
