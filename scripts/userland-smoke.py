@@ -158,6 +158,21 @@ def test_console_power(work):
     print("PASS serial and framebuffer clear, guest reboot and poweroff", flush=True)
 
 
+def snapshots(text):
+    pattern = (r"\[reap\] pid=(\d+) free_frames=(\d+) stack_va=(\d+) "
+               r"cached=(\d+) fds=(\d+) io=(\d+) last=(\d+)")
+    return {int(pid): tuple(map(int, values))
+            for pid, *values in re.findall(pattern, text)}
+
+
+def check_cleanup(rows):
+    assert len(rows) >= 2, rows
+    frames = [row[0] for row in rows]
+    assert max(frames) - min(frames) <= 4, frames
+    assert len({row[1:] for row in rows}) == 1, rows
+    assert rows[0][2] > 0 and rows[0][-2:] == (0, 1), rows[0]
+
+
 def test_reclamation(work, cpus):
     with guest(work, [], cpus) as (expect, monitor):
         expect("rsh> ")
@@ -172,7 +187,10 @@ def test_reclamation(work, cpus):
                 reclaimed = re.findall(r"\[reap\] pid=\d+ free_frames=(\d+)", text)
                 assert len(reclaimed) == n - 1, text[-1000:]
                 free_counts.append(int(reclaimed[-1]))
-            assert max(free_counts) - min(free_counts) <= 4, free_counts
+            rows = list(snapshots(text).values())
+            assert len(rows) == 50 and "restarting" not in text
+            check_cleanup(rows)
+            print(f"post-reap {cpus} CPU (frames, stack VA, cache, fds, io, last) {rows[-1]}")
             print(f"PASS {cpus} CPU reclamation: 50 starts, free frames "
                   f"{min(free_counts)}..{max(free_counts)}", flush=True)
 
@@ -221,6 +239,16 @@ def test_threads(work):
                 assert "[thread] clone and join selftest complete" in result
                 assert "[thread] orphan retained its shared address space" in result
                 assert result.count("[thread] shared memory and selected read capability verified") == 2
+                rows = snapshots(result)
+                pairs = re.findall(r"\[CLONE\] parent=(\d+) child=(\d+)", result)
+                assert len(pairs) == 3, pairs
+                for _, child in pairs[:2]:
+                    assert rows[int(child)][-1] == 0
+                parent, child = map(int, pairs[-1])
+                assert rows[parent][-1] == 0 and rows[child][-1] == 1
+                assert rows[child][0] > rows[parent][0]
+                assert result.count("clone stack overlaps a live task") == 2
+                assert rows[int(pairs[0][1])] == rows[int(pairs[1][1])]
                 keyboard(mon, "echo $?")
                 assert "\n0\n" in expect("rsh> ", 3).split("rsh> ")[-2]
         print(f"PASS {cpus} CPU shared-address-space clone and join", flush=True)
@@ -254,7 +282,10 @@ def test_signals(work):
             with socket.socket(socket.AF_UNIX) as mon:
                 mon.connect(str(monitor))
                 monitor_reply(mon)
-                count = 1
+                keyboard(mon, "run hello Ayaan")
+                baseline = expect("rsh> ", 2)
+                assert len(snapshots(baseline)) == 1
+                count = 2
                 for name, signal, status in [("sleep 10000", 15, 143), ("spin", 9, 137)]:
                     keyboard(mon, "start " + name)
                     count += 1
@@ -266,6 +297,11 @@ def test_signals(work):
                     keyboard(mon, f"wait {pid}")
                     count += 1
                     assert f"{pid} exited {status}" in expect("rsh> ", count).split("rsh> ")[-2]
+                keyboard(mon, "run hello Ayaan")
+                rows = list(snapshots(expect("rsh> ", count + 1)).values())
+                assert len(rows) == 4, rows
+                check_cleanup(rows)
+                count += 1
                 keyboard(mon, "kill 1 9")
                 assert "kill failed" in expect("rsh> ", count + 1).split("rsh> ")[-2]
         print(f"PASS {cpus} CPU termination of timer-sleeping and CPU-bound children", flush=True)
@@ -355,7 +391,9 @@ def test_exec(work):
                 assert f"[EXEC] pid={shell}" in result and f"[reap] pid={shell}" in result
                 assert "rsh exited 0, restarting" in result
                 keyboard(mon, "exec false")
-                assert "rsh exited 1, restarting" in expect("rsh> ", 7)
+                result = expect("rsh> ", 7)
+                assert "rsh exited 1, restarting" in result
+                check_cleanup(list(snapshots(result).values()))
         print(f"PASS {cpus} CPU native exec, PID preservation, failure rollback and respawn", flush=True)
 
 
@@ -667,9 +705,41 @@ def test_inheritance(work):
     print("PASS explicit descriptor inheritance, rights, stale tokens and shared cursor", flush=True)
 
 
+def test_policy_recovery(work, iso):
+    for cpus in (1, 4):
+        with guest(work, [], cpus, iso=iso) as (expect, monitor):
+            boot = expect("rsh> ")
+            markers = ["stalled policy request timed out after 1024 polls",
+                       "policyd exited 42 during reload", "policy slot=7 drained=1",
+                       "restarting policyd count=1", "policy applied", "rsh> "]
+            positions = [boot.index(marker) for marker in markers]
+            assert sorted(positions) == positions
+            if cpus == 4:
+                assert "handoffs=64 lookup and exit passed" in boot
+            with socket.socket(socket.AF_UNIX) as mon:
+                mon.connect(str(monitor))
+                monitor_reply(mon)
+                for n in range(2, 6):
+                    keyboard(mon, "run hello Ayaan")
+                    text = expect("rsh> ", n)
+                    assert "Hello, Ayaan!" in text.split("rsh> ")[-2]
+                assert text.count("restarting policyd") == 1
+                assert text.count(f"kicks and flushes acknowledged={cpus - 1}") == 5
+                check_cleanup(list(snapshots(text).values())[1:])
+        print(f"PASS {cpus} CPU policy timeout, restart and remote acknowledgements", flush=True)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        if sys.argv[1:] == ["--inheritance-only"]:
+        if sys.argv[1:] == ["--reliability"]:
+            for cpus in (1, 4):
+                test_reclamation(Path(tmp), cpus)
+            test_threads(Path(tmp))
+            test_exec(Path(tmp))
+            test_signals(Path(tmp))
+        elif len(sys.argv) == 3 and sys.argv[1] == "--policy-recovery":
+            test_policy_recovery(Path(tmp), sys.argv[2])
+        elif sys.argv[1:] == ["--inheritance-only"]:
             test_inheritance(Path(tmp))
         elif sys.argv[1:] == ["--provision-only"]:
             test_data_provisioning(Path(tmp))
@@ -680,4 +750,6 @@ if __name__ == "__main__":
         elif not sys.argv[1:]:
             test(Path(tmp))
         else:
-            raise SystemExit("usage: userland-smoke.py [--inheritance-only|--provision-only|--usb-keyboard-only|--usb-uefi-only]")
+            raise SystemExit("usage: userland-smoke.py [--reliability|--policy-recovery ISO|"
+                             "--inheritance-only|--provision-only|--usb-keyboard-only|"
+                             "--usb-uefi-only]")
