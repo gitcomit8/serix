@@ -25,7 +25,7 @@ A recorded session that does all of the following on one boot:
 5. `ls /usr/bin`, `ls /`, `ls /tmp`, and `ls /root` resolve to the partitions and RAM directories defined below.
 6. `run hello Ayaan` prints `Hello, Ayaan! argc=2`. The shell consumes `run`. The child receives `hello` and `Ayaan`. Add `again` to exercise `argc=3`.
 7. `run missing` prints `not found` and returns to the prompt; `echo $?` reports the decoded exit status.
-8. Exiting `rsh` restarts it; killing `ext4d` or `policyd` is visible in the log.
+8. Init restarts rsh and permits one policyd replacement per boot. Losing ext4d triggers recovery.
 9. A diagnostic ISO without its configured module boots to `kshell` after a retry, with a message explaining why.
 10. Fifty sequential program starts do not exhaust memory or leave zombies.
 

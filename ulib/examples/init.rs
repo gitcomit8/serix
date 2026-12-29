@@ -32,6 +32,8 @@ fn ready() -> Option<bool> {
 	wait_reply(5, 12).map(|reply| reply[0] != 0)
 }
 
+const REPLY_POLLS: usize = 1024;
+
 /* wait_reply - Bound startup even if a daemon exits before answering. */
 fn wait_reply(slot: usize, expected: i64) -> Option<[u8; IPC_MAX_DATA]> {
 	let reply = CapabilityRef {
@@ -39,7 +41,7 @@ fn wait_reply(slot: usize, expected: i64) -> Option<[u8; IPC_MAX_DATA]> {
 		generation: 1,
 	};
 	let mut data = [0; IPC_MAX_DATA];
-	for _ in 0..1024 {
+	for _ in 0..REPLY_POLLS {
 		serix_yield();
 		if try_recv(reply, &mut data) == expected {
 			return Some(data);
@@ -127,6 +129,86 @@ fn purge_dir(parent: CapabilityRef, path: &str, depth: usize) -> usize {
 	removed
 }
 
+/* One replacement per boot. Drain the dead server's queues before reload. */
+fn restart_policy(restarts: &mut usize) -> i64 {
+	if *restarts != 0 {
+		println!("[init] policy restart limit reached");
+		exit(1);
+	}
+	*restarts += 1;
+	for slot in [6, 7] {
+		let cap = CapabilityRef { slot, generation: 1 };
+		let mut data = [0; IPC_MAX_DATA];
+		let mut drained = 0;
+		while drained < REPLY_POLLS && try_recv(cap, &mut data) >= 0 {
+			drained += 1;
+		}
+		if drained == REPLY_POLLS {
+			println!("[init] policy queue did not drain");
+			exit(1);
+		}
+		println!("[init] policy slot={} drained={}", slot, drained);
+	}
+	println!("[init] restarting policyd count={}", *restarts);
+	start_policy(restarts, false)
+}
+
+/* Require a fresh, nonempty policy before returning the supervised PID. */
+fn start_policy(restarts: &mut usize, inject: bool) -> i64 {
+	let path = "/system/services/policyd";
+	let policy = if inject {
+		serix_spawn_args(path, &[path, "--exit-on-request"])
+	} else {
+		serix_spawn(path)
+	};
+	if policy < 0 || serix_policy_reload(ROOT_CAP, "/etc/serix/policy.toml") != 0 {
+		println!("[init] policy setup failed");
+		exit(1);
+	}
+	/* SYS_POLICY_RELOAD also sends MSG_RELOAD to policyd. Require a
+	 * successful reply with a nonempty rule set before starting the shell. */
+	let rules = wait_reply(7, 0x8000_0004)
+		.filter(|reply| reply[0] == 0)
+		.map(|reply| u16::from_le_bytes([reply[3], reply[4]]))
+		.unwrap_or(0);
+	if rules == 0 {
+		/* Only replace a confirmed dead server. Never race a slow peer. */
+		if inject {
+			assert_eq!(serix_wait_nohang(policy).0, 0);
+			println!("[init] stalled policy request timed out after {} polls", REPLY_POLLS);
+			let cap = CapabilityRef { slot: 6, generation: 1 };
+			let release = IpcMsg { id: 0xfeed, len: 1, ..Default::default() };
+			assert_eq!(send_ipc(cap, &release), 0);
+		}
+		let mut result = serix_wait_nohang(policy);
+		if inject {
+			for _ in 0..REPLY_POLLS {
+				if result.0 != 0 {
+					break;
+				}
+				serix_yield();
+				result = serix_wait_nohang(policy);
+			}
+		}
+		let (pid, status) = result;
+		if pid == policy && *restarts == 0 {
+			if inject {
+				assert_eq!(status >> 8, 42);
+				/* A stale failure reply must not satisfy the replacement request. */
+				let cap = CapabilityRef { slot: 7, generation: 1 };
+				let stale = IpcMsg { id: 0x8000_0004, len: 1, ..Default::default() };
+				assert_eq!(send_ipc(cap, &stale), 0);
+			}
+			println!("[init] policyd exited {} during reload", status >> 8);
+			return restart_policy(restarts);
+		}
+		println!("[init] policyd did not confirm policy");
+		exit(1);
+	}
+	println!("[init] policy applied ({} rules)", rules);
+	policy
+}
+
 /* main - Switch roots, apply policy and supervise the interactive shell. */
 extern "C" fn main(rsp: usize) -> ! {
 	unsafe { capture_args(rsp) };
@@ -147,22 +229,8 @@ extern "C" fn main(rsp: usize) -> ! {
 		println!("[init] cannot mount {}", root);
 		exit(1);
 	}
-	let policy = serix_spawn("/system/services/policyd");
-	if policy < 0 || serix_policy_reload(ROOT_CAP, "/etc/serix/policy.toml") != 0 {
-		println!("[init] policy setup failed");
-		exit(1);
-	}
-	/* SYS_POLICY_RELOAD also sends MSG_RELOAD to policyd. Require a
-	 * successful reply with a nonempty rule set before starting the shell. */
-	let rules = wait_reply(7, 0x8000_0004)
-		.filter(|reply| reply[0] == 0)
-		.map(|reply| u16::from_le_bytes([reply[3], reply[4]]))
-		.unwrap_or(0);
-	if rules == 0 {
-		println!("[init] policyd did not confirm policy");
-		exit(1);
-	}
-	println!("[init] policy applied ({} rules)", rules);
+	let mut restarts = 0;
+	let mut policy = start_policy(&mut restarts, option_env!("SERIX_TEST_POLICY_EXIT").is_some());
 	if !has_data || !data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0) {
 		println!("[init] no data disk, continuing");
 	} else {
@@ -299,7 +367,10 @@ extern "C" fn main(rsp: usize) -> ! {
 				println!("[init] ext4d lost or wait failed ({})", code);
 				exit(1);
 			}
-			println!("[init] policyd exited {}", code);
+			if pid == policy {
+				println!("[init] policyd exited {}", code);
+				policy = restart_policy(&mut restarts);
+			}
 		}
 	}
 }

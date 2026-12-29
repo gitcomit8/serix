@@ -466,7 +466,11 @@ unsafe fn syscall_file_read(cap_slot: usize, cap_gen: usize, path: &str, buf: &m
 
 ulib::entry!(main);
 
-extern "C" fn main(_: usize) -> ! {
+extern "C" fn main(rsp: usize) -> ! {
+	let fault = option_env!("SERIX_TEST_POLICY_EXIT").is_some() && {
+		unsafe { ulib::capture_args(rsp) };
+		ulib::arg(1) == Some(b"--exit-on-request")
+	};
 	/* Load config from file at startup */
 	let mut buf = [0u8; 4096];
 	let n = unsafe {
@@ -506,6 +510,16 @@ extern "C" fn main(_: usize) -> ! {
 			&mut req,
 		);
 
+		if fault {
+			/* Hold the request until init has exhausted its reply budget. */
+			let mut release = IpcMsg::default();
+			recv_ipc_blocking(
+				CapabilityRef { slot: POLICY_REQ_PORT, generation: 1 },
+				&mut release,
+			);
+			assert_eq!(release.id, 0xfeed);
+			ulib::exit(42);
+		}
 		let mut handler = Handler::new(&req);
 		handler.handle();
 		handler.reply.sender_id = ulib::getpid() as u64;
