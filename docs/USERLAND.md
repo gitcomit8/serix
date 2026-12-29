@@ -385,7 +385,7 @@ The descriptor mapping probe is built with `SERIX_TEST_GRANTS=1 make iso` and ru
 
 ### B10 — Syscall authorization and delegation
 
-`capability/src/dispatch.rs` classifies every supported number. Only exit, yield, getpid and getppid bypass the gate. Unknown numbers return -38. Protected calls begin with slot and generation. The gate validates membership, object class, expiry, revocation and rights before dispatch. Serial denial records contain task, number, authorization class, rights and error. Serix currently encodes EBADF as -9, EPERM as -2, ENOENT as -3 and ECHILD as -10.
+`capability/src/dispatch.rs` classifies every supported number. Exit, yield, getpid, getppid, clock ticks, sleep ticks and the private thread word bypass the gate. Unknown numbers return -38. Protected calls begin with slot and generation. The gate validates membership, object class, expiry, revocation and rights before dispatch. Serial denial records contain task, number, authorization class, rights and error. Serix currently encodes EBADF as -9, EPERM as -2, ENOENT as -3 and ECHILD as -10.
 
 | Process | Startup authority beyond stdio |
 |---|---|
@@ -541,3 +541,22 @@ stacks and explicitly selected descriptor capabilities. It checks that
 shared memory survives clone and join, that overlapping stacks and exec
 while shared are refused, and that a thread can outlive its parent task.
 The user address space is freed after its last owner exits.
+
+## Application portability on dev
+
+The default ISO retains the external shell. The [workspace shell](../rsh/README.md)
+also supports foreground pipeline interruption and stop/continue. See the
+[application plan](APPLICATIONS.md) for separate builds and private QEMU tests.
+
+`ulib::posix` provides Rust wrappers for openat, read, write, close, descriptor
+flags, explicit-grant fork and waitpid. Handles preserve generation checks.
+Errors use positive errno values, translating native missing-file and permission
+errors. Other codes retain their native magnitude, including ambiguous code 12.
+This subset has no C ABI, process-wide descriptor integers or implicit inheritance.
+
+Use `edit /tmp/demo.rs` for small source files. Type `a TEXT` to append a line,
+`d 1` to remove the first line, `p` to print numbered lines, `w` to write and
+`q` to quit. Use `q!` to discard edits. Input commands accept ASCII up to 512
+bytes. The file must be UTF-8 without NUL bytes and at most 8 KiB. Save uses
+truncate and write, so a failed save can leave partial contents. Keep a backup
+of important files. Use a writable persistent volume for changes across reboots.

@@ -49,7 +49,7 @@ The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define 
 | Interrupts | `idt`, `apic`, `hal` | IDT exceptions, xAPIC/x2APIC access, I/O APIC routing, LAPIC timer and acknowledged IPI mailboxes. |
 | Memory | `memory`, `loader`, `kernel/src/process.rs` | Boot frame reuse, fixed kernel heap, shared high-half mappings, user PML4 per static ELF, stack recycling and teardown. |
 | Scheduler | `task` | Local run queues, logical CPU IDs, WFQ, blocking and preemption, eager x87/SSE state. General task migration remains unvalidated. |
-| Syscalls | `kernel/src/syscall.rs`, `capability/src/dispatch.rs`, `ulib` | 35 Serix-native calls in v0.1.0, 36 in development, four unprotected process calls, all others gated by capability metadata. |
+| Syscalls | `kernel/src/syscall.rs`, `capability/src/dispatch.rs`, `ulib` | 35 Serix-native calls in v0.1.0, 48 in development. Seven calls operate without a capability. The other 41 validate authority. |
 | Security | `capability`, `kernel/src/les_bridge.rs`, `fs/src/policy.rs`, `policyd` | Per-task C-spaces, generation validation, rights checks, delegation, revocation and audit records. LES is Least-Elevated Security, a path-policy bridge. |
 | IPC | `ipc`, `ipc_types` | Bounded port queues, notification bitmasks, blocking receive and kernel-only send path. |
 | Storage | `drivers`, `fs`, `vfs`, `ext4d` | Multi-device VirtIO, GPT partitions, ext2 bootstrap, read-only ext4 payload and optional writable ext4 data. FAT32 implementation also exists. |
@@ -57,7 +57,10 @@ The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define 
 
 ## Address spaces and process lifecycle
 
-Each user task owns a lower-half page-table hierarchy with static ELF mappings, stack, and optional VMAs. The upper half is shared with the kernel. Kernel tasks execute using the permanent kernel root. The boot frame pool contains at most 65,536 4 KiB frames. At exit the kernel closes descriptors, stores the exit status and switches off the dying stack. Waiting or orphan reaping releases owned user frames and lower-half page tables, and returns process stacks to a mapped pool. This keeps physical-frame usage bounded by active processes and peak stack concurrency. General shared-frame accounting and returning idle stack frames to the physical pool are pending. See [memory layout](MEMORY_LAYOUT.md).
+Each user task owns a lower-half page-table hierarchy with static ELF mappings, stack, and optional VMAs. The upper half is shared with the kernel. Kernel tasks execute using the permanent kernel root. The boot frame pool contains at most 65,536 4 KiB frames. At exit the kernel closes descriptors, stores the exit status and switches off the dying stack. Waiting or orphan reaping releases owned user frames and lower-half page tables, and returns process stacks to a mapped pool. This keeps physical-frame usage bounded by active processes and peak stack concurrency. An explicitly shared fork image page carries one reference per address space.
+The allocator records only multiply owned leaves. Failed fork and final teardown
+release the same references. Ordinary fork still copies the lower half. Returning
+idle stack frames to the physical pool remains pending. See [memory layout](MEMORY_LAYOUT.md).
 
 The [reliability tests](ROADMAP.md#reliability-results-2026-12-29) exercise a kernel
 worker on two APs. The previous CPU saves the context and switches back to its idle

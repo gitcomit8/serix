@@ -6,9 +6,9 @@ The API is experimental and versioned with the kernel. Build programs against th
 
 ## Register convention
 
-`SYSCALL`: `RAX` number, `RDI`, `RSI`, `RDX`, `R10`, `R8` arguments 1–5. `RCX` and `R11` clobbered. Return value in `RAX` as signed negative error or nonnegative success. There are 36 defined numbers in the current development ABI. The kernel dispatcher does not accept a sixth argument; spawn and mount use fixed-size request blocks.
+`SYSCALL`: `RAX` number, `RDI`, `RSI`, `RDX`, `R10`, `R8` arguments 1–5. `RCX` and `R11` clobbered. Return value in `RAX` as signed negative error or nonnegative success. There are 48 defined numbers in the current development ABI. The kernel dispatcher does not accept a sixth argument; spawn and mount use fixed-size request blocks.
 
-Except for numbers 0–3, arguments 1 and 2 are the capability slot and generation. They identify authority in the calling task's C-space. An opaque file/directory token is `(generation << 32) | slot`, with the sign bit reserved for errors. `ulib::Handle` and `DirHandle` decode tokens and expose `cap()` for later calls. Standard streams occupy slots 0, 1 and 2 at generation 1. Slot 3 is task-specific; ordinary children hold root lookup, while service roles have different grants. Never invent generations for opened handles.
+Except for numbers 0–3, 7, 8 and 42, arguments 1 and 2 are the capability slot and generation. They identify authority in the calling task's C-space. An opaque file/directory token is `(generation << 32) | slot`, with the sign bit reserved for errors. `ulib::Handle` and `DirHandle` decode tokens and expose `cap()` for later calls. Standard streams occupy slots 0, 1 and 2 at generation 1. Slot 3 is task-specific; ordinary children hold root lookup, while service roles have different grants. Never invent generations for opened handles.
 
 The dispatcher first classifies the call, validates capability membership, generation, expiry, revocation, object identity and requested rights, and then dispatches. Unsupported numbers return -38. Negative errors follow the current constants in code, including `EBADF=-9`, `EPERM=-2`, `ENOENT=-3`, `ECHILD=-10`, `EFAULT=-14`, and `EINVAL=-22`. Some errno values differ from Linux and some internal codes alias; callers should rely on this ABI and wrapper behavior.
 
@@ -27,7 +27,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 6 | EXEC | SPAWN | 48-byte path/argv/envp request; replaces current image on success |
 | 7 | CLOCK_TICKS | — | raw monotonic BSP tick count |
 | 8 | SLEEP_TICKS | — | relative ticks in RDI; returns 0 after deadline |
-| 9 | FORK | SPAWN | grant array pointer, count (max 16), zero flags; child PID or 0 in child |
+| 9 | FORK | SPAWN | grant array pointer, count (max 16), optional shared image page address (zero for private fork), child PID or 0 in child |
 | 10 | OPEN | LOOKUP | path pointer, length; token |
 | 11 | CLOSE | live capability | close file slot, 0 |
 | 12 | READ | READ | buffer pointer, length; bytes read |
@@ -52,10 +52,13 @@ For protected calls the arguments listed below follow the two capability words. 
 | 34 | CREATE_NOTIFICATION_PORT | CONTROL | output pair pointer, mask; port ID |
 | 35 | NOTIFY | NOTIFY (port) | event bitmask; 0 |
 | 36 | GRANT | DELEGATE | child PID, reduced rights mask; child token |
-| 37 | SIGNAL | SIGNAL | child PID, 9 or 15; accepts termination request |
+| 37 | SIGNAL | SIGNAL | child PID and signal (9 kill, 15 terminate, 18 continue, 19 stop) |
 | 40 | RENAME | METADATA on directory | Same-directory rename to an unused name on a transactional data volume. Wrapper accepts old and new leaf names. |
 | 39 | FSYNC | WRITE | Wait for prior writes on a writable ext4 file, 0 on success or -5 on failure |
 | 38 | CLONE | SPAWN | 48-byte entry/argument/stack/grant request; returns child task ID |
+| 41 | FD_FLAGS | live inode descriptor | 0 to read, 1 plus flag value to set FD_CLOEXEC |
+| 42 | THREAD_WORD | — | 0 to read, 1 plus new value to swap. Returns the previous raw word. |
+| 43 | FOREGROUND | SIGNAL | pointer to direct child PIDs and count (0–16). Zero releases the console. |
 | 90 | MMAP | MMAP | flags, file offset, length; address (experimental) |
 | 91 | MUNMAP | MUNMAP | address in VMA; 0 (experimental) |
 | 92 | FILE_READ | READ | path pointer, length, output buffer (4096 bytes); policy file bytes |
@@ -63,6 +66,29 @@ For protected calls the arguments listed below follow the two capability words. 
 | 94 | MOUNT | PLATFORM_ADMIN | MountRequest pointer, 40-byte size; 0 |
 | 95 | UMOUNT | PLATFORM_ADMIN | mount path pointer, length; 0 |
 | 96 | POWER | POWER | 0 shutdown, 1 reboot; error if unsupported |
+
+## Process portability
+
+- `serix_fd_flags` operates on one validated slot and generation. Only values 0 and
+  1 are valid. Explicit fork grants preserve the flag. Duplicates start clear.
+  Successful exec closes marked descriptors through normal close after image
+  preparation, releasing pipe endpoints and rotating generations. A failed exec
+  leaves the descriptor table and thread word intact.
+- `serix_thread_word` and `serix_replace_thread_word` expose one opaque machine
+  word per task. It starts at zero on spawn, fork, clone and successful exec.
+  No address is dereferenced. All bit patterns are valid, including a set sign bit.
+  Compiler-managed ELF TLS remains unsupported.
+- `serix_fork_shared` accepts one 4 KiB aligned, writable, non-executable user
+  image page below the mmap arena. Use a static `SharedPage` with atomic accesses.
+  Ordinary fork copies the page. Selected sharing retains a frame reference per
+  address space until teardown or rollback. This does not enable shared file VMAs.
+- `serix_foreground` accepts a bounded array of 64-bit direct child IDs. During an
+  owning parent's blocking wait for a member, Ctrl-C requests exit status 130
+  across the group. Pipe peers observe the interrupt on syscall return. Empty
+  assignment, owner exit or successful owner exec returns console access.
+  Stop and continue apply to local runnable or timer-sleeping children. Stop takes
+  effect at a user-return boundary or while asleep. Resume preserves sleep deadlines.
+  Catchable signals and general cancellation of blocked IPC remain open.
 
 ## Spawn, wait and file operations
 

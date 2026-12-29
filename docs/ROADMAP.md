@@ -199,18 +199,38 @@ and dynamic linking as ports require them. Define close-on-exec and authority de
 before exposing process cloning. Implement a POSIX library over native capabilities and
 port a shell, editor, build tools and their tests.
 
-- [ ] **4.1** List daily applications and document browser memory, graphics and IPC needs.
-- [ ] **4.2** Test descriptor inheritance and close-on-exec across fork and exec.
-- [ ] **4.3** Check that cloning cannot expand grants and failed exec preserves parent handles.
-- [ ] **4.4** Verify terminal ownership and signal delivery by interrupting a foreground pipeline.
-- [ ] **4.5** Suspend a job, run another command and resume the first job.
-- [ ] **4.6** Run two threads with distinct thread-local values and join both.
-- [ ] **4.7** Share a mapping and verify one process can exit while the other keeps using it.
+- [x] **4.1** List daily applications and document browser memory, graphics and IPC needs.
+- [x] **4.2** Test descriptor inheritance and close-on-exec across fork and exec.
+- [x] **4.3** Check that cloning cannot expand grants and failed exec preserves parent handles.
+- [x] **4.4** Verify terminal ownership and signal delivery by interrupting a foreground pipeline.
+- [x] **4.5** Suspend a job, run another command and resume the first job.
+- [x] **4.6** Run two threads with distinct thread-local values and join both.
+- [x] **4.7** Share a mapping and verify one process can exit while the other keeps using it.
 - [ ] **4.8** Load a shared library and report a missing dependency cleanly when a port needs it.
-- [ ] **4.9** Run POSIX file and process tests through the capability-backed library.
-- [ ] **4.10** Port a shell and run its pipeline and redirection tests.
-- [ ] **4.11** Port an editor and reopen a saved source file.
+- [x] **4.9** Run POSIX file and process tests through the capability-backed library.
+- [x] **4.10** Port a shell and run its pipeline and redirection tests.
+- [x] **4.11** Port an editor and reopen a saved source file.
 - [ ] **4.12** Port build tools and run a sample project’s test suite.
+
+### Development results on 2026-12-29
+
+Ten checks passed for the native application profile on dev based on `8c9127e`.
+The full milestone remains open. See [application requirements and reproduction
+commands](APPLICATIONS.md) for the proposed workload and next steps.
+
+- QEMU 11.0.3, Q35/TCG, CPU max, 4 GiB, one and four vCPUs. The portability
+  suite ran twice through process teardown per configuration. It checked denied
+  grants, failed and successful exec, descriptor reuse, thread joins and fork isolation.
+- Thread storage is one word per task. Explicit sharing covers one aligned 4 KiB
+  image page across fork. The POSIX checks cover a Rust file and process subset.
+  ELF TLS, general shared mappings and a C library remain open.
+- The shell and editor checks use native applications. Workspace rsh passed stop,
+  continue, pipeline interruption and redirection with PS/2 and USB input.
+  The default ISO still uses external rsh. Both images booted to a prompt.
+  The 8 KiB line editor reopened saved source. Saves truncate in place.
+- The userland matrix covered recovery and 50 launches per CPU configuration.
+  After final stop and terminal cleanup changes, targeted process, shell, USB,
+  UEFI boot and descriptor inheritance tests passed. No physical laptop was tested.
 
 **Pass when** a user can interrupt a foreground pipeline, resume a job, edit source and
 build a real project entirely in Serix. Failed launches must preserve parent handles,
