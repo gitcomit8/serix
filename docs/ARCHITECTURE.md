@@ -35,7 +35,9 @@ flowchart TB
 
 ## Boot and services
 
-Limine delivers the kernel, framebuffer, memory map, HHDM offset, MP information and the 96 MiB GPT system module. The kernel exposes `/dev/live`, validates the ext2 bootstrap marker and launches `/system/services/init`. Init starts `ext4d`, waits for its reply, mounts `/dev/live2` read-only at `/`, starts `policyd`, applies `/etc/serix/policy.toml`, optionally mounts a separate ext4 data partition at `/mnt`, and supervises `/usr/bin/rsh`. Init restarts rsh after exit or a user exception. Bootstrap failure takes a bounded retry path to Ring 0 `kshell`. A daemon failure during startup or loss of ext4d at runtime is diagnosed and init exits into recovery. General daemon restart and service dependency recovery remain future work.
+Limine delivers the kernel, framebuffer, memory map, HHDM offset, MP information and the 96 MiB GPT system module. The kernel exposes `/dev/live`, validates the ext2 bootstrap marker and launches `/system/services/init`. Init starts `ext4d`, waits for its reply, mounts `/dev/live2` read-only at `/`, starts `policyd`, applies `/etc/serix/policy.toml`, optionally mounts a separate ext4 data partition at `/mnt`, and supervises `/usr/bin/rsh`. Init restarts rsh after exit or a user exception. Bootstrap failure takes a bounded retry path to Ring 0 `kshell`. Init replaces a confirmed dead policyd once per boot. It drains both policy queues
+and requires a fresh successful reload. A second failure, an unresponsive live peer
+during startup or loss of ext4d leads to recovery.
 
 The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define the exact sequence, disk layout, and acceptance evidence.
 
@@ -43,7 +45,7 @@ The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define 
 
 | Subsystem | Source | Current contract |
 |---|---|---|
-| Hardware discovery | `acpi`, `drivers/src/pci.rs` | Decode ACPI MADT/FADT/DMAR, enumerate PCI and inspect BAR/MSI-X metadata. NVMe inventory exists. The xHCI driver initializes controllers and directly attached USB 2.x HID boot keyboards with polled transfer events. |
+| Hardware discovery | `acpi`, `drivers/src/pci.rs` | Decode ACPI MADT/FADT/DMAR, enumerate PCI and inspect BAR/MSI-X metadata. Polled NVMe supports 512-byte and 4 KiB LBAs. The xHCI driver initializes controllers and directly attached USB 2.x HID boot keyboards with polled transfer events. |
 | Interrupts | `idt`, `apic`, `hal` | IDT exceptions, xAPIC/x2APIC access, I/O APIC routing, LAPIC timer and acknowledged IPI mailboxes. |
 | Memory | `memory`, `loader`, `kernel/src/process.rs` | Boot frame reuse, fixed kernel heap, shared high-half mappings, user PML4 per static ELF, stack recycling and teardown. |
 | Scheduler | `task` | Local run queues, logical CPU IDs, WFQ, blocking and preemption, eager x87/SSE state. General task migration remains unvalidated. |
@@ -57,7 +59,20 @@ The [boot process](BOOT_PROCESS.md) and [userland contract](USERLAND.md) define 
 
 Each user task owns a lower-half page-table hierarchy with static ELF mappings, stack, and optional VMAs. The upper half is shared with the kernel. Kernel tasks execute using the permanent kernel root. The boot frame pool contains at most 65,536 4 KiB frames. At exit the kernel closes descriptors, stores the exit status and switches off the dying stack. Waiting or orphan reaping releases owned user frames and lower-half page tables, and returns process stacks to a mapped pool. This keeps physical-frame usage bounded by active processes and peak stack concurrency. General shared-frame accounting and returning idle stack frames to the physical pool are pending. See [memory layout](MEMORY_LAYOUT.md).
 
-The scheduler uses `CURRENT_TASKS` and a run queue per logical CPU, with a configured maximum of 16. The boot path creates a placeholder and queues init on the BSP. AP callbacks initialize their own data and idle loops. Current QEMU acceptance covers one and four CPUs, with v0.0.9 laptop boot reported separately. Context switch saves callee-saved GPRs, stack, return address, CR3 and 512-byte FXSAVE state. The switch hook updates the kernel stack used by TSS and syscall entry. Full RFLAGS and generalized migration semantics are future work.
+The [reliability tests](ROADMAP.md#reliability-results-2026-12-29) exercise a kernel
+worker on two APs. The previous CPU saves the context and switches back to its idle
+stack before another CPU may resume the worker. Normal user workloads remain local.
+Each CPU accounts its own timer quantum. The BSP supplies monotonic user ticks.
+
+The final owner of a cloned image releases the lower half after switch-away. The
+test build requires remote flush acknowledgements before returning those frames.
+Reaping drops dynamic ports owned by the task and preserves bootstrap service ports.
+Serial samples report reserved stack space, cached stacks, file descriptors, free
+frames and outstanding NVMe and VirtIO block commands. A timed-out NVMe read may
+resume on a fresh read after a matching successful completion. Other uncertain
+commands retain their DMA buffers.
+
+The scheduler uses `CURRENT_TASKS` and a run queue per logical CPU, with a configured maximum of 16. The boot path creates a placeholder and queues init on the BSP. Each AP loads a local GDT and TSS, loads the shared IDT and initializes its own run queue. Current QEMU acceptance covers one and four CPUs, with v0.0.9 laptop boot reported separately. Context switch saves callee-saved GPRs, stack, return address, CR3 and 512-byte FXSAVE state. The switch hook updates the kernel stack used by TSS and syscall entry. Full RFLAGS and generalized migration semantics are future work.
 
 ## Security and native ABI
 

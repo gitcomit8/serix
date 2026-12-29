@@ -6,8 +6,11 @@ the resulting image with the working tree intact. A general-purpose desktop also
 browser, accessible applications, a wider hardware range and maintained security updates.
 
 The current release is **v0.1.0 Live Userspace CLI**. The eight milestones below describe
-development goals. Each has an acceptance test. Record the tested revision, environment,
-commands, results and known failures before marking a milestone complete.
+development goals. Each numbered checkbox is a smaller milestone with an observable result.
+Checked items apply only to the recorded environment. Open items need evidence for the
+full check, even where parts already work. Each phase ends with an acceptance test.
+Record the tested revision, environment, commands, results and known failures before
+marking a milestone complete.
 
 ## Where to start
 
@@ -15,7 +18,6 @@ The development branch supports fork, exec, shared-address-space clone and join,
 timer-based sleep. Init starts services under `/system/services` and supervises the external
 rsh shell. On a compatible named data volume, init provisions persistent home directories
 and clears temporary files on startup. See the [filesystem hierarchy](FHS.md).
-
 
 **Milestone 1 passed for the QEMU storage profile on 2026-12-28.**
 Fresh transactional data images are the supported crash-safe write profile.
@@ -34,10 +36,14 @@ Linux-created ext4 fixtures exercise indexed lookup, paged listing and
 [bounded JBD2 replay](../ext4d/README.md#recovery-on-the-optional-data-partition).
 Journaled data mounts read-only after recovery. Journal-free data remains writable.
 
-- Test timeout isolation, failed flushes and retries. Expose durable synchronization to applications.
-- Add crash-safe metadata writes, deep extent truncation and broader malformed-image tests.
-  Exercise creates, links, renames, unlinks and directory updates under low space.
-- Provide backup, restore and offline repair tools. Keep all destructive tests on private copies.
+- [x] **1.1** Keep the second NVMe controller usable through timeouts, retries and failed flushes.
+- [x] **1.2** Verify that application FSYNC preserves written bytes across reboot.
+- [x] **1.3** Compare interrupted metadata transactions with clean runs and repeat recovery.
+- [x] **1.4** Check directory and file operations with only three filesystem blocks free.
+- [x] **1.5** Truncate a deep extent tree and reject corrupt trees without writing.
+- [x] **1.6** Reject malformed redo records twice with the image unchanged.
+- [x] **1.7** Restore a backup and repair a damaged copy while preserving the original.
+- [x] **1.8** Replay Linux journals at 1, 2 and 4 KiB and mount recovered data read-only.
 
 **Pass when** each injected interruption recovers to a permitted transaction boundary,
 the second disk stays usable, and Linux tools confirm contents and consistency on
@@ -84,10 +90,24 @@ semantics. Rename supports an unused destination within one directory. See
 
 ## 2. Qualify one laptop
 
+The Galaxy Book5 is the reference candidate. Ayaan may test the current system first.
+Both paths still need an exact model and hardware inventory.
+
 Select one model and record its firmware, storage, GPU and input devices. Extend the
 existing xHCI boot keyboard path to cover hubs, pointer input and reconnection. Verify
 the display, battery reporting, shutdown and reboot. Add an installer, bootable fallback
 and rollback for failed upgrades. Preserve the read-only live image as a recovery path.
+
+- [ ] **2.1** Publish one laptop’s model, firmware settings and device inventory.
+- [ ] **2.2** Boot the live USB and record display output and keyboard input.
+- [ ] **2.3** Type through a USB hub, unplug the keyboard and resume typing after reconnect.
+- [ ] **2.4** Check pointer motion and clicks before and after reconnect.
+- [ ] **2.5** Compare battery readings on AC power and after unplugging.
+- [ ] **2.6** Verify shutdown and cold boot, then request a reboot from Serix.
+- [ ] **2.7** Install from USB to a spare disk and boot with the USB removed.
+- [ ] **2.8** Boot the fallback entry and confirm the live recovery image still works.
+- [ ] **2.9** Upgrade successfully and compare home file hashes before and after.
+- [ ] **2.10** Roll back a broken upgrade and verify the same hashes.
 
 **Pass when** a USB installation boots independently on that laptop, an upgrade succeeds,
 and a deliberately broken update can be rolled back without losing the user's files.
@@ -101,9 +121,75 @@ Publish the firmware settings and test results alongside the QEMU coverage.
   resources after failed launches, forced exits and daemon restarts.
 - Track free frames, handles, pending I/O and service restarts across sustained workloads.
 
+**Scope of checked items.** The checks below passed for the QEMU cases recorded here.
+The overnight workload depends on later build tools and remains deferred.
+
+- [x] **3.1** Record idle frame, stack, handle, pending I/O and restart counts and cleanup bounds.
+- [x] **3.2** Release shared frames only after the last owner exits in either exit order.
+- [x] **3.3** Repeat process creation and teardown and check stack mapping reuse.
+- [x] **3.4** Verify remote TLB invalidation completes before unmapped frames are reused.
+- [x] **3.5** Stress cross-CPU wakeups under preemption and check for missed wakeups.
+- [x] **3.6** Migrate a running workload and check process lookup during migration and exit.
+- [x] **3.7** Stall an IPC peer and verify blocked callers return within a documented limit.
+- [x] **3.8** Stall device requests and verify queue capacity returns after timeout.
+- [x] **3.9** Force launch failures and child exits and compare resource counts with baseline.
+- [x] **3.10** Restart a daemon mid-request and verify port cleanup and client recovery.
+- [ ] **3.11** Run the overnight workload below and publish peak and final counts.
+
 **Pass when** an overnight multicore run combines builds, filesystem traffic, memory
 pressure and service failures without hangs or data loss. After cleanup, resource counts
 must return to documented bounds and other users must still be able to launch programs.
+
+### Reliability results, 2026-12-29
+
+Tested on the `dev` working tree based on `aeaa8c8`, external rsh `327b168`, QEMU
+11.0.3 Q35/TCG, CPU max, 4 GiB RAM. The live ISO ran without a data disk for the
+process tests. These results do not qualify either physical machine.
+
+| After each of 50 foreground exits | 1 vCPU | 4 vCPUs |
+| --- | ---: | ---: |
+| Free frames | 63,495 | 63,492 |
+| Reserved kernel stack bytes | 6,356,992 | 6,369,280 |
+| Cached stack mappings | 1 | 1 |
+| Open file descriptors | 21 | 21 |
+| Outstanding disk commands | 0 | 0 |
+| Service restarts | 0 | 0 |
+
+- **3.1–3.3, 3.9.** Within each run allow at most four frames of variation, no growth
+  in stack reservations or descriptors, a stable cache and zero outstanding I/O.
+  Stack mappings remain allocated for reuse. Both clone exit orders passed. Overlapping
+  stacks failed twice with matching cleanup counts. Failed exec, shell replacement,
+  signal termination of sleeping and CPU-bound children and subsequent launches passed.
+- **3.4–3.6.** In the fault build all three peers acknowledged kicks and TLB flushes
+  before each of five private image releases. A kernel worker ran 64 slices alternating
+  between APs 1 and 2. Each slice required timer accounting and a successful BSP lookup.
+  Lookup failed after removal as expected. This exercises cooperative kernel handoff.
+  Migrating arbitrary user tasks and reclaiming concurrently mapped pages remain open.
+- **3.7, 3.10.** A live policyd withheld its reply for 1,024 yield-and-poll attempts.
+  Init then released the test daemon, observed exit 42, drained one stale reply, started
+  one replacement and confirmed fresh rules. Four subsequent commands passed. The limit
+  counts polls, not milliseconds. General blocking IPC and ext4d restart remain open.
+- **3.8.** All 14 NVMe cases passed. With both LBA sizes a delayed read kept its DMA
+  page until a matching success arrived. A fresh read then reused the queue and the
+  outstanding count returned to zero. Unconfirmed writes and flushes stay quarantined.
+  VirtIO timeout recovery remains separate.
+
+Early SMP runs exposed a triple fault on the first scheduler interrupt and a missed
+wakeup on handoff 19. Loading per-CPU descriptor tables and checking pending work with
+interrupts masked fixed these cases. A trial starting all AP timers at boot stalled
+before init. The passing test starts a timer on the worker CPU for each slice.
+Continuous scheduling on every AP remains unqualified.
+
+Reproduce from the repository root. Build the normal ISO last to restore the live payload.
+
+```sh
+SERIX_TEST_POLICY_EXIT=1 SERIX_TEST_SMP=1 make iso ISO=/tmp/serix-recovery.iso
+python3 scripts/userland-smoke.py --policy-recovery /tmp/serix-recovery.iso
+make iso
+scripts/boot-smoke.sh serix.iso boot-smoke.log 120
+python3 scripts/userland-smoke.py --reliability
+python3 scripts/nvme-smoke.py
+```
 
 ## 4. Make applications portable
 
@@ -112,6 +198,19 @@ Add terminal control, job control, signals, process replacement, threads, TLS, s
 and dynamic linking as ports require them. Define close-on-exec and authority delegation
 before exposing process cloning. Implement a POSIX library over native capabilities and
 port a shell, editor, build tools and their tests.
+
+- [ ] **4.1** List daily applications and document browser memory, graphics and IPC needs.
+- [ ] **4.2** Test descriptor inheritance and close-on-exec across fork and exec.
+- [ ] **4.3** Check that cloning cannot expand grants and failed exec preserves parent handles.
+- [ ] **4.4** Verify terminal ownership and signal delivery by interrupting a foreground pipeline.
+- [ ] **4.5** Suspend a job, run another command and resume the first job.
+- [ ] **4.6** Run two threads with distinct thread-local values and join both.
+- [ ] **4.7** Share a mapping and verify one process can exit while the other keeps using it.
+- [ ] **4.8** Load a shared library and report a missing dependency cleanly when a port needs it.
+- [ ] **4.9** Run POSIX file and process tests through the capability-backed library.
+- [ ] **4.10** Port a shell and run its pipeline and redirection tests.
+- [ ] **4.11** Port an editor and reopen a saved source file.
+- [ ] **4.12** Port build tools and run a sample project’s test suite.
 
 **Pass when** a user can interrupt a foreground pipeline, resume a job, edit source and
 build a real project entirely in Serix. Failed launches must preserve parent handles,
@@ -124,6 +223,21 @@ TLS, SSH and Git. Add Wi-Fi for the reference laptop. Define login, user identit
 private homes, network capabilities, credential storage and signed update verification.
 Connect signed updates to the rollback path from milestone 2.
 
+- [ ] **5.1** Send and receive an Ethernet frame on a test network.
+- [ ] **5.2** Grant socket access to one process and verify denial for another.
+- [ ] **5.3** Exchange UDP datagrams and obtain a DHCP lease.
+- [ ] **5.4** Resolve a hostname and handle a DNS timeout.
+- [ ] **5.5** Transfer a file over TCP and detect a dropped connection.
+- [ ] **5.6** Synchronize the clock and check the resulting time against the source.
+- [ ] **5.7** Complete a TLS handshake and reject an invalid certificate.
+- [ ] **5.8** Connect over SSH and reject a changed host key.
+- [ ] **5.9** Log in as two users and verify private home access in both directions.
+- [ ] **5.10** Store a credential and verify the other user cannot retrieve it.
+- [ ] **5.11** Clone with Git over HTTPS or SSH and retry after disconnecting.
+- [ ] **5.12** Join Wi-Fi on the reference laptop and reconnect after a link loss.
+- [ ] **5.13** Reject a modified signed update before installation.
+- [ ] **5.14** Install a valid signed update and exercise the phase 2 rollback path.
+
 **Pass when** two unprivileged users can log in, clone over HTTPS or SSH and keep their
 private files and credentials separate. Reject a tampered update, install a valid update
 and recover from a dropped network connection.
@@ -133,6 +247,16 @@ and recover from a dropped network connection.
 Port the compiler, linker, debugger, package manager and Rust toolchain required by the
 workspace. Package the bootloader and filesystem tools used to construct the installation
 image. Pin dependencies, document the bootstrap chain and preserve a known-good boot entry.
+
+- [ ] **6.1** Document the bootstrap chain and pin tool versions and dependencies.
+- [ ] **6.2** Compile, link and run a small native program inside Serix.
+- [ ] **6.3** Stop at a debugger breakpoint and inspect a local variable.
+- [ ] **6.4** Install and remove a test package with its dependencies.
+- [ ] **6.5** Build and test a Rust crate using the guest toolchain.
+- [ ] **6.6** Package bootloader and filesystem tools and create a bootable test image.
+- [ ] **6.7** Build the workspace and installation image from a clean guest checkout.
+- [ ] **6.8** Boot the new image, run regressions and verify the known-good entry still boots.
+- [ ] **6.9** Repeat the clean build and explain differences in image hashes.
 
 **Pass when** Serix can clone a clean checkout, build the complete system inside the guest,
 boot that build and run its regression suite. Compare repeated clean builds and account
@@ -144,6 +268,18 @@ Build accelerated graphics, shared display buffers, a compositor, window managem
 fonts, text input, clipboard, audio and suspend/resume. Port a terminal, file manager
 and browser. Test application isolation and recovery from a compositor failure.
 
+- [ ] **7.1** Render an accelerated test scene and record frame times.
+- [ ] **7.2** Display two clients’ shared buffers and deny cross-client buffer access.
+- [ ] **7.3** Move, resize and focus windows without routing input to the wrong client.
+- [ ] **7.4** Render fonts and type editable text in a terminal.
+- [ ] **7.5** Copy and paste between applications and check clipboard access controls.
+- [ ] **7.6** Open, rename and reopen a file through the file manager.
+- [ ] **7.7** Play audio during a build and record interruptions.
+- [ ] **7.8** Load a page in the browser and verify a downloaded file.
+- [ ] **7.9** Restart the compositor and check client recovery and isolation.
+- [ ] **7.10** Repeat suspend and resume with input, network and saved files checked each time.
+- [ ] **7.11** Record the full laptop workday described below.
+
 **Pass when** the reference laptop completes a workday of browsing, editing, builds,
 audio and repeated sleep/wake cycles with working input, network and saved files.
 
@@ -153,6 +289,14 @@ Expand the tested device and application matrix. Add accessibility, localization
 security maintenance and upgrade support across releases. Prioritize Linux compatibility
 by measuring which applications need binary support, then test each supported interface
 against its documented behavior and Serix capability rules.
+
+- [ ] **8.1** Publish a hardware matrix with tested revisions and known failures.
+- [ ] **8.2** Publish application results and identify gaps requiring Linux binaries.
+- [ ] **8.3** Test each selected Linux interface for documented behavior and capability denial.
+- [ ] **8.4** Complete a keyboard-only workflow and test assistive access to controls.
+- [ ] **8.5** Switch locales and verify text input, glyphs and formatting.
+- [ ] **8.6** Publish maintenance dates and a security update procedure for each release.
+- [ ] **8.7** Reproduce install, upgrade, rollback and security updates for each supported release.
 
 **Pass when** users can consult a published matrix of hardware, applications and known
 limitations. Every supported release needs reproducible installation, upgrade, rollback
