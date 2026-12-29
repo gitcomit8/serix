@@ -141,7 +141,9 @@ pub fn init(per_cpu_data_base: usize, cpu_id: u8) {
 	/* Each CPU initializes its own run queue slot */
 	PER_CPU_RUN_QUEUES.get().unwrap()[cpu_id as usize].call_once(|| Mutex::new(RunQueue::new()));
 	unsafe {
-		PER_CPU_DATA_BASE = per_cpu_data_base;
+		if cpu_id == 0 {
+			PER_CPU_DATA_BASE = per_cpu_data_base;
+		}
 		// Point PerCpuData.run_queue (offset 40) at the per-CPU Mutex<RunQueue>
 		let queues_arr = PER_CPU_RUN_QUEUES.get().unwrap();
 		let rq_ptr = &*queues_arr[cpu_id as usize].get().unwrap() as *const Mutex<RunQueue> as usize;
@@ -429,19 +431,34 @@ pub fn push_zombie(task: Arc<Mutex<TaskCB>>) {
  * find_task_by_id - Look up any live task by numeric ID
  * @id: TaskId value to find
  *
- * Searches the current task and the run queue on the current CPU.
+ * Search running tasks across CPUs, then local ready and sleeping tasks.
  * Does not search zombies.
  * Return: Some(Arc) if found, None otherwise.
  */
 pub fn find_task_by_id(id: u64) -> Option<Arc<Mutex<TaskCB>>> {
-	let cpu_id = current_cpu_id();
-	let rq = get_per_cpu_run_queue(cpu_id).lock();
-	if let Some(ref current) = rq.current {
-		if current.lock().id.0 == id {
-			return Some(Arc::clone(current));
+	if id == 0 {
+		return None;
+	}
+	for (cpu, slot) in CURRENT_TASKS.iter().enumerate() {
+		if slot.load(Ordering::Acquire) != id {
+			continue;
+		}
+		if let Some(queue) = global_or_none(cpu as u8) {
+			let rq = queue.lock();
+			if slot.load(Ordering::Acquire) == id {
+				/* Between reschedule_current and pick_next_task the outgoing
+				 * task can already be queued while its CPU slot still names it. */
+				if let Some(current) = &rq.current {
+					return Some(current.clone());
+				}
+				if let Some(task) = rq.queue.iter().find(|t| t.lock().id.0 == id) {
+					return Some(task.clone());
+				}
+			}
 		}
 	}
-	for task in rq.queue.iter() {
+	let rq = get_per_cpu_run_queue(current_cpu_id()).lock();
+	for task in rq.current.iter().chain(&rq.queue).chain(rq.sleepers.iter().map(|s| &s.1)) {
 		if task.lock().id.0 == id {
 			return Some(Arc::clone(task));
 		}

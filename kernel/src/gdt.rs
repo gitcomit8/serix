@@ -14,8 +14,10 @@ use x86_64::structures::gdt::{Descriptor, GlobalDescriptorTable, SegmentSelector
 use x86_64::structures::tss::TaskStateSegment;
 
 /* Global GDT and TSS instances */
-static GDT: Once<(GlobalDescriptorTable, Selectors)> = Once::new();
-static TSS: Once<Mutex<TaskStateSegment>> = Once::new();
+type CpuTable = Once<(GlobalDescriptorTable, Selectors)>;
+static GDT: [CpuTable; task::MAX_CPUS] = [const { Once::new() }; task::MAX_CPUS];
+static TSS: [Once<Mutex<TaskStateSegment>>; task::MAX_CPUS] =
+	[const { Once::new() }; task::MAX_CPUS];
 
 pub struct Selectors {
 	pub kernel_code: SegmentSelector,
@@ -28,18 +30,19 @@ pub struct Selectors {
 /*
  * init - Initialize GDT and TSS
  */
-pub fn init() {
+pub fn init(cpu: usize) {
 	// 1. Initialize TSS
-	let tss = TSS.call_once(|| {
+	let tss = TSS[cpu].call_once(|| {
 		let mut tss = TaskStateSegment::new();
 		// Set up Interrupt Stack Table (IST) for Double Faults
 		// (Allocating a small static stack for safety)
 		tss.interrupt_stack_table[0] = {
 			const STACK_SIZE: usize = 4096 * 5;
-			static mut STACK: [u8; STACK_SIZE] = [0; STACK_SIZE];
+			static mut STACK: [[u8; STACK_SIZE]; task::MAX_CPUS] =
+				[[0; STACK_SIZE]; task::MAX_CPUS];
 
 			// FIX: Use addr_of! to get pointer without creating a reference
-			let stack_start = VirtAddr::from_ptr(unsafe { core::ptr::addr_of!(STACK) });
+			let stack_start = VirtAddr::from_ptr(unsafe { core::ptr::addr_of!(STACK[cpu]) });
 			let stack_end = stack_start + STACK_SIZE as u64;
 			stack_end
 		};
@@ -47,7 +50,7 @@ pub fn init() {
 	});
 
 	// 2. Initialize GDT
-	let (gdt, selectors) = GDT.call_once(|| {
+	let (gdt, selectors) = GDT[cpu].call_once(|| {
 		let mut gdt = GlobalDescriptorTable::new();
 
 		// Index 1: Kernel Code
@@ -107,7 +110,7 @@ pub fn init() {
 }
 
 pub fn descriptors() -> &'static Selectors {
-	&GDT.get().expect("GDT not initialized").1
+	&GDT[0].get().expect("GDT not initialized").1
 }
 
 /*
@@ -117,7 +120,7 @@ pub fn descriptors() -> &'static Selectors {
  * save state when an interrupt occurs in User Mode.
  */
 pub fn set_kernel_stack(stack_top: VirtAddr) {
-	if let Some(tss_mutex) = TSS.get() {
+	if let Some(tss_mutex) = TSS[task::scheduler::current_cpu_id() as usize].get() {
 		let mut tss = tss_mutex.lock();
 		tss.privilege_stack_table[0] = stack_top;
 	}

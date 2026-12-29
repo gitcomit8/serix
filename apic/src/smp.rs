@@ -6,7 +6,7 @@
  * own per-CPU data, GDT, IDT, and scheduler context.
  */
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use hal::serial_println;
 
 static DELAY_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -26,7 +26,7 @@ unsafe fn spin_loop_delay(iterations: usize) {
  *
  * Tracks which APs have been woken and are ready to run.
  */
-pub static mut AP_READY: [bool; 16] = [false; 16];
+static AP_READY: [AtomicBool; 16] = [const { AtomicBool::new(false) }; 16];
 pub static mut AP_COUNT: usize = 0;
 pub static mut BSP_ID: u32 = 0;
 
@@ -47,15 +47,15 @@ pub unsafe fn set_bsp_id(id: u32) {
 /*
  * set_ap_ready - Mark an AP as ready
  */
-pub unsafe fn set_ap_ready(id: u8) {
-	AP_READY[id as usize] = true;
+pub fn set_ap_ready(id: u8) {
+	AP_READY[id as usize].store(true, Ordering::Release);
 }
 
 /*
  * ap_ready - Check if an AP is ready
  */
 pub fn ap_ready(id: u8) -> bool {
-	unsafe { AP_READY[id as usize] }
+	AP_READY[id as usize].load(Ordering::Acquire)
 }
 
 /*

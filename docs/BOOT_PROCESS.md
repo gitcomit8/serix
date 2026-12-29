@@ -57,7 +57,7 @@ The kernel recovery shell is not used on a successful normal boot. It remains a 
 
 ## AP startup and timer
 
-APs enter through Limine MP callbacks in `kernel/src/init/cpu.rs`. Each checks the selected APIC mode, enables SSE, masks its local timer, waits for BSP readiness, initializes per-CPU data and a kernel stack, initializes its scheduler slot, registers readiness and unmasks the timer. The BSP configures logical IDs and acknowledges online CPUs through `apic::ipi`. The configured limit is 16 CPU slots. The supported QEMU acceptance uses one and four CPUs. General scheduling migration is future work.
+APs enter through Limine MP callbacks in `kernel/src/init/cpu.rs`. Each checks the selected APIC mode, enables SSE, masks its local timer, waits for BSP readiness, loads its own GDT and TSS, initializes its per-CPU data, stack and scheduler slot, loads the shared IDT, enables interrupts, unmasks its timer and publishes readiness. The BSP configures logical IDs and acknowledges online CPUs through `apic::ipi`. The configured limit is 16 CPU slots. The supported QEMU acceptance uses one and four CPUs. General scheduling migration is future work.
 
 ## Debugging and acceptance
 

@@ -12,15 +12,6 @@ use core::sync::atomic::{AtomicBool, Ordering};
 pub static AP_READY_PTR: AtomicBool = AtomicBool::new(false);
 
 /*
- * set_ap_ready - Mark a specific AP as initialized
- * @id: LAPIC ID of the AP
- */
-pub fn set_ap_ready(id: u8) {
-	/* Currently unused — APs self-report via the callback */
-	let _ = id;
-}
-
-/*
  * bsp_signal_aps - Signal all APs that init is complete
  *
  * Called by the BSP after all kernel subsystems are initialized.

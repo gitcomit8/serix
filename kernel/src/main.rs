@@ -109,7 +109,7 @@ pub extern "C" fn _start() -> ! {
 	serial_println!("Serix Kernel v{} Starting...", VERSION);
 
 	/* Initialize Global Descriptor Table */
-	gdt::init();
+	gdt::init(0);
 	task::register_switch_hook(|kstack| {
 		gdt::set_kernel_stack(kstack);
 		gdt::set_syscall_stack(kstack);

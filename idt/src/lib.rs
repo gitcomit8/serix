@@ -201,10 +201,15 @@ extern "x86-interrupt" fn stack_segment_fault_handler(stack: InterruptStackFrame
  * Loads the IDT into the CPU and marks it as loaded.
  */
 pub fn init_idt() {
+	load_current_cpu();
 	unsafe {
-		(*IDT.idt.get()).load();
 		*IDT.loaded.get() = true;
 	}
+}
+
+/* Load the BSP-configured table without rewriting its shared initialization flag. */
+pub fn load_current_cpu() {
+	unsafe { (*IDT.idt.get()).load() };
 }
 
 /*
