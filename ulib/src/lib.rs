@@ -40,6 +40,7 @@ const SYS_GRANT: usize = 36;
 const SYS_SIGNAL: usize = 37;
 const SYS_CLONE: usize = 38;
 const SYS_FD_FLAGS: usize = 41;
+const SYS_THREAD_WORD: usize = 42;
 const SYS_GETDENTS: usize = 18;
 
 const SYS_MKDIR: usize = 20;
@@ -776,6 +777,15 @@ impl InheritFile {
 			rights: rights as u64,
 		}
 	}
+}
+
+/* Thread-specific storage for a runtime value or a user-owned TLS block. */
+pub fn serix_thread_word() -> usize {
+	unsafe { syscall1(SYS_THREAD_WORD, 0) }
+}
+
+pub fn serix_replace_thread_word(value: usize) -> usize {
+	unsafe { syscall2(SYS_THREAD_WORD, 1, value) }
 }
 
 /* Query or change FD_CLOEXEC on this descriptor alone. */

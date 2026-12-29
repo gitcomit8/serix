@@ -691,6 +691,17 @@ extern "C" fn syscall_dispatcher(
 			0
 		}
 
+		/* One opaque word per task. The kernel never interprets it as a pointer. */
+		SYS_THREAD_WORD => {
+			let current = task::scheduler::current_task_arc().expect("thread without task");
+			let mut task = current.lock();
+			match arg1 {
+				0 => task.thread_word,
+				1 => core::mem::replace(&mut task.thread_word, arg2),
+				_ => ERRNO_EINVAL,
+			}
+		}
+
 		SYS_GETPID => task::scheduler::current_task_id(),
 
 		SYS_GETPPID => {

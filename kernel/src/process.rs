@@ -578,6 +578,7 @@ pub fn commit_exec(image: (PhysFrame, VirtAddr, VirtAddr)) -> ! {
 	let (old, ctx, pid) = {
 		let mut task = current.lock();
 		let new = Arc::new(task::UserAddressSpace::new(root, task.id.0, USER_STACK_TOP - USER_STACK_SIZE..USER_STACK_TOP));
+		task.thread_word = 0;
 		let old = task.address_space.replace(new).expect("exec user address space");
 		task.ustack = Some(stack);
 		task.context = initial_context(root, entry, stack, task.kstack);
@@ -715,6 +716,7 @@ pub fn spawn_inode(
 		parent_id,
 		exit_status: None,
 		pending_signal: None,
+		thread_word: 0,
 		address_space: Some(Arc::new(task::UserAddressSpace::new(pml4_frame, child_id, USER_STACK_TOP - USER_STACK_SIZE..USER_STACK_TOP))),
 		children: alloc::vec::Vec::new(),
 		waiting_for_child: false,

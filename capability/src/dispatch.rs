@@ -92,6 +92,7 @@ pub const SYS_RENAME: u64 = 40;
 pub const SYS_FSYNC: u64 = 39;
 pub const SYS_CLONE: u64 = 38;
 pub const SYS_FD_FLAGS: u64 = 41;
+pub const SYS_THREAD_WORD: u64 = 42;
 
 /* ------------------------------------------------------------------ */
 /*  Capability authorization metadata                                  */
@@ -116,7 +117,8 @@ pub enum SyscallAuthorization {
 pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 	use crate::Rights;
 	match nr {
-		SYS_EXIT | SYS_YIELD | SYS_GETPID | SYS_GETPPID | SYS_CLOCK_TICKS | SYS_SLEEP_TICKS => SyscallAuthorization::Unprotected,
+		SYS_EXIT | SYS_YIELD | SYS_GETPID | SYS_GETPPID | SYS_CLOCK_TICKS | SYS_SLEEP_TICKS
+		| SYS_THREAD_WORD => SyscallAuthorization::Unprotected,
 		SYS_SPAWN | SYS_EXEC | SYS_FORK | SYS_CLONE => SyscallAuthorization::Capability {
 			rights: Rights::SPAWN,
 		},
@@ -283,7 +285,7 @@ mod tests {
 		for nr in 0..=100 {
 			let descriptor = authorization_for(nr);
 			let Some(&(_, rights)) = expected.iter().find(|&&(n, _)| n == nr) else {
-				assert_eq!(descriptor, if nr < 4 || matches!(nr, 7 | 8) { Unprotected } else { Unknown });
+				assert_eq!(descriptor, if nr < 4 || matches!(nr, 7 | 8 | 42) { Unprotected } else { Unknown });
 				continue;
 			};
 			let inode = CapabilityType::Inode { ptr: 42 };

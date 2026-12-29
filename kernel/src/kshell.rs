@@ -687,6 +687,7 @@ pub fn spawn_kshell() -> Result<u64, &'static str> {
 		parent_id: 0,
 		exit_status: None,
 		pending_signal: None,
+		thread_word: 0,
 		address_space: None,
 		children: alloc::vec::Vec::new(),
 		waiting_for_child: false,
