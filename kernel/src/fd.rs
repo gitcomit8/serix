@@ -53,6 +53,11 @@ static FD_TABLE: Mutex<BTreeMap<(u64, u64), Arc<OpenFile>>> = Mutex::new(BTreeMa
 
 use capability::{CapabilityHandle, CapabilityType, Rights, global_cap_store};
 
+/* Count open descriptors across processes, including inherited duplicates. */
+pub fn open_count() -> usize {
+	FD_TABLE.lock().len()
+}
+
 fn token(slot: usize, generation: u32) -> u64 {
 	((generation as u64) << 32) | slot as u64
 }

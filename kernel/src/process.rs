@@ -63,7 +63,7 @@ pub fn reap_exited() {
 
 /* reclaim_process - Release the resources of a task that can never run again. */
 pub fn reclaim_process(task: &mut task::TaskCB) {
-	ipc::IPC_GLOBAL.remove_owned_ports(task.id.0);
+	let removed = ipc::IPC_GLOBAL.remove_owned_ports(task.id.0);
 	crate::fd::cleanup(task.id.0);
 	let mut space = task.cspace.lock();
 	let store = capability::global_cap_store().lock();
@@ -78,7 +78,7 @@ pub fn reclaim_process(task: &mut task::TaskCB) {
 	task.children.clear();
 	if let Some(space) = task.address_space.take() {
 		space.unregister_stack(task.id.0);
-		let root = Arc::try_unwrap(space).ok().map(|space| space.root);
+		let root = Arc::into_inner(space).map(|space| space.root);
 		let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
 		if let Some(root) = root {
 			unsafe { memory::destroy_user_page_table(root, &mut allocator.frame_alloc) };
@@ -87,7 +87,13 @@ pub fn reclaim_process(task: &mut task::TaskCB) {
 		drop(allocator);
 		unsafe { memory::kstack::recycle_kernel_stack(task.kstack, PROCESS_KSTACK_SIZE) };
 		task.kstack = VirtAddr::zero();
-		hal::serial_println!("[reap] pid={} free_frames={}", task.id.0, free);
+		let (reserved, cached) = memory::kstack::stack_usage();
+		let handles = crate::fd::open_count();
+		hal::serial_println!(
+			"[reap] pid={} free_frames={} stack_va={} cached={} fds={} io={} last={} ports_removed={}",
+			task.id.0, free, reserved, cached, handles, drivers::outstanding_commands(),
+			root.is_some() as u8, removed
+		);
 	}
 }
 

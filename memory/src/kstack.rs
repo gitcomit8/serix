@@ -89,6 +89,12 @@ impl KStackAllocator {
  * intact avoids invalidating translations on other processors. */
 static FREE_STACKS: Mutex<alloc::vec::Vec<(VirtAddr, usize)>> = Mutex::new(alloc::vec::Vec::new());
 
+/* Reserved VA bytes and cached mappings, sampled after task teardown. */
+pub fn stack_usage() -> (u64, usize) {
+	let reserved = KSTACK_ALLOC.lock().next_va - KSTACK_VA_START;
+	(reserved, FREE_STACKS.lock().len())
+}
+
 /* recycle_kernel_stack - Return a stack after its task has switched away. */
 pub unsafe fn recycle_kernel_stack(top: VirtAddr, size: usize) {
 	assert!(top.as_u64() >= KSTACK_VA_START + size as u64);
