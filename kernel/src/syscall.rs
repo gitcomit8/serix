@@ -1222,6 +1222,22 @@ extern "C" fn syscall_dispatcher(
 			token
 		}
 
+		SYS_FD_FLAGS => {
+			let Some(current) = task::scheduler::current_task_arc() else {
+				return ERRNO_EBADF;
+			};
+			let space = current.lock().cspace.clone();
+			let mut space = space.lock();
+			let reference = capability::CapabilityRef::from_syscall(arg1 as usize, arg2 as u32);
+			match arg3 {
+				0 => space.cloexec(arg1 as usize) as u64,
+				1 if arg4 <= 1 => {
+					if space.set_cloexec(reference, arg4 != 0) { 0 } else { ERRNO_EBADF }
+				}
+				_ => ERRNO_EINVAL,
+			}
+		}
+
 		SYS_CLOSE => {
 			/*
 			 * Close system call: cap_slot, cap_gen

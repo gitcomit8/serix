@@ -117,6 +117,22 @@ pub fn insert_inode(tid: u64, inode: Arc<dyn INode>, rights: Rights) -> u64 {
 	})
 }
 
+/* Run only after image preparation succeeds. Close through the normal path so
+ * pipe endpoints, capability records and generations follow ordinary close. */
+pub fn close_on_exec() {
+	let task = task::scheduler::current_task_arc().expect("exec without current task");
+	let (tid, space) = {
+		let task = task.lock();
+		(task.id.0, task.cspace.clone())
+	};
+	let count = space.lock().len();
+	for slot in 0..count {
+		if space.lock().cloexec(slot) {
+			assert!(close(tid, slot as u64));
+		}
+	}
+}
+
 pub fn close(tid: u64, slot: u64) -> bool {
 	let Some(task) = task::scheduler::current_task_arc() else {
 		return false;

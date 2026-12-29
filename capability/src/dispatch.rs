@@ -91,6 +91,7 @@ pub const SYS_SIGNAL: u64 = 37;
 pub const SYS_RENAME: u64 = 40;
 pub const SYS_FSYNC: u64 = 39;
 pub const SYS_CLONE: u64 = 38;
+pub const SYS_FD_FLAGS: u64 = 41;
 
 /* ------------------------------------------------------------------ */
 /*  Capability authorization metadata                                  */
@@ -126,7 +127,7 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 		SYS_OPEN | SYS_OPENDIR => SyscallAuthorization::Capability {
 			rights: Rights::LOOKUP,
 		},
-		SYS_CLOSE => SyscallAuthorization::Capability { rights: Rights(0) },
+		SYS_CLOSE | SYS_FD_FLAGS => SyscallAuthorization::Capability { rights: Rights(0) },
 		SYS_READ | SYS_GETDENTS | SYS_READDIR => SyscallAuthorization::Capability {
 			rights: Rights::READ,
 		},
@@ -268,6 +269,9 @@ mod tests {
 			(36, Rights::DELEGATE),
 			(37, Rights::SIGNAL),
 			(38, Rights::SPAWN),
+			(39, Rights::WRITE),
+			(40, Rights::METADATA),
+			(41, Rights(0)),
 			(90, Rights::MMAP),
 			(91, Rights::MUNMAP),
 			(92, Rights::READ),
@@ -306,7 +310,7 @@ mod tests {
 			for (index, (ty, mask, allowed)) in [
 				(kind, rights, true),
 				(wrong, rights, false),
-				(kind, Rights(0), nr == 11),
+				(kind, Rights(0), matches!(nr, 11 | 41)),
 			]
 			.into_iter()
 			.enumerate()

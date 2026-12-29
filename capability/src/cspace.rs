@@ -310,6 +310,19 @@ impl CapabilitySpace {
 		self.insert(cap_id, close_on_exec)
 	}
 
+	/* Change only the named live descriptor. Fork copies slot flags by value. */
+	pub fn set_cloexec(&mut self, reference: CapabilityRef, enabled: bool) -> bool {
+		if self.resolve(reference).is_err() {
+			return false;
+		}
+		self.slots[reference.slot()].close_on_exec = enabled;
+		true
+	}
+
+	pub fn cloexec(&self, index: usize) -> bool {
+		self.slots.get(index).is_some_and(|s| s.cap_id.is_some() && s.close_on_exec)
+	}
+
 	/*
 	 * close_on_exec — Close all slots marked close_on_exec
 	 *

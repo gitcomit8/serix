@@ -39,6 +39,7 @@ const SYS_OPEN_OUTPUT: usize = 25;
 const SYS_GRANT: usize = 36;
 const SYS_SIGNAL: usize = 37;
 const SYS_CLONE: usize = 38;
+const SYS_FD_FLAGS: usize = 41;
 const SYS_GETDENTS: usize = 18;
 
 const SYS_MKDIR: usize = 20;
@@ -774,6 +775,16 @@ impl InheritFile {
 			slot,
 			rights: rights as u64,
 		}
+	}
+}
+
+/* Query or change FD_CLOEXEC on this descriptor alone. */
+pub fn serix_fd_flags(cap: CapabilityRef, set: Option<bool>) -> isize {
+	unsafe {
+		syscall4(
+			SYS_FD_FLAGS, cap.slot, cap.generation as usize,
+			set.is_some() as usize, set.unwrap_or(false) as usize,
+		) as isize
 	}
 }
 

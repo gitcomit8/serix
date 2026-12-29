@@ -573,6 +573,7 @@ fn initial_context(pml4_frame: PhysFrame, entry: VirtAddr, stack: VirtAddr, ksta
 pub fn commit_exec(image: (PhysFrame, VirtAddr, VirtAddr)) -> ! {
 	use x86_64::registers::control::{Cr3, Cr3Flags};
 	let (root, entry, stack) = image;
+	crate::fd::close_on_exec();
 	let current = task::scheduler::current_task_arc().expect("exec current task");
 	let (old, ctx, pid) = {
 		let mut task = current.lock();
