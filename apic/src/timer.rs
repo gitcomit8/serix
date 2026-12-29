@@ -20,12 +20,12 @@ static mut TICKS: u64 = 0;
 /*
    TICK_COUNT - Monotonic tick counter incremented on every timer interrupt
 
-   Used to gate scheduling to once per TIME_SLICE_TICKS ticks
+   Each CPU accounts for its own scheduling quantum separately.
    Wrapping add is intentional - overflow is harmless here
 */
 static TICK_COUNT: AtomicU64 = AtomicU64::new(0);
 /* Native monotonic clock uses BSP interrupts only, regardless of CPU count. */
-static BSP_TICKS: AtomicU64 = AtomicU64::new(0);
+static LOCAL_TICKS: [AtomicU64; task::MAX_CPUS] = [const { AtomicU64::new(0) }; task::MAX_CPUS];
 
 /*
  * DIAGNOSTICS_PAUSE_SCHED - Suppresses task::schedule() in the timer handler.
@@ -78,11 +78,9 @@ extern "x86-interrupt" fn timer_interrupt(_stack_frame: InterruptStackFrame) {
 pub extern "x86-interrupt" fn timer_interrupt_handler(
 	stack_frame: InterruptStackFrame
 ) {
-	let ticks = TICK_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+	TICK_COUNT.fetch_add(1, Ordering::Relaxed);
 	let cpu = task::scheduler::current_cpu_id();
-	if cpu == 0 {
-		BSP_TICKS.fetch_add(1, Ordering::Relaxed);
-	}
+	let ticks = LOCAL_TICKS[cpu as usize].fetch_add(1, Ordering::Relaxed).wrapping_add(1);
 	let scheduling = !DIAGNOSTICS_PAUSE_SCHED.load(Ordering::Relaxed);
 	if scheduling {
 		task::scheduler::wake_sleepers(cpu, monotonic_ticks());
@@ -182,5 +180,5 @@ pub fn ticks() -> u64 {
 
 /* Raw monotonic BSP timer ticks; frequency is not calibrated. */
 pub fn monotonic_ticks() -> u64 {
-	BSP_TICKS.load(Ordering::Relaxed)
+	LOCAL_TICKS[0].load(Ordering::Relaxed)
 }

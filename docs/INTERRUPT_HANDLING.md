@@ -22,7 +22,7 @@ The IDT uses `extern "x86-interrupt"` handlers. `idt::register_interrupt_handler
 
 The keyboard handler drains validated i8042 data bytes under a controller lock and acknowledges APIC. The same driver polls as a fallback. ACPI MADT IRQ1 overrides select the I/O APIC pin, polarity and trigger mode, targeting the actual BSP APIC ID. USB keyboards use xHCI polled events. Both feed the input queue for standard input and recovery shell. The VirtIO driver assigns per-device vectors and reads the device ISR status to acknowledge the source. I/O also polls the used ring. The completion flag is shared, so concurrent independent disk completions remain a limitation. External interrupt handlers send EOI before returning; the timer must acknowledge before switching to another task, since its suspended handler can resume much later.
 
-The LAPIC timer uses vector 49, divider `0x3` (divide by 16), initial count 100,000, and periodic mode. About 625 Hz is an observed configuration estimate, not a calibrated invariant across hardware. `timer::ticks()` returns the atomic tick count. `TIME_SLICE_TICKS=10` gates calls to `task::schedule()`. Global scheduling pause suppresses context switches without stopping ticks.
+The LAPIC timer uses vector 49, divider `0x3` (divide by 16), initial count 100,000, and periodic mode. About 625 Hz is an observed configuration estimate, not a calibrated invariant across hardware. `timer::ticks()` returns the atomic tick count. `TIME_SLICE_TICKS=10` gates calls to `task::schedule()` independently on each CPU. Global scheduling pause suppresses context switches without stopping ticks.
 
 ## Boot and modern hardware
 
