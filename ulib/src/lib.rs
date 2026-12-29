@@ -6,6 +6,7 @@ pub mod fmt;
 pub mod heap;
 pub mod io;
 pub mod paths;
+pub mod posix;
 
 /*
  * Serix System Call Numbers
