@@ -61,7 +61,7 @@ class Fault:
         if ("controller quarantined" in serial) == success:
             raise AssertionError(self.log)
         expected = {
-            "late": (1, 0, 0),
+            "late": (2, 0, 0),
             "retry": (2 + (size == 4096), 1, 1),
             "exhausted": (2, 0, 0),
             "write": (int(size == 4096), 1, 0),
@@ -72,7 +72,7 @@ class Fault:
             raise AssertionError((self.log, expected, actual))
         if self.case == "late":
             match = re.search(r"timeout queue=1 op=2 cid=(\d+).*elapsed_us=Some\((\d+)\)", serial)
-            if not match or int(match[2]) < 2_000_000 or (
+            if "late read queue reused" not in serial or not match or int(match[2]) < 2_000_000 or (
                     f"late cid={match[1]} status=0 DMA verified" not in serial):
                 raise AssertionError(self.log)
 

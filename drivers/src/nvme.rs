@@ -45,6 +45,7 @@ const SMOKE: bool = option_env!("SERIX_NVME_TEST").is_some();
 enum CommandError {
 	Completed(u16),
 	Uncertain,
+	Timeout,
 }
 
 struct Queue {
@@ -105,6 +106,16 @@ impl Queue {
 		unsafe { write_volatile(self.doorbell.add(offset) as *mut u32, value as u32) };
 	}
 
+	/* Return a consumed completion slot to the controller. */
+	fn advance_completion(&mut self) {
+		self.head = (self.head + 1) % self.size;
+		if self.head == 0 {
+			self.phase = !self.phase;
+		}
+		unsafe { self.ring_cq(self.head) };
+		fence(Ordering::SeqCst);
+	}
+
 	#[allow(clippy::too_many_arguments)]
 	unsafe fn command(
 		&mut self,
@@ -163,12 +174,7 @@ impl Queue {
 				}
 				let sc = (raw & 0xFF) as u8;
 				let sct = ((raw >> 8) & 0x7) as u8;
-				self.head = (self.head + 1) % self.size;
-				if self.head == 0 {
-					self.phase = !self.phase;
-				}
-				unsafe { self.ring_cq(self.head) };
-				fence(Ordering::SeqCst);
+				self.advance_completion();
 				if done_cid != cid {
 					serial_println!(
 						"[NVMe] completion CID mismatch: got {} expected {}",
@@ -191,7 +197,7 @@ impl Queue {
 			"[NVMe] timeout queue={} op={} cid={} spins={} elapsed_us={:?}",
 			self.qid, opcode, cid, spins, deadline.as_ref().map(Deadline::elapsed_us)
 		);
-		Err(CommandError::Uncertain)
+		Err(CommandError::Timeout)
 	}
 }
 
@@ -204,6 +210,7 @@ pub struct NvmeController {
 	lba_size: u32,
 	nsze: u64,
 	failed: bool,
+	late_read: bool,
 }
 
 unsafe impl Send for NvmeController {}
@@ -299,6 +306,7 @@ impl NvmeController {
 			lba_size: 0,
 			nsze: 0,
 			failed: false,
+			late_read: false,
 		};
 		if controller.configure().is_none() {
 			/* Even failed probe commands may still own the queues and staging page. */
@@ -360,7 +368,7 @@ impl NvmeController {
 			match result {
 				Ok(()) => {}
 				Err(CommandError::Completed(_)) => continue,
-				Err(CommandError::Uncertain) => return None,
+				Err(CommandError::Uncertain | CommandError::Timeout) => return None,
 			}
 			let ns = unsafe { core::slice::from_raw_parts(identify.as_ptr(), 4096) };
 			let nsze = u64::from_le_bytes(ns[0..8].try_into().ok()?);
@@ -459,7 +467,33 @@ impl NvmeController {
 		}
 	}
 
+	/* Only a timed-out read can resume. A matching success proves the sole
+	 * outstanding command finished before the staging page is touched again. */
+	fn poll_late_read(&mut self) {
+		if !self.late_read {
+			return;
+		}
+		let q = &mut self.io;
+		let offset = q.head as usize * 16;
+		let ptr = unsafe { q.cq.as_ptr().add(offset) };
+		let word = unsafe { read_volatile(ptr.add(12).cast::<u32>()) };
+		if (word >> 16) & 1 != q.phase as u32 {
+			return;
+		}
+		fence(Ordering::SeqCst);
+		self.late_read = false;
+		if word as u16 != q.cid || unsafe { read_volatile(ptr.add(10).cast::<u16>()) } != q.qid {
+			return;
+		}
+		q.advance_completion();
+		crate::completed();
+		if word >> 17 == 0 {
+			self.failed = false;
+		}
+	}
+
 	fn io_read(&mut self, lba: u64, len: usize) -> bool {
+		self.poll_late_read();
 		if self.failed {
 			return false;
 		}
@@ -481,6 +515,10 @@ impl NvmeController {
 				/* Only a matching completion releases the page. Honor Do Not Retry. */
 				Err(CommandError::Completed(status)) if attempt == 0 && status & 0x4000 == 0 => {
 					serial_println!("[NVMe] retry read lba={} cid={}", lba, self.io.cid);
+				}
+				Err(CommandError::Timeout) => {
+					self.late_read = true;
+					break;
 				}
 				Err(_) => break,
 			}

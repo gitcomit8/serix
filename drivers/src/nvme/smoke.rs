@@ -60,8 +60,15 @@ pub(super) fn run() {
 	assert!(b.read_sector(TARGET, &mut buf) && buf == [expected; 512]);
 	assert!(b.write_sector(TARGET, &[73; 512]));
 	if mode == b'l' {
+		assert_eq!(crate::outstanding_commands(), 1);
 		late_completion(&a);
 		assert!(!a.write_sector(TARGET, &[99; 512]));
+	}
+	if mode == b'l' {
+		assert!(a.read_sector(TARGET, &mut buf) && buf == [17; 512]);
+		assert!(a.is_usable());
+		assert_eq!(crate::outstanding_commands(), 0);
+		serial_println!("[NVMe] late read queue reused");
 	}
 	assert!(b.read_sector(TARGET, &mut buf) && buf == [73; 512]);
 	serial_println!("[NVMe] isolation passed");
