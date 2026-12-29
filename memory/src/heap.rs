@@ -75,6 +75,8 @@ pub struct StaticBootFrameAllocator {
 	next: usize,
 	limit: usize,
 	free_runs: alloc::vec::Vec<(PhysFrame, usize)>,
+	/* Only multiply owned fork pages need an entry. Protected by PAGE_ALLOC. */
+	shared: alloc::vec::Vec<(PhysFrame, usize)>,
 }
 
 impl StaticBootFrameAllocator {
@@ -87,6 +89,7 @@ impl StaticBootFrameAllocator {
 			next: 0,
 			limit: frame_count,
 			free_runs: alloc::vec::Vec::new(),
+			shared: alloc::vec::Vec::new(),
 		}
 	}
 
@@ -144,6 +147,29 @@ impl StaticBootFrameAllocator {
 			// Release into the DMA run list, not the single-frame bump allocator.
 			self.free_runs.push((start, pages));
 		}
+	}
+
+	/* Register a second or subsequent leaf before publishing the mapping. */
+	pub(crate) fn retain_user_frame(&mut self, frame: PhysFrame) -> Option<()> {
+		if let Some((_, count)) = self.shared.iter_mut().find(|(f, _)| *f == frame) {
+			*count = count.checked_add(1)?;
+		} else {
+			self.shared.try_reserve(1).ok()?;
+			self.shared.push((frame, 2));
+		}
+		Some(())
+	}
+
+	/* Called once per detached lower-half leaf, including partial fork rollback. */
+	pub(crate) unsafe fn release_user_frame(&mut self, frame: PhysFrame) {
+		if let Some(index) = self.shared.iter().position(|(f, _)| *f == frame) {
+			self.shared[index].1 -= 1;
+			if self.shared[index].1 == 1 {
+				self.shared.swap_remove(index);
+			}
+			return;
+		}
+		unsafe { self.free_frame(frame) };
 	}
 
 	/* free_frame - Return an exclusively owned, unmapped boot frame. */

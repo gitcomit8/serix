@@ -813,6 +813,31 @@ pub fn serix_fork(authority: CapabilityRef, grants: &[ForkGrant]) -> i64 {
 	unsafe { syscall5(SYS_FORK, authority.slot, authority.generation as usize, grants.as_ptr() as usize, grants.len(), 0) as i64 }
 }
 
+/* Dedicated writable page for explicit, synchronized child communication. */
+#[repr(C, align(4096))]
+pub struct SharedPage(pub [core::sync::atomic::AtomicU64; 512]);
+
+impl SharedPage {
+	pub const fn zeroed() -> Self {
+		Self([const { core::sync::atomic::AtomicU64::new(0) }; 512])
+	}
+}
+
+/* The shared page must remain in static storage for the image lifetime. */
+pub fn serix_fork_shared(
+	authority: CapabilityRef,
+	grants: &[ForkGrant],
+	page: &'static SharedPage,
+) -> i64 {
+	if grants.len() > 16 { return -22; }
+	unsafe {
+		syscall5(
+			SYS_FORK, authority.slot, authority.generation as usize,
+			grants.as_ptr() as usize, grants.len(), page as *const _ as usize,
+		) as i64
+	}
+}
+
 /* Start a task in the caller's stable address space with explicit grants.
  * The caller owns the writable, 16-byte-aligned stack until the child is joined.
  * Entry must not return; use exit to terminate the calling task. */

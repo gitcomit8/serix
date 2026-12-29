@@ -814,10 +814,28 @@ extern "C" fn syscall_dispatcher(
 			if rights.contains(Rights::PLATFORM_ADMIN) || dir.metadata() != vfs::FileType::Directory {
 				return deny(ERRNO_EPERM);
 			}
-			if frame.is_null() || arg4 > 16 || arg5 != 0 { return ERRNO_EINVAL; }
+			if frame.is_null() || arg4 > 16 { return ERRNO_EINVAL; }
+			/* Only an explicitly selected image page below the mmap arena.
+			 * This excludes the initial stack and independently unmappable VMAs. */
+			let shared = if arg5 == 0 {
+				None
+			} else {
+				if arg5 >= memory::vma::MMAP_START || arg5 % 4096 != 0 {
+					return ERRNO_EINVAL;
+				}
+				if let Err(e) = validate_user_range(arg5, 4096, true) { return e; }
+				let mapper = unsafe { memory::init_offset_page_table(memory::hhdm_offset()) };
+				use x86_64::structures::paging::mapper::MappedFrame;
+				match mapper.translate(VirtAddr::new(arg5)) {
+					TranslateResult::Mapped {
+						frame: MappedFrame::Size4KiB(frame), flags, ..
+					} if flags.contains(PageTableFlags::NO_EXECUTE) => Some(frame),
+					_ => return ERRNO_EINVAL,
+				}
+			};
 			let grants = match copy_process_grants(arg3, arg4) { Ok(grants) => grants, Err(error) => return deny(error) };
 
-			match crate::process::fork_current(unsafe { &*frame }, &grants) {
+			match crate::process::fork_current(unsafe { &*frame }, shared, &grants) {
 				Ok(pid) => pid,
 				Err(reason) => { hal::serial_println!("[FORK] failed: {}", reason); ERRNO_EINVAL }
 			}

@@ -599,7 +599,11 @@ pub fn commit_exec(image: (PhysFrame, VirtAddr, VirtAddr)) -> ! {
 }
 
 /* Fork an independent address space, preserving only explicitly selected file grants. */
-pub fn fork_current(frame: &crate::syscall::SyscallFrame, grants: &[(capability::CapabilityRef, capability::Rights)]) -> Result<u64, &'static str> {
+pub fn fork_current(
+	frame: &crate::syscall::SyscallFrame,
+	shared: Option<PhysFrame>,
+	grants: &[(capability::CapabilityRef, capability::Rights)],
+) -> Result<u64, &'static str> {
 	let parent = task::scheduler::current_task_arc().ok_or("no parent")?;
 	let parent = &mut *parent.lock();
 	let source = parent.address_space.as_ref().ok_or("no user image")?;
@@ -607,7 +611,9 @@ pub fn fork_current(frame: &crate::syscall::SyscallFrame, grants: &[(capability:
 		return Err("shared mappings not supported by fork");
 	}
 	let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
-	let root = unsafe { memory::clone_user_page_table(source.root, &mut allocator.frame_alloc) }.ok_or("fork OOM")?;
+	let root = unsafe {
+		memory::clone_user_page_table(source.root, shared, &mut allocator.frame_alloc)
+	}.ok_or("fork OOM")?;
 	drop(allocator);
 	let Some(kstack) = memory::kstack::alloc_kernel_stack(PROCESS_KSTACK_SIZE) else {
 		let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
