@@ -104,7 +104,7 @@ init:
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
 	    -p ulib \
 	    --example init --example rsh --example coreutils --example volumetest \
-	    --example edit \
+	    --example portability --example edit \
 	    --release \
 	    --target x86_64-unknown-none
 
