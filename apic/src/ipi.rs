@@ -142,6 +142,13 @@ pub fn scheduler_kick(logical_id: usize) -> Result<(), ShootdownError> {
 	Ok(())
 }
 
+/* Observe the target CPU consuming a scheduler hint without consuming it here. */
+pub fn kick_pending(logical_id: usize) -> bool {
+	MAILBOXES
+		.get(logical_id)
+		.is_some_and(|m| m.sched_pending.load(Ordering::Acquire))
+}
+
 pub fn take_scheduler_kick(logical_id: usize) -> bool {
 	MAILBOXES
 		.get(logical_id)

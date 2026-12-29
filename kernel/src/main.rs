@@ -18,6 +18,7 @@ mod power;
 pub mod les_bridge;
 pub mod pipe;
 pub mod process;
+mod smp_check;
 pub mod smp;
 pub mod stdio;
 pub mod procfs;

@@ -98,6 +98,9 @@ pub extern "C" fn ap_init_callback(cpu: &limine::mp::Cpu) -> ! {
 		interrupts::disable();
 		if apic::ipi::take_scheduler_kick(cpu_id) {
 			interrupts::enable();
+			if option_env!("SERIX_TEST_SMP").is_some() {
+				crate::smp_check::run_on_idle_cpu(cpu_id);
+			}
 		} else {
 			interrupts::enable_and_hlt();
 		}

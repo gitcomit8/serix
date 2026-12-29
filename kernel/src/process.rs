@@ -61,6 +61,33 @@ pub fn reap_exited() {
 	});
 }
 
+/* Exercise remote acknowledgements before returning a private image to the pool.
+ * Test builds only. Production user images still execute on their original CPU. */
+fn check_remote_cpus() {
+	use apic::ipi;
+	static ONCE: spin::Once<()> = spin::Once::new();
+	ONCE.call_once(crate::smp_check::run);
+	let mut peers = 0;
+	for cpu in 0..task::MAX_CPUS {
+		if cpu == task::scheduler::current_cpu_id() as usize
+			|| task::scheduler::global_or_none(cpu as u8).is_none()
+		{
+			continue;
+		}
+		ipi::scheduler_kick(cpu).expect("remote kick");
+		for _ in 0..20_000_000 {
+			if !ipi::kick_pending(cpu) {
+				break;
+			}
+			core::hint::spin_loop();
+		}
+		assert!(!ipi::kick_pending(cpu), "missed remote kick");
+		ipi::shootdown(&[cpu], None, 20_000_000).expect("remote flush before reclaim");
+		peers += 1;
+	}
+	hal::serial_println!("[smp] kicks and flushes acknowledged={}", peers);
+}
+
 /* reclaim_process - Release the resources of a task that can never run again. */
 pub fn reclaim_process(task: &mut task::TaskCB) {
 	let removed = ipc::IPC_GLOBAL.remove_owned_ports(task.id.0);
@@ -79,6 +106,9 @@ pub fn reclaim_process(task: &mut task::TaskCB) {
 	if let Some(space) = task.address_space.take() {
 		space.unregister_stack(task.id.0);
 		let root = Arc::into_inner(space).map(|space| space.root);
+		if root.is_some() && option_env!("SERIX_TEST_SMP").is_some() {
+			check_remote_cpus();
+		}
 		let mut allocator = memory::PAGE_ALLOC.get().unwrap().lock();
 		if let Some(root) = root {
 			unsafe { memory::destroy_user_page_table(root, &mut allocator.frame_alloc) };
