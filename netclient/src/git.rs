@@ -33,6 +33,74 @@ impl Drop for Dir {
 	}
 }
 
+/* Clean only a newly created, unpublished checkout. Reopen after each batch
+ * because removal can change directory offsets. The deepest path is
+ * .git/objects/xx or .git/refs/heads. */
+fn discard(parent: DirHandle, name: &str, depth: usize) -> Result<()> {
+	if depth > 3 {
+		return Err(Storage);
+	}
+	loop {
+		let dir = Dir(opendir(parent.0.cap(), name).map_err(|_| Storage)?);
+		let mut buf = [0; 512];
+		let mut removed = false;
+		while !removed {
+			let n = ulib::readdir(dir.0, &mut buf);
+			if n < 0 {
+				return Err(Storage);
+			}
+			if n == 0 {
+				drop(dir);
+				return if ulib::serix_rmdir(parent.0.cap(), name) == 0 {
+					Ok(())
+				} else {
+					Err(Storage)
+				};
+			}
+			let mut rest = &buf[..n as usize];
+			while !rest.is_empty() {
+				if rest.len() < 20 {
+					return Err(Storage);
+				}
+				let len = u16::from_le_bytes([rest[16], rest[17]]) as usize;
+				if !(20..=rest.len()).contains(&len) {
+					return Err(Storage);
+				}
+				let kind = rest[18];
+				let raw = rest[19..len].split(|b| *b == 0).next().unwrap_or_default();
+				let child = from_utf8(raw).map_err(|_| Storage)?;
+				rest = &rest[len..];
+				if matches!(child, "." | "..") {
+					continue;
+				}
+				if child.is_empty() || child.contains('/') {
+					return Err(Storage);
+				}
+				if kind == 4 {
+					discard(dir.0, child, depth + 1)?;
+				} else if ulib::serix_unlink(dir.0.0.cap(), child) != 0 {
+					return Err(Storage);
+				}
+				removed = true;
+			}
+		}
+	}
+}
+
+struct Stage<'a> {
+	home: DirHandle,
+	name: &'a str,
+	published: bool,
+}
+
+impl Drop for Stage<'_> {
+	fn drop(&mut self) {
+		if !self.published {
+			let _ = discard(self.home, self.name, 0);
+		}
+	}
+}
+
 fn mkdir(parent: DirHandle, name: &str) -> Result<Dir> {
 	if serix_mkdir(parent.0.cap(), name) != 0 {
 		return Err(Storage);
@@ -193,7 +261,15 @@ impl Remote<'_> {
 			.try_fill_bytes(&mut stage_name)
 			.map_err(|_| Storage)?;
 		let stage_name = format!(".clone-{:016x}", u64::from_le_bytes(stage_name));
-		let stage = mkdir(home, &stage_name)?;
+		if serix_mkdir(home.0.cap(), &stage_name) != 0 {
+			return Err(Storage);
+		}
+		let mut pending = Stage {
+			home,
+			name: &stage_name,
+			published: false,
+		};
+		let stage = Dir(opendir(home.0.cap(), &stage_name).map_err(|_| Storage)?);
 		let git = mkdir(stage.0, ".git")?;
 		let objects = mkdir(git.0, "objects")?;
 		let refs = mkdir(git.0, "refs")?;
@@ -248,6 +324,7 @@ impl Remote<'_> {
 		if serix_rename(home.0.cap(), &stage_name, dest) != 0 {
 			return Err(Storage);
 		}
+		pending.published = true;
 		Ok(())
 	}
 }

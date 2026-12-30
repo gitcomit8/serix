@@ -95,6 +95,9 @@ def verify(root, work, disk, keys):
         for line in result.stderr.splitlines():
             if not line.startswith("debugfs ") and "while changing ownership" not in line:
                 raise RuntimeError(line)
+        listing = subprocess.check_output(
+            ["debugfs", "-R", f"ls -p /users/{name}", part], text=True)
+        assert ".clone-" not in listing, listing
         target = dest / "work"
         assert git(work, "rev-parse", "HEAD") == git(target, "rev-parse", "HEAD")
         git(target, "fsck", "--full")
