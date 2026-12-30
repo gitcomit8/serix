@@ -29,6 +29,7 @@ fn completed() {
 
 pub mod block;
 pub mod console;
+pub mod iwl;
 pub mod nvme;
 pub mod pci;
 pub mod virtio;
