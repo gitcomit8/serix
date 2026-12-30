@@ -293,6 +293,17 @@ extern "C" fn main(rsp: usize) -> ! {
 		);
 		println!("[init] IPC grants verified");
 	}
+	if option_env!("SERIX_TEST_IP").is_some() {
+		let path = "/system/services/netcheck";
+		let grant = [InheritFile::new(ROOT_CAP, 8, net::NETWORK)];
+		for mode in ["deny", "allow"] {
+			let files = if mode == "deny" { &grant[..0] } else { &grant[..] };
+			let pid = spawn_at_with_files(ROOT_CAP, path, &[path, mode], &[], [None; 3], files);
+			assert!(pid > 0);
+			assert_eq!(serix_wait(pid), (pid, 0));
+		}
+		println!("[init] network checks passed");
+	}
 	/* Prefer the native executable directory while supporting older live payloads. */
 	let bin = opendir(ROOT_CAP, "/ubin")
 		.or_else(|error| if error == -3 { opendir(ROOT_CAP, "/bin") } else { Err(error) })

@@ -1,0 +1,60 @@
+#![no_std]
+#![no_main]
+use ulib::{net::*, *};
+
+#[global_allocator]
+static ALLOCATOR: heap::BumpAllocator = heap::BumpAllocator;
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+	println!("[netcheck] failure {}", info);
+	exit(1)
+}
+entry!(main);
+const CAP: CapabilityRef = CapabilityRef {
+	slot: 8,
+	generation: 1,
+};
+const HOST: [u8; 4] = [10, 0, 2, 2];
+
+/* Upper bound even if the interface never acquires a lease. */
+fn retry(mut f: impl FnMut() -> i64) -> i64 {
+	let start = serix_clock_ticks();
+	loop {
+		let n = f();
+		if n != AGAIN {
+			return n;
+		}
+		if serix_clock_ticks().wrapping_sub(start) > 6000 {
+			return -110;
+		}
+		serix_sleep_ticks(1);
+	}
+}
+
+extern "C" fn main(rsp: usize) -> ! {
+	unsafe { capture_args(rsp) };
+	assert!(serix_udp(ROOT_CAP) < 0);
+	if arg(1) == Some(b"deny") {
+		assert!(serix_udp(CAP) < 0);
+		println!("[netcheck] denied");
+		exit(0)
+	}
+	let old = serix_udp(CAP);
+	assert!(old > 0);
+	assert_eq!(serix_socket_close(CAP, old), 0);
+	let id = serix_udp(CAP);
+	assert!(id > 0 && id != old);
+	assert_eq!(serix_socket_close(CAP, old), -9);
+	println!("[netcheck] grant and stale handle passed");
+	assert_eq!(retry(|| serix_ipv4(CAP)), 0x0a00020f);
+	println!("[netcheck] DHCP lease 10.0.2.15");
+	assert_eq!(serix_connect(CAP, id, HOST, 24531), 0);
+	assert_eq!(serix_send(CAP, id, b"Serix UDP"), 9);
+	let mut buf = [0; 64];
+	assert_eq!(retry(|| serix_recv(CAP, id, &mut buf)), 9);
+	assert_eq!(&buf[..9], b"UDP reply");
+	assert_eq!(serix_socket_close(CAP, id), 0);
+	println!("[netcheck] UDP passed");
+	exit(0)
+}

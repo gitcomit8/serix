@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Run with SERIX_TEST_IP=1 make iso. Peers bind only to loopback."""
+import argparse
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+
+def run(args, cpu):
+    with tempfile.TemporaryDirectory() as tmp, socket.socket(type=socket.SOCK_DGRAM) as udp:
+        log = Path(tmp) / "serial"
+        log.touch()
+        udp.bind(("127.0.0.1", 24531))
+        udp.settimeout(.1)
+        cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max",
+               "-m", "4G", "-smp", str(cpu), "-display", "none", "-no-reboot",
+               "-serial", f"file:{log}", "-cdrom", args.iso, "-netdev", "user,id=n",
+               "-device", "virtio-net-pci,disable-legacy=on,netdev=n"]
+        if args.ovmf:
+            cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={args.ovmf}"]
+        proc = subprocess.Popen(cmd)
+        try:
+            end = time.monotonic() + 75
+            seen = False
+            while time.monotonic() < end and proc.poll() is None:
+                text = log.read_text(errors="replace")
+                if "panic" in text.lower() or "[netcheck] failure" in text:
+                    break
+                if "rsh>" in text:
+                    if seen and "[init] network checks passed" in text and "[netcheck] denied" in text:
+                        print(f"PASS {cpu} CPU socket access, DHCP and UDP", flush=True)
+                        return
+                    break
+                try:
+                    data, peer = udp.recvfrom(2048)
+                except TimeoutError:
+                    continue
+                if data != b"Serix UDP":
+                    raise RuntimeError("incorrect UDP data")
+                udp.sendto(b"UDP reply", peer)
+                seen = True
+            raise RuntimeError(log.read_text(errors="replace")[-1500:])
+        finally:
+            proc.kill()
+            proc.wait()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--iso", default="serix.iso")
+    parser.add_argument("--ovmf")
+    args = parser.parse_args()
+    for cpu in (1, 4):
+        run(args, cpu)

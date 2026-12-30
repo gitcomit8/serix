@@ -104,7 +104,7 @@ init:
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
 	    -p ulib \
 	    --example init --example rsh --example coreutils --example volumetest \
-	    --example portability --example edit \
+	    --example portability --example edit --example netcheck \
 	    --release \
 	    --target x86_64-unknown-none
 
@@ -212,6 +212,7 @@ payload: ext4d policyd init rsh
 	cp "$(RSH_BIN)" $(PAYLOAD_STAGE)/root/usr/bin/rsh
 	cp target/x86_64-unknown-none/release/examples/volumetest $(PAYLOAD_STAGE)/root/ubin/selftest
 	cp target/x86_64-unknown-none/release/examples/edit $(PAYLOAD_STAGE)/root/ubin/edit
+	cp target/x86_64-unknown-none/release/examples/netcheck $(PAYLOAD_STAGE)/root/system/services/netcheck
 	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/system/bin/core
 	set -e; for name in ls cat echo env wc true false sleep ticks sync; do \
 		ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/ubin/$$name; \
