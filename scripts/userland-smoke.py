@@ -21,9 +21,11 @@ def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboa
     log.write_text("")
     monitor = work / "monitor"
     cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", cpu_model,
-           "-m", "4G", "-smp", str(cpus), "-boot", "d", "-cdrom", str(iso),
+           "-m", "4G", "-smp", str(cpus), "-boot", "d" if iso else "c",
            "-device", "intel-iommu", "-no-reboot", "-display", "none",
            "-serial", f"file:{log}", "-monitor", f"unix:{monitor},server,nowait"]
+    if iso:
+        cmd += ["-cdrom", str(iso)]
     if network:
         cmd += ["-netdev", "user,id=n", "-device", "virtio-net-pci,disable-legacy=on,netdev=n"]
     if power_cycle:

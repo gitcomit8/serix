@@ -106,7 +106,7 @@ def installer(root, key, image, version=2, corrupt=False, magic=b"SERIX-X64-FAT-
     return iso
 
 
-def boot(root, disk, marker, iso=None, recover=False, cpus=4):
+def boot(root, disk, marker, iso=None, recover=False, cpus=4, prompt="rsh>"):
     log, monitor = root / "serial", root / "monitor"
     log.write_bytes(b"")
     monitor.unlink(missing_ok=True)
@@ -132,11 +132,11 @@ def boot(root, disk, marker, iso=None, recover=False, cpus=4):
         end = time.monotonic() + 60
         while proc.poll() is None and time.monotonic() < end:
             text = log.read_text(errors="replace")
-            if "rsh>" in text or "panic" in text.lower():
+            if prompt in text or "panic" in text.lower():
                 break
             time.sleep(.15)
         text = log.read_text(errors="replace")
-        assert marker in text and "rsh>" in text and "panic" not in text.lower(), text[-1600:]
+        assert marker in text and prompt in text and "panic" not in text.lower(), text[-1600:]
         print("PASS", marker, flush=True)
     finally:
         proc.kill()

@@ -13,13 +13,18 @@ harness = runpy.run_path("scripts/userland-smoke.py")
 keyboard = harness["keyboard"]
 
 
-def image(root, accounts):
+def enrollment(root, accounts):
     records = bytearray()
     for name, key in accounts.items():
         user = name.encode().ljust(16, b"\0")
         records += user + hashlib.sha256(b"serix-login-v1" + user + key.encode()).digest()
     manifest = root / "accounts"
     manifest.write_bytes(records)
+    return manifest
+
+
+def image(root, accounts):
+    manifest = enrollment(root, accounts)
     iso, disk = root / "accounts.iso", root / "data.img"
     subprocess.run(["make", "iso", "data", f"DATA_IMG={disk}", f"ISO={iso}",
                     f"ISO_ROOT={root}/stage"], env=dict(os.environ, SERIX_ACCOUNTS=str(manifest)),
@@ -28,7 +33,8 @@ def image(root, accounts):
 
 
 def exercise(root, iso, disk, cpus, accounts, vault):
-    with harness["guest"](root, [disk], cpus, iso=iso, snapshot=False, cpu_model="max,family=25") as (expect, monitor):
+    with harness["guest"](root, [disk], cpus, iso=iso, snapshot=False,
+                          uefi=iso is None, cpu_model="max,family=25") as (expect, monitor):
         expect("login> ")
         with socket.socket(socket.AF_UNIX) as mon:
             mon.connect(str(monitor))

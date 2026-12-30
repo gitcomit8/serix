@@ -55,7 +55,7 @@ def sessions(root, iso, disk, keys, server):
         clock.bind(("127.0.0.1", 24531))
         clock.settimeout(40)
         with harness["guest"](root, [disk], 4, iso=iso, snapshot=False,
-                              cpu_model="max,family=25", network=True) as (expect, monitor):
+                              cpu_model="max,family=25", network=True, uefi=iso is None) as (expect, monitor):
             data, addr = clock.recvfrom(128)
             reply = bytearray(48)
             reply[:2] = b"\x24\x02"
@@ -90,7 +90,11 @@ def verify(root, work, disk, keys):
     for name in keys:
         dest = root / name
         dest.mkdir()
-        subprocess.run(["debugfs", "-R", f"rdump /users/{name}/work {dest}", part], check=True)
+        result = subprocess.run(["debugfs", "-R", f"rdump /users/{name}/work {dest}", part],
+                                check=True, capture_output=True, text=True)
+        for line in result.stderr.splitlines():
+            if not line.startswith("debugfs ") and "while changing ownership" not in line:
+                raise RuntimeError(line)
         target = dest / "work"
         assert git(work, "rev-parse", "HEAD") == git(target, "rev-parse", "HEAD")
         git(target, "fsck", "--full")
