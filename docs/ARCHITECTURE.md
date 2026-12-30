@@ -90,8 +90,17 @@ PCI discovery maps common, notification and MAC registers before allocator hando
 After SLUB initialization, RX and TX each use an eight-entry split queue with one
 outstanding DMA page. Each page stays allocated for the boot. The driver negotiates
 modern framing and a device MAC without offloads. It strips the 12-byte VirtIO header
-on receive. Only the test build sends a boot probe. No socket syscall or IP stack
-is exposed. See the [M5 test record](M5.md).
+on receive. Only the test build sends a boot probe. The optional link status
+register reports carrier loss. The kernel invalidates sockets and resets DHCP on
+observed loss. PCI discovery also records controller IDs in `/proc/serix/network`.
+
+A single in-kernel smoltcp interface polls on authorized socket calls. The network
+capability grants IPv4 access. The caller task owns each socket. The ACPI PM timer
+supplies monotonic time independently of the separately authorized wall clock.
+Ring 3 handles DNS and SNTP in ulib, and TLS, SSH and Git in netclient.
+Account-enabled images run a session with a private home directory capability.
+The optional offline installer checks a signed module before writing an empty
+VirtIO partition. The normal kernel does not install updates. See the [M5 test record](M5.md).
 
 ## Storage and persistence
 

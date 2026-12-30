@@ -560,3 +560,26 @@ Use `edit /tmp/demo.rs` for small source files. Type `a TEXT` to append a line,
 bytes. The file must be UTF-8 without NUL bytes and at most 8 KiB. Save uses
 truncate and write, so a failed save can leave partial contents. Keep a backup
 of important files. Use a writable persistent volume for changes across reboots.
+
+## Optional M5 account image
+
+The ordinary live image starts rsh. For a login image, set `SERIX_ACCOUNTS` to the
+absolute path of a binary enrollment file when running `make iso`. Attach a separate
+writable Serix data disk. Each record is a 16-byte NUL-padded lowercase ASCII name
+(1–16 letters) followed by the 32-byte SHA-256 digest of the concatenation of
+`serix-login-v1`, the padded name and the 32 ASCII hexadecimal digits of a random
+128-bit login key. Use independent keys from `secrets.token_hex(16)`. The digest is
+public on the image, so human-chosen passwords are unsuitable. See
+`scripts/accounts-smoke.py` for disposable enrollment and login examples.
+
+Init authenticates locally and starts a restricted session rooted at
+`/mnt/users/<name>`. Slot 8 is the home directory, 9 grants networking, 10 supplies
+the derived vault key through a pipe and 11 optionally supplies a DER CA.
+Use `whoami`, `put note text`, `cat note`, `store`, `verify` and `logout`.
+The vault uses AES-256-GCM. Home files remain plaintext. Isolation depends on
+booting the trusted account image and controlling physical access to the disk.
+
+For the local HTTPS fixture also set `SERIX_ACCOUNT_CA` to the absolute DER path
+and `SERIX_TIME_PEER=10.0.2.2:24531` at build time. The command
+`clone 10.0.2.2:24532 serix.test repo work` connects to that IP and port, checks
+the certificate against serix.test and clones into work. See [M5](M5.md) for limits.
