@@ -12,6 +12,8 @@
  *   Runs after SLUB is initialized so DMA memory can be allocated.
  */
 
+pub mod net;
+
 use crate::pci::PciDevice;
 use crate::virtqueue::Virtqueue;
 use core::ptr::{read_volatile, write_volatile};

@@ -21,7 +21,7 @@ use x86_64::structures::paging::{FrameAllocator, Size4KiB};
  * Physical address is trivially virt - hhdm_offset, which is what
  * VirtIO devices need for DMA.
  */
-fn alloc_dma_page(hhdm_offset: u64) -> Option<*mut u8> {
+pub(crate) fn alloc_dma_page(hhdm_offset: u64) -> Option<*mut u8> {
 	let mut pa = memory::PAGE_ALLOC.get()?.lock();
 	let frame = pa.frame_alloc.allocate_frame()?;
 	let phys = frame.start_address().as_u64();

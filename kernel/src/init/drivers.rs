@@ -59,9 +59,13 @@ pub unsafe fn driver_init(
 	};
 
 	/* Phase 1: PCI discovery + VirtIO feature negotiation (no DMA) */
+	let mut net = None;
 	for &dev in &devices {
 		if dev.class() == pci::DeviceClass::Xhci {
 			drivers::xhci::discover(dev, &mut mmio_mapper);
+		}
+		if net.is_none() && dev.vendor_id == 0x1af4 && dev.device_id == 0x1041 {
+			net = drivers::virtio::net::Config::discover(dev, &mut mmio_mapper);
 		}
 		if let Some(blk) = VirtioBlock::init(dev, &mut mmio_mapper, phys_mem_offset.as_u64()) {
 			let index = drivers::virtio::store_global(blk);
@@ -80,4 +84,7 @@ pub unsafe fn driver_init(
 
 	/* Initialize NVMe after DMA allocation becomes available. */
 	drivers::nvme::init(&devices);
+	if let Some(config) = net {
+		config.start(phys_mem_offset.as_u64());
+	}
 }
