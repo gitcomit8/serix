@@ -12,6 +12,8 @@ FHS directories already provisioned. The rest of the guide works with the
 live ISO alone. Use the BIOS and UEFI boot options on your test machine if
 both are available, and repeat on each machine you want to qualify.
 
+[Galaxy Book5 hardware test guide](HARDWARE_TEST_GUIDE.md) · [M1–M5 results sheet](HARDWARE_RESULTS.csv)
+
 ## 1. Boot and keyboard
 
 Watch the boot screen. A normal boot reaches `rsh>` after discovering the

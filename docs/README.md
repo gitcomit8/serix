@@ -4,6 +4,8 @@ Current release [v0.1.0](https://github.com/gitcomit8/serix/releases/tag/v0.1.0)
 
 ## Start here
 
+[Galaxy Book5 hardware test guide](HARDWARE_TEST_GUIDE.md) · [M1–M5 results sheet](HARDWARE_RESULTS.csv)
+
 [Native ABI reference](ABI.md)
 
 - [README and build/run](../README.md) — requirements, portable ISO and interactive commands.

@@ -29,6 +29,8 @@ Investigate browser memory, graphics and IPC requirements before fixing those in
 Prioritize native applications and source ports. Evaluate Linux binary compatibility
 against specific applications in milestone 8.
 
+[Galaxy Book5 hardware test guide](HARDWARE_TEST_GUIDE.md) · [M1–M5 results sheet](HARDWARE_RESULTS.csv)
+
 ## 1. Trust the disk
 
 **Starting point.** Polled NVMe supports 512-byte and 4 KiB LBAs. QEMU has exercised
