@@ -28,6 +28,7 @@ def run(*cmd, **kwargs):
 def prepare(root, key, name):
     stage = root / "stage"
     run("make", "iso", "data", f"ISO_ROOT={stage}", f"ISO={root}/base.iso",
+        f"PAYLOAD_IMG={root}/payload.img", f"PAYLOAD_STAGE={root}/payload",
         f"DATA_IMG={root}/data", env=dict(os.environ, SERIX_BUILD_LABEL="A"))
     run("make", "kernel", env=dict(os.environ, SERIX_BUILD_LABEL="B"))
     shutil.copy(KERNEL, root / "kernel-b")
