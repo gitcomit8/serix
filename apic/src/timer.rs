@@ -80,6 +80,9 @@ pub extern "x86-interrupt" fn timer_interrupt_handler(
 ) {
 	TICK_COUNT.fetch_add(1, Ordering::Relaxed);
 	let cpu = task::scheduler::current_cpu_id();
+	if cpu == 0 {
+		hal::acpi_time::sample_bsp();
+	}
 	let ticks = LOCAL_TICKS[cpu as usize].fetch_add(1, Ordering::Relaxed).wrapping_add(1);
 	let scheduling = !DIAGNOSTICS_PAUSE_SCHED.load(Ordering::Relaxed);
 	if scheduling {
