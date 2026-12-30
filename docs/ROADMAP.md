@@ -24,7 +24,7 @@ Fresh transactional data images are the supported crash-safe write profile.
 The qualification results and commands appear below.
 
 The reference laptop is a Galaxy Book5 with a Core Ultra 5 225U and 16 GB RAM.
-Identify its wireless controller and choose a small list of daily applications.
+Its Intel BZ controller reports 8086:7740, subsystem 8086:6074, revision 00.
 Investigate browser memory, graphics and IPC requirements before fixing those interfaces.
 Prioritize native applications and source ports. Evaluate Linux binary compatibility
 against specific applications in milestone 8.
