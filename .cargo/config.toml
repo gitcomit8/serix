@@ -1,2 +1,12 @@
 [build]
 target = "x86_64-unknown-none"
+
+# The bare-metal target has no SIMD ABI. Keep library builds on the same portable
+# crypto backends as the user binaries linked explicitly by make.
+[target.x86_64-unknown-none]
+rustflags = [
+    '--cfg', 'aes_force_soft', '--cfg', 'polyval_force_soft', '--cfg', 'sha2_force_soft',
+    '--cfg', 'aes_backend="soft"', '--cfg', 'sha2_backend="soft"',
+    '--cfg', 'curve25519_dalek_backend="serial"', '--cfg', 'chacha20_force_soft',
+    '--cfg', 'poly1305_backend="soft"', '--cfg', 'getrandom_backend="rdrand"',
+]
