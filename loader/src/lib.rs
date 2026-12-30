@@ -18,14 +18,14 @@ use x86_64::VirtAddr;
  * @virtual_address: Virtual address where segment should be loaded
  * @size: Size of segment in memory
  * @flags: Permission flags (read/write/execute)
- * @data: Segment data (file contents + zero padding for BSS)
+ * @data: Borrowed file bytes. The mapper clears the remaining memory.
  */
 #[derive(Debug)]
-pub struct LoadableSegment {
+pub struct LoadableSegment<'a> {
 	pub virtual_address: VirtAddr,
 	pub size: u64,
 	pub flags: SegmentFlags,
-	pub data: Vec<u8>,
+	pub data: &'a [u8],
 }
 
 /*
@@ -42,12 +42,12 @@ pub struct SegmentFlags {
 }
 
 #[derive(Debug)]
-pub struct LoadedImage {
+pub struct LoadedImage<'a> {
 	pub entry_point: VirtAddr,
-	pub segments: Vec<LoadableSegment>,
+	pub segments: Vec<LoadableSegment<'a>>,
 }
 
-pub fn load_elf(data: &[u8]) -> Result<LoadedImage, &'static str> {
+pub fn load_elf(data: &[u8]) -> Result<LoadedImage<'_>, &'static str> {
 	// 1. Safety check: ensure data is large enough for header
 	if data.len() < core::mem::size_of::<Elf64Header>() {
 		return Err("File too small");
@@ -97,20 +97,12 @@ pub fn load_elf(data: &[u8]) -> Result<LoadedImage, &'static str> {
 			{
 				return Err("Segment outside user address space");
 			}
-			let mut segment_data = Vec::new();
-			segment_data
-				.try_reserve_exact(ph.p_memsz as usize)
-				.map_err(|_| "Segment too large")?;
-
-			// Copy file data
+			/* Bound mapping work independently of file size, including sparse BSS. */
+			if ph.p_memsz > 64 * 1024 * 1024 {
+				return Err("Segment too large");
+			}
 			let start = ph.p_offset as usize;
 			let end = start + ph.p_filesz as usize;
-			segment_data.extend_from_slice(&data[start..end]);
-
-			// Zero-fill .bss section (memory size > file size)
-			let zero_fill = (ph.p_memsz - ph.p_filesz) as usize;
-			segment_data.resize(segment_data.len() + zero_fill, 0);
-
 			segments.push(LoadableSegment {
 				virtual_address: address,
 				size: ph.p_memsz,
@@ -119,7 +111,7 @@ pub fn load_elf(data: &[u8]) -> Result<LoadedImage, &'static str> {
 					writable: ph.p_flags & PF_W != 0,
 					executable: ph.p_flags & PF_X != 0,
 				},
-				data: segment_data,
+				data: &data[start..end],
 			});
 		}
 	}

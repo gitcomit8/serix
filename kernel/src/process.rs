@@ -217,6 +217,15 @@ pub unsafe fn map_segment(
 
 		let page_addr = page.start_address().as_u64();
 		let seg_addr = start.as_u64();
+		/* Fresh pages were cleared above. An overlapping segment can also
+		 * place its zero-fill tail inside a previously populated page. */
+		if !freshly_mapped {
+			let first = page_addr.max(seg_addr + segment.data.len() as u64);
+			let last = (page_addr + 4096).min(end.as_u64());
+			if first < last {
+				ptr.add((first - page_addr) as usize).write_bytes(0, (last - first) as usize);
+			}
+		}
 
 		let data_start = if page_addr < seg_addr {
 			0
