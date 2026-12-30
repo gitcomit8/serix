@@ -90,6 +90,7 @@ fn check_remote_cpus() {
 
 /* reclaim_process - Release the resources of a task that can never run again. */
 pub fn reclaim_process(task: &mut task::TaskCB) {
+	crate::net::cleanup(task.id.0);
 	let removed = ipc::IPC_GLOBAL.remove_owned_ports(task.id.0);
 	crate::fd::cleanup(task.id.0);
 	let mut space = task.cspace.lock();
@@ -574,6 +575,7 @@ pub fn commit_exec(image: (PhysFrame, VirtAddr, VirtAddr)) -> ! {
 	use x86_64::registers::control::{Cr3, Cr3Flags};
 	let (root, entry, stack) = image;
 	crate::terminal::release(task::scheduler::current_task_id());
+	crate::net::cleanup(task::scheduler::current_task_id());
 	crate::fd::close_on_exec();
 	let current = task::scheduler::current_task_arc().expect("exec current task");
 	let (old, ctx, pid) = {
@@ -755,7 +757,7 @@ pub fn spawn_inode(
 		if init {
 			tcb.name = "init";
 			rights =
-				rights | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL | Rights::PIPE | Rights::SIGNAL;
+				rights | Rights::NETWORK | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL | Rights::PIPE | Rights::SIGNAL;
 		} else if path == "/usr/bin/rsh" {
 			rights = rights | Rights::WAIT | Rights::POWER | Rights::PIPE | Rights::SIGNAL;
 		} else if path == "/system/services/ext4d" {

@@ -224,6 +224,11 @@ impl Queue {
 }
 
 impl Ethernet {
+	/* Poll before reserving the sole TX page for a protocol response. */
+	pub fn can_send(&mut self) -> bool {
+		self.tx.pending.is_none() || self.tx.complete().is_some()
+	}
+
 	/* Nonblocking. A busy transmit queue leaves ownership with the device. */
 	pub fn send(&mut self, data: &[u8]) -> Option<()> {
 		if !(60..=MAX).contains(&data.len()) {

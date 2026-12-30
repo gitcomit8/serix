@@ -57,7 +57,7 @@ const MAX_ARG_BYTES: usize = 8192;
  * or supervisor-only page returns EFAULT rather than faulting the kernel.
  * Returns an errno on failure.
  */
-fn copy_from_user(src: u64, dst: &mut [u8]) -> Result<(), u64> {
+pub(crate) fn copy_from_user(src: u64, dst: &mut [u8]) -> Result<(), u64> {
 	if dst.is_empty() {
 		return Ok(());
 	}
@@ -114,7 +114,7 @@ fn validate_user_range(address: u64, len: usize, write: bool) -> Result<(), u64>
 }
 
 /* Copy from a kernel-owned buffer without borrowing userspace across a yield. */
-fn copy_to_user(address: u64, src: &[u8]) -> Result<(), u64> {
+pub(crate) fn copy_to_user(address: u64, src: &[u8]) -> Result<(), u64> {
 	validate_user_range(address, src.len(), true)?;
 	let mapper = unsafe { memory::init_offset_page_table(memory::hhdm_offset()) };
 	let mut done = 0;
@@ -544,6 +544,7 @@ extern "C" fn syscall_dispatcher(
 		}
 	}
 	match nr {
+		SYS_SOCKET => crate::net::call(arg3, arg4, arg5),
 		SYS_READ => {
 			let len = arg4 as usize;
 			if len == 0 { return 0; }
@@ -921,6 +922,7 @@ extern "C" fn syscall_dispatcher(
 				if !matches!(
 					path.as_str(),
 					"/system/services/ext4d" | "/system/services/policyd" | "/usr/bin/rsh"
+						| "/system/services/netcheck"
 				) {
 					return deny(ERRNO_EPERM);
 				}
@@ -1032,7 +1034,8 @@ extern "C" fn syscall_dispatcher(
 				| Rights::SEEK
 				| Rights::DUP
 				| Rights::LOOKUP
-				| Rights::CREATE_OUTPUT;
+				| Rights::CREATE_OUTPUT
+				| Rights::NETWORK;
 			let mut mappings = [[0u64; 3]; 16];
 			if files_len != 0 {
 				let bytes = unsafe {
@@ -1070,7 +1073,13 @@ extern "C" fn syscall_dispatcher(
 						tid,
 						reference,
 						SyscallAuthorization::Capability {
-							rights: requested | Rights::DUP,
+							/* Init may attenuate only its network bit without granting
+							 * duplication of the platform administration handle. */
+							rights: if bootstrap && requested == Rights::NETWORK {
+								requested
+							} else {
+								requested | Rights::DUP
+							},
 						},
 						apic::timer::ticks(),
 					)

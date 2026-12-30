@@ -59,6 +59,7 @@ For protected calls the arguments listed below follow the two capability words. 
 | 41 | FD_FLAGS | live inode descriptor | 0 to read, 1 plus flag value to set FD_CLOEXEC |
 | 42 | THREAD_WORD | — | 0 to read, 1 plus new value to swap. Returns the previous raw word. |
 | 43 | FOREGROUND | SIGNAL | pointer to direct child PIDs and count (0–16). Zero releases the console. |
+| 44 | SOCKET | NETWORK | command, task-local socket ID and endpoint or buffer. See below. |
 | 90 | MMAP | MMAP | flags, file offset, length; address (experimental) |
 | 91 | MUNMAP | MUNMAP | address in VMA; 0 (experimental) |
 | 92 | FILE_READ | READ | path pointer, length, output buffer (4096 bytes); policy file bytes |
@@ -125,3 +126,24 @@ Power requires a separate POWER right. Shutdown currently implements QEMU Q35 S5
 | Driver and filesystem interfaces | [drivers](../drivers/README.md), [filesystems](../fs/README.md) |
 | IPC and message operations | [IPC crate](../ipc/README.md) |
 | Framebuffer TTY and diagnostics | [graphics](GRAPHICS_API.md) |
+
+## IPv4 socket operations on dev
+
+SOCKET (44) requires NETWORK (bit 22) on every call. Init may map that bit alone
+into a child via an explicit file grant. Socket IDs are positive, process-local,
+monotonically assigned and discarded at close, exec or exit. They convey no authority
+without the grant. Command bits 32–63 carry the data length (at most 1472).
+The low word selects the operation. The last argument encodes a peer as
+`(port << 32) | IPv4` with the first address octet in bits 24–31.
+
+| Operation | Result |
+| --- | --- |
+| 0 | IPv4 lease address or -11 while configuring |
+| 1 | New UDP socket ID |
+| 2 | Release ID |
+| 3 | Set remote endpoint |
+| 4 | Send bytes from user buffer |
+| 5 | Receive into user buffer |
+
+The stack polls on calls, with one ingress frame per call. Retry -11 under a
+deadline. There are eight sockets system-wide. A missing NIC or PM timer returns -19.

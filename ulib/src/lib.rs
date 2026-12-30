@@ -5,6 +5,7 @@ use core::arch::asm;
 pub mod fmt;
 pub mod heap;
 pub mod io;
+pub mod net;
 pub mod paths;
 pub mod posix;
 

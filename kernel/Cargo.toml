@@ -22,3 +22,4 @@ ipc = { path = "../ipc" }
 loader = { path = "../loader" }
 keyboard = { path = "../keyboard" }
 fs = { path = "../fs", features = ["kernel"] }
+smoltcp = { version = "0.12", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-udp", "socket-tcp", "socket-dhcpv4", "socket-dns"] }
