@@ -286,10 +286,19 @@ impl VirtioBlock {
 		let mut ptr = dev.find_capability(0x09);
 		while let Some(offset) = ptr {
 			let cfg_type = dev.read_u8(offset + 3);
+			let next = dev.read_u8(offset + 1);
+			ptr = if next != 0 { Some(next) } else { None };
+			/* PCI_CFG and non-vendor capabilities do not describe MMIO windows. */
+			if dev.read_u8(offset) != 0x09 || !(1..=4).contains(&cfg_type) {
+				continue;
+			}
 			let bar_idx = dev.read_u8(offset + 4);
 			let offset_in_bar = dev.read_u32(offset + 8);
 			let length = dev.read_u32(offset + 12);
 
+			if length == 0 {
+				return None;
+			}
 			if let Some((bar_phys, _)) = dev.get_bar(bar_idx) {
 				let base = map_mmio(bar_phys + offset_in_bar as u64, length as u64);
 				match cfg_type {
@@ -316,9 +325,6 @@ impl VirtioBlock {
 					_ => {}
 				}
 			}
-
-			let next = dev.read_u8(offset + 1);
-			ptr = if next != 0 { Some(next) } else { None };
 		}
 
 		let cfg = common_cfg_ptr?;
