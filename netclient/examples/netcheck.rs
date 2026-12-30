@@ -10,7 +10,54 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
 	println!("[netcheck] failure {}", info);
 	exit(1)
 }
-entry!(main);
+/* Keep TLS record buffers and call frames off the small initial argument stack. */
+#[repr(align(16))]
+struct Workspace([u8; 131072]);
+static mut WORK: Workspace = Workspace([0; 131072]);
+
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+	core::arch::naked_asm!("mov rdi, rsp","lea rsp, [rip + {} + 131072]","call {}",sym WORK,sym main);
+}
+
+fn check_tls() {
+	let mut ca = [0; 1024];
+	let file = Handle::result(serix_open(ROOT_CAP, "/etc/serix/test-ca.der")).unwrap();
+	let mut n = 0;
+	while n < ca.len() {
+		let count = read(file.cap(), &mut ca[n..]);
+		if count == 0 {
+			break;
+		}
+		assert!(count <= ca.len() - n);
+		n += count;
+	}
+	assert_eq!(n, 4 + u16::from_be_bytes([ca[2], ca[3]]) as usize);
+	assert!(n > 0 && n < ca.len());
+	file.close();
+	let mut rx = [0; 16640];
+	let mut tx = [0; 4096];
+	for (i, host) in ["serix.test", "wrong.test", "serix.test", "serix.test"]
+		.into_iter()
+		.enumerate()
+	{
+		let stream = netclient::Stream::connect(CAP, HOST, 24532).unwrap();
+		match netclient::tls(stream, host, &ca[..n], &mut rx, &mut tx) {
+			Ok(mut tls) => {
+				assert_eq!(i, 0);
+				assert_eq!(tls.write(b"hello").unwrap(), 5);
+				tls.flush().unwrap();
+				let mut buf = [0; 5];
+				assert_eq!(tls.read(&mut buf).unwrap(), 5);
+				assert_eq!(&buf, b"world");
+			}
+			Err(embedded_tls::TlsError::InvalidCertificate) if i != 0 => (),
+			Err(e) => panic!("TLS {} {:?}", host, e),
+		}
+	}
+	println!("[netcheck] TLS passed");
+}
 const CAP: CapabilityRef = CapabilityRef {
 	slot: 8,
 	generation: 1,
@@ -59,6 +106,8 @@ fn transfer(interrupt: bool) {
 
 extern "C" fn main(rsp: usize) -> ! {
 	unsafe { capture_args(rsp) };
+	/* The loader must clear the file-free start of this large BSS segment. */
+	assert_eq!(unsafe { core::ptr::read_volatile(&raw const WORK.0[0]) }, 0);
 	assert!(serix_udp(ROOT_CAP) < 0);
 	if arg(1) == Some(b"deny") {
 		assert!(serix_udp(CAP) < 0);
@@ -108,5 +157,6 @@ extern "C" fn main(rsp: usize) -> ! {
 	assert!(wall > sample as i64 && wall - (sample as i64) < 1000);
 	assert!(serix_clock_ticks() >= start + 8);
 	println!("[netcheck] wall {}", wall);
+	check_tls();
 	exit(0)
 }

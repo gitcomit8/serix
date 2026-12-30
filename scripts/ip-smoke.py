@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Run with SERIX_TEST_IP=1 make iso. Peers bind only to loopback."""
+"""Build a disposable IP test image and run it. Peers bind only to loopback."""
 import argparse
+import ssl
+import os
 import socket
 import re
 import subprocess
@@ -19,7 +21,63 @@ def transfer(listener, path, mode):
         conn.shutdown(socket.SHUT_WR)
 
 
-def run(args, cpu):
+def certificates(tmp):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization as ser
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    root = ec.generate_private_key(ec.SECP256R1())
+    key = ec.generate_private_key(ec.SECP256R1())
+    issuer = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Serix test CA")])
+    for kind in ("ca", "valid", "expired", "untrusted"):
+        is_ca = kind == "ca"
+        name = "Serix test CA" if is_ca else "serix.test"
+        private = root if is_ca else key
+        signer = ec.generate_private_key(ec.SECP256R1()) if kind == "untrusted" else root
+        until = now + timedelta(days=-1 if kind == "expired" else 1)
+        subject = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, name)])
+        cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer)
+                .public_key(private.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(days=2)).not_valid_after(until)
+                .add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True)
+                .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+                .sign(signer, hashes.SHA256()))
+        if is_ca:
+            (tmp / "ca.der").write_bytes(cert.public_bytes(ser.Encoding.DER))
+        else:
+            (tmp / (kind + ".pem")).write_bytes(cert.public_bytes(ser.Encoding.PEM))
+    (tmp / "key.pem").write_bytes(key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8,
+                                                   ser.NoEncryption()))
+    contexts = []
+    for kind in ("valid", "valid", "expired", "untrusted"):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx.set_ecdh_curve("prime256v1")
+        ctx.load_cert_chain(tmp / (kind + ".pem"), tmp / "key.pem")
+        ctx.num_tickets = 0
+        contexts.append(ctx)
+    return contexts
+
+
+def serve_tls(listener, contexts):
+    for i, ctx in enumerate(contexts):
+        valid = i == 0
+        conn, _ = listener.accept()
+        with conn:
+            conn.settimeout(10)
+            try:
+                with ctx.wrap_socket(conn, server_side=True) as tls:
+                    if not valid or tls.recv(5) != b"hello":
+                        raise RuntimeError("unexpected TLS acceptance or data")
+                    tls.sendall(b"world")
+            except (ssl.SSLError, ConnectionResetError):
+                if valid:
+                    raise
+
+
+def run(args, cpu, ctx):
     with tempfile.TemporaryDirectory() as tmp, socket.socket(type=socket.SOCK_DGRAM) as udp, socket.socket() as tcp:
         log = Path(tmp) / "serial"
         log.touch()
@@ -31,7 +89,7 @@ def run(args, cpu):
         tcp.settimeout(8)
         udp.bind(("127.0.0.1", 24531))
         udp.settimeout(.1)
-        cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max",
+        cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max,family=25",
                "-m", "4G", "-smp", str(cpu), "-display", "none", "-no-reboot",
                "-serial", f"file:{log}", "-cdrom", args.iso, "-netdev", "user,id=n",
                "-device", "virtio-net-pci,disable-legacy=on,netdev=n"]
@@ -45,14 +103,14 @@ def run(args, cpu):
             names = []
             while time.monotonic() < end and proc.poll() is None:
                 text = log.read_text(errors="replace")
-                if "panic" in text.lower() or "[netcheck] failure" in text:
+                if "recovery kshell" in text or "panic" in text.lower() or "[netcheck] failure" in text:
                     break
                 if "rsh>" in text:
                     if seen and names == ["serix", "silent", "silent", "serix"] and "[init] network checks passed" in text and "[netcheck] denied" in text:
                         stamp = re.search(r"\[netcheck\] wall (\d+)", text)
                         if not stamp or not 0 <= int(stamp[1]) - sample < 1000:
                             raise RuntimeError("wall time outside tolerance")
-                        print(f"PASS {cpu} CPU socket access, DHCP, UDP, DNS, TCP and SNTP", flush=True)
+                        print(f"PASS {cpu} CPU socket access, DHCP, UDP, DNS, TCP, SNTP and TLS", flush=True)
                         return
                     break
                 try:
@@ -68,6 +126,7 @@ def run(args, cpu):
                     udp.sendto(reply, peer)
                     reply[24:32] = data[40:]
                     udp.sendto(reply, peer)
+                    serve_tls(tcp, ctx)
                     continue
                 if data[12:] in (b"\x05serix\x04test\0\0\1\0\1", b"\x06silent\x04test\0\0\1\0\1"):
                     name = data[13:13 + data[12]].decode()
@@ -85,6 +144,10 @@ def run(args, cpu):
                 udp.sendto(b"UDP reply", peer)
                 seen = True
             raise RuntimeError(log.read_text(errors="replace")[-1500:])
+        except Exception:
+            time.sleep(.4)
+            print(log.read_text(errors="replace")[-2200:])
+            raise
         finally:
             proc.kill()
             proc.wait()
@@ -92,8 +155,15 @@ def run(args, cpu):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--iso", default="serix.iso")
+
     parser.add_argument("--ovmf")
     args = parser.parse_args()
-    for cpu in (1, 4):
-        run(args, cpu)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        ctx = certificates(root)
+        args.iso = str(root / "test.iso")
+        subprocess.run(["make", "iso", "ISO=" + args.iso, "ISO_ROOT=" + str(root / "stage")],
+                       env=dict(os.environ, SERIX_TEST_IP="1", SERIX_TEST_CA=str(root / "ca.der")),
+                       check=True)
+        for cpu in (1, 4):
+            run(args, cpu, ctx)

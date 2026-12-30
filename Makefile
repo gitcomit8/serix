@@ -104,9 +104,15 @@ init:
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
 	    -p ulib \
 	    --example init --example rsh --example coreutils --example volumetest \
-	    --example portability --example edit --example netcheck \
+	    --example portability --example edit \
 	    --release \
 	    --target x86_64-unknown-none
+
+ifdef SERIX_TEST_IP
+	RUSTFLAGS="--cfg aes_force_soft --cfg polyval_force_soft --cfg sha2_force_soft -C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
+	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
+	    -p netclient --example netcheck --release --target x86_64-unknown-none
+endif
 
 # Refresh main on every payload build. The adjacent symlink lets rsh use the
 # ulib sources from this exact Serix checkout without fetching another kernel.
@@ -212,7 +218,10 @@ payload: ext4d policyd init rsh
 	cp "$(RSH_BIN)" $(PAYLOAD_STAGE)/root/usr/bin/rsh
 	cp target/x86_64-unknown-none/release/examples/volumetest $(PAYLOAD_STAGE)/root/ubin/selftest
 	cp target/x86_64-unknown-none/release/examples/edit $(PAYLOAD_STAGE)/root/ubin/edit
+ifdef SERIX_TEST_IP
 	cp target/x86_64-unknown-none/release/examples/netcheck $(PAYLOAD_STAGE)/root/system/services/netcheck
+	cp "$(SERIX_TEST_CA)" $(PAYLOAD_STAGE)/root/etc/serix/test-ca.der
+endif
 	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/system/bin/core
 	set -e; for name in ls cat echo env wc true false sleep ticks sync; do \
 		ln $(PAYLOAD_STAGE)/root/system/bin/core $(PAYLOAD_STAGE)/root/ubin/$$name; \
