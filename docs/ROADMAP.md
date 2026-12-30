@@ -23,10 +23,11 @@ and clears temporary files on startup. See the [filesystem hierarchy](FHS.md).
 Fresh transactional data images are the supported crash-safe write profile.
 The qualification results and commands appear below.
 
-Work on the application runtime and Ethernet can proceed in parallel. Choose the reference
-laptop and a small list of daily applications early. Investigate browser memory, graphics
-and IPC requirements before fixing those interfaces. Prioritize native applications and
-source ports. Evaluate Linux binary compatibility against specific applications in milestone 8.
+The reference laptop is a Galaxy Book5 with a Core Ultra 5 225U and 16 GB RAM.
+Identify its wireless controller and choose a small list of daily applications.
+Investigate browser memory, graphics and IPC requirements before fixing those interfaces.
+Prioritize native applications and source ports. Evaluate Linux binary compatibility
+against specific applications in milestone 8.
 
 ## 1. Trust the disk
 
@@ -240,25 +241,25 @@ and children must receive only the rights granted to them.
 
 See the [M5 implementation and test plan](M5.md).
 
-Bring up Ethernet first. Implement packet I/O, sockets, DHCP, DNS, TCP/UDP, clock sync,
-TLS, SSH and Git. Add Wi-Fi for the reference laptop. Define login, user identities,
-private homes, network capabilities, credential storage and signed update verification.
-Connect signed updates to the rollback path from milestone 2.
+**13 of 14 checks passed in the QEMU profile on 2026-12-30.** The profile uses a
+small loose-object HTTPS repository, restricted account sessions and manual UEFI
+fallback on a disposable disk. Physical laptop Wi-Fi remains open. The M5 test
+record describes the limits of each check and the outstanding hardware work.
 
 - [x] **5.1** Send and receive an Ethernet frame on a test network (QEMU VirtIO).
-- [ ] **5.2** Grant socket access to one process and verify denial for another.
-- [ ] **5.3** Exchange UDP datagrams and obtain a DHCP lease.
-- [ ] **5.4** Resolve a hostname and handle a DNS timeout.
-- [ ] **5.5** Transfer a file over TCP and detect a dropped connection.
-- [ ] **5.6** Synchronize the clock and check the resulting time against the source.
-- [ ] **5.7** Complete a TLS handshake and reject an invalid certificate.
-- [ ] **5.8** Connect over SSH and reject a changed host key.
-- [ ] **5.9** Log in as two users and verify private home access in both directions.
-- [ ] **5.10** Store a credential and verify the other user cannot retrieve it.
-- [ ] **5.11** Clone with Git over HTTPS or SSH and retry after disconnecting.
+- [x] **5.2** Grant socket access to one process and verify denial for another.
+- [x] **5.3** Exchange UDP datagrams and obtain a DHCP lease.
+- [x] **5.4** Resolve a hostname and handle a DNS timeout.
+- [x] **5.5** Transfer a file over TCP and detect a dropped connection.
+- [x] **5.6** Synchronize the clock and check the resulting time against the source.
+- [x] **5.7** Complete a TLS handshake and reject an invalid certificate.
+- [x] **5.8** Connect over SSH and reject a changed host key.
+- [x] **5.9** Log in as two users and verify private home access in both directions.
+- [x] **5.10** Store a credential and verify the other user cannot retrieve it.
+- [x] **5.11** Clone with Git over HTTPS or SSH and retry after disconnecting.
 - [ ] **5.12** Join Wi-Fi on the reference laptop and reconnect after a link loss.
-- [ ] **5.13** Reject a modified signed update before installation.
-- [ ] **5.14** Install a valid signed update and exercise the phase 2 rollback path.
+- [x] **5.13** Reject a modified signed update before installation.
+- [x] **5.14** Install a valid signed update and exercise the phase 2 rollback path.
 
 **Pass when** two unprivileged users can log in, clone over HTTPS or SSH and keep their
 private files and credentials separate. Reject a tampered update, install a valid update
