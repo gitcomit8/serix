@@ -245,7 +245,7 @@ TLS, SSH and Git. Add Wi-Fi for the reference laptop. Define login, user identit
 private homes, network capabilities, credential storage and signed update verification.
 Connect signed updates to the rollback path from milestone 2.
 
-- [ ] **5.1** Send and receive an Ethernet frame on a test network.
+- [x] **5.1** Send and receive an Ethernet frame on a test network (QEMU VirtIO).
 - [ ] **5.2** Grant socket access to one process and verify denial for another.
 - [ ] **5.3** Exchange UDP datagrams and obtain a DHCP lease.
 - [ ] **5.4** Resolve a hostname and handle a DNS timeout.

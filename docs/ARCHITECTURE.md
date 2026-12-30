@@ -19,7 +19,7 @@ flowchart TB
         S[Scheduler and memory manager]
         IPC[IPC router]
         V[VFS and ext4 proxy]
-        D[VirtIO block, PCI, APIC, console]
+        D[VirtIO block and Ethernet, PCI, APIC, console]
     end
     Init --> ABI
     Shell --> ABI
@@ -82,6 +82,16 @@ The scheduler uses `CURRENT_TASKS` and a run queue per logical CPU, with a confi
 The `SYSCALL` entry switches onto the task's kernel stack and dispatches native Serix numbers. Protected calls supply a capability slot and generation, and the dispatcher resolves rights and object identity before invoking an operation. A numeric port ID or file descriptor alone is insufficient to authorize a userspace operation. Open and duplicate return positive opaque tokens; stale generations are rejected. Init receives narrowly assigned service authority and delegates two executable directories to rsh. Ordinary children receive root lookup and standard streams. Development spawn requests can explicitly map three streams and up to 16 additional descriptors with independent attenuated capability records and shared open-file offsets. Filesystem access is additionally mediated by LES policy; unmatched snapshot rules currently default to allow. The policy model and audit infrastructure are experimental rather than production security guarantees.
 
 See [kernel API](KERNEL_API.md) and [userland ABI](USERLAND.md) for arguments and rights. The Linux syscall ABI, POSIX compatibility layer, dynamic linker, `fork`, `execve`, signals and threading are future work.
+
+## Ethernet on dev
+
+The first modern VirtIO network device (PCI 1af4:1041) uses a polled Ring 0 driver.
+PCI discovery maps common, notification and MAC registers before allocator handoff.
+After SLUB initialization, RX and TX each use an eight-entry split queue with one
+outstanding DMA page. Each page stays allocated for the boot. The driver negotiates
+modern framing and a device MAC without offloads. It strips the 12-byte VirtIO header
+on receive. Only the test build sends a boot probe. No socket syscall or IP stack
+is exposed. See the [M5 test record](M5.md).
 
 ## Storage and persistence
 
