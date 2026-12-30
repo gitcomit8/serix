@@ -21,6 +21,22 @@ pub extern "C" fn _start() -> ! {
 	core::arch::naked_asm!("mov rdi, rsp","lea rsp, [rip + {} + 131072]","call {}",sym WORK,sym main);
 }
 
+fn check_ssh() {
+	let file = Handle::result(serix_open(ROOT_CAP, "/etc/serix/host.pub")).unwrap();
+	let mut pin = [0; 32];
+	assert_eq!(read(file.cap(), &mut pin), 32);
+	file.close();
+	let mut rx = [0; 16384];
+	let mut tx = [0; 16384];
+	for expected in [Ok(()), Err(netclient::ssh::Error::HostKey)] {
+		let mut stream = netclient::Stream::connect(CAP, HOST, 24532).unwrap();
+		let result =
+			netclient::ssh::authenticate(&mut stream, "fixture", &pin, None, &mut rx, &mut tx);
+		assert_eq!(result, expected);
+	}
+	println!("[netcheck] SSH passed");
+}
+
 fn check_tls() {
 	let mut ca = [0; 1024];
 	let file = Handle::result(serix_open(ROOT_CAP, "/etc/serix/test-ca.der")).unwrap();
@@ -158,5 +174,6 @@ extern "C" fn main(rsp: usize) -> ! {
 	assert!(serix_clock_ticks() >= start + 8);
 	println!("[netcheck] wall {}", wall);
 	check_tls();
+	check_ssh();
 	exit(0)
 }

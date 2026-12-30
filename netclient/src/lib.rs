@@ -1,4 +1,5 @@
 #![no_std]
+pub mod ssh;
 
 use embedded_io::{ErrorKind, ErrorType, Read, Write};
 use embedded_tls::{blocking::*, pki::CertVerifier};

@@ -99,6 +99,11 @@ $(ISO_ROOT)/boot/limine-bios.sys $(ISO_ROOT)/boot/limine-bios-cd.bin $(ISO_ROOT)
 $(ISO_ROOT)/limine.conf: limine.conf | $(ISO_ROOT)/boot
 	cp ./limine.conf $@
 
+CLIENT_FLAGS = --cfg getrandom_backend=\"rdrand\" --cfg aes_backend=\"soft\" \
+	--cfg sha2_backend=\"soft\" --cfg curve25519_dalek_backend=\"serial\" \
+	--cfg chacha20_force_soft --cfg poly1305_backend=\"soft\" \
+	--cfg aes_force_soft --cfg polyval_force_soft --cfg sha2_force_soft
+
 init:
 	RUSTFLAGS="-C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
@@ -109,7 +114,7 @@ init:
 	    --target x86_64-unknown-none
 
 ifdef SERIX_TEST_IP
-	RUSTFLAGS="--cfg aes_force_soft --cfg polyval_force_soft --cfg sha2_force_soft -C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
+	RUSTFLAGS="$(CLIENT_FLAGS) -C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
 	    -p netclient --example netcheck --release --target x86_64-unknown-none
 endif
@@ -219,8 +224,9 @@ payload: ext4d policyd init rsh
 	cp target/x86_64-unknown-none/release/examples/volumetest $(PAYLOAD_STAGE)/root/ubin/selftest
 	cp target/x86_64-unknown-none/release/examples/edit $(PAYLOAD_STAGE)/root/ubin/edit
 ifdef SERIX_TEST_IP
-	cp target/x86_64-unknown-none/release/examples/netcheck $(PAYLOAD_STAGE)/root/system/services/netcheck
+	strip -o $(PAYLOAD_STAGE)/root/system/services/netcheck target/x86_64-unknown-none/release/examples/netcheck
 	cp "$(SERIX_TEST_CA)" $(PAYLOAD_STAGE)/root/etc/serix/test-ca.der
+	cp "$(SERIX_TEST_SSH)" $(PAYLOAD_STAGE)/root/etc/serix/host.pub
 endif
 	cp target/x86_64-unknown-none/release/examples/coreutils $(PAYLOAD_STAGE)/root/system/bin/core
 	set -e; for name in ls cat echo env wc true false sleep ticks sync; do \

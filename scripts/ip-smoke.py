@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Build a disposable IP test image and run it. Peers bind only to loopback."""
 import argparse
+import io
+import paramiko
+import threading
 import ssl
 import os
 import socket
@@ -77,7 +80,44 @@ def serve_tls(listener, contexts):
                     raise
 
 
-def run(args, cpu, ctx):
+def ssh_key(path=None):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization as ser
+
+    key = Ed25519PrivateKey.generate()
+    if path:
+        path.write_bytes(key.public_key().public_bytes_raw())
+    pem = key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.OpenSSH, ser.NoEncryption())
+    return paramiko.Ed25519Key.from_private_key(io.StringIO(pem.decode()))
+
+
+class Fixture(paramiko.ServerInterface):
+    requested = False
+
+    def check_auth_none(self, username):
+        self.requested = True
+        return paramiko.AUTH_SUCCESSFUL if username == "fixture" else paramiko.AUTH_FAILED
+
+
+def serve_ssh(listener, pinned):
+    for i, key in enumerate((pinned, ssh_key())):
+        conn, _ = listener.accept()
+        with conn, paramiko.Transport(conn) as transport:
+            server = Fixture()
+            transport.add_server_key(key)
+            try:
+                transport.start_server(server=server, event=threading.Event())
+            except (EOFError, paramiko.SSHException):
+                if i == 0:
+                    raise
+            end = time.monotonic() + 8
+            while transport.is_active() and time.monotonic() < end:
+                time.sleep(.02)
+            if server.requested != (i == 0):
+                raise RuntimeError("unexpected SSH authentication request")
+
+
+def run(args, cpu, ctx, pinned):
     with tempfile.TemporaryDirectory() as tmp, socket.socket(type=socket.SOCK_DGRAM) as udp, socket.socket() as tcp:
         log = Path(tmp) / "serial"
         log.touch()
@@ -110,7 +150,7 @@ def run(args, cpu, ctx):
                         stamp = re.search(r"\[netcheck\] wall (\d+)", text)
                         if not stamp or not 0 <= int(stamp[1]) - sample < 1000:
                             raise RuntimeError("wall time outside tolerance")
-                        print(f"PASS {cpu} CPU socket access, DHCP, UDP, DNS, TCP, SNTP and TLS", flush=True)
+                        print(f"PASS {cpu} CPU socket access, DHCP, UDP, DNS, TCP, SNTP, TLS and SSH", flush=True)
                         return
                     break
                 try:
@@ -127,6 +167,7 @@ def run(args, cpu, ctx):
                     reply[24:32] = data[40:]
                     udp.sendto(reply, peer)
                     serve_tls(tcp, ctx)
+                    serve_ssh(tcp, pinned)
                     continue
                 if data[12:] in (b"\x05serix\x04test\0\0\1\0\1", b"\x06silent\x04test\0\0\1\0\1"):
                     name = data[13:13 + data[12]].decode()
@@ -161,9 +202,11 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         ctx = certificates(root)
+        pinned = ssh_key(root / "host.pub")
         args.iso = str(root / "test.iso")
         subprocess.run(["make", "iso", "ISO=" + args.iso, "ISO_ROOT=" + str(root / "stage")],
-                       env=dict(os.environ, SERIX_TEST_IP="1", SERIX_TEST_CA=str(root / "ca.der")),
+                       env=dict(os.environ, SERIX_TEST_IP="1", SERIX_TEST_CA=str(root / "ca.der"),
+                                SERIX_TEST_SSH=str(root / "host.pub")),
                        check=True)
         for cpu in (1, 4):
-            run(args, cpu, ctx)
+            run(args, cpu, ctx, pinned)
