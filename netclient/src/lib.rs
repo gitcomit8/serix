@@ -1,5 +1,6 @@
 #![no_std]
 pub mod ssh;
+pub mod git;
 pub mod vault;
 
 use embedded_io::{ErrorKind, ErrorType, Read, Write};

@@ -12,3 +12,5 @@ sunset = { version = "0.6", default-features = false }
 aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 zeroize = { version = "1", default-features = false }
 subtle = { version = "2", default-features = false }
+miniz_oxide = { version = "0.8", default-features = false }
+sha1 = { version = "0.10", default-features = false, features = ["force-soft"] }

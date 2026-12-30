@@ -16,7 +16,7 @@ DATA = Path("data.img")
 
 
 @contextmanager
-def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboard=False, uefi=False, snapshot=True, cpu_model="max"):
+def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboard=False, uefi=False, snapshot=True, cpu_model="max", network=False):
     log = work / "serial"
     log.write_text("")
     monitor = work / "monitor"
@@ -24,6 +24,8 @@ def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboa
            "-m", "4G", "-smp", str(cpus), "-boot", "d", "-cdrom", str(iso),
            "-device", "intel-iommu", "-no-reboot", "-display", "none",
            "-serial", f"file:{log}", "-monitor", f"unix:{monitor},server,nowait"]
+    if network:
+        cmd += ["-netdev", "user,id=n", "-device", "virtio-net-pci,disable-legacy=on,netdev=n"]
     if power_cycle:
         cmd.remove("-no-reboot")
     if usb_keyboard:
@@ -73,7 +75,7 @@ def monitor_reply(mon):
 
 
 def keyboard(mon, line):
-    special = {".": "dot", "_": "shift-minus", " ": "spc", "/": "slash", "-": "minus", "\n": "ret",
+    special = {":": "shift-semicolon", ".": "dot", "_": "shift-minus", " ": "spc", "/": "slash", "-": "minus", "\n": "ret",
                "$": "shift-4", "?": "shift-slash", "|": "shift-backslash", ">": "shift-dot",
                "<": "shift-comma", "&": "shift-7", ";": "semicolon"}
     for char in line + "\n":

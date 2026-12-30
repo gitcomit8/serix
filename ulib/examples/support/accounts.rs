@@ -71,12 +71,23 @@ fn session(name: &str, key: &[u8; 32]) {
 	let [reader, writer] = ends.map(|n| Handle::result(n as isize).unwrap());
 	assert_eq!(write(writer.cap(), key), 32);
 	writer.close();
-	let files = [
+	let trust = Handle::result(serix_open(ROOT_CAP, "/etc/serix/ca.der")).ok();
+	let mut files = [
 		InheritFile::new(home.0.cap(), 8, HOME),
 		InheritFile::new(ROOT_CAP, 9, net::NETWORK),
 		InheritFile::new(reader.cap(), 10, 1),
+		InheritFile::new(reader.cap(), 11, 1),
 	];
-	let pid = spawn_at_with_files(ROOT_CAP, path, &[path, name], &[], [None; 3], &files);
+	let n = if let Some(file) = trust {
+		files[3] = InheritFile::new(file.cap(), 11, 1);
+		4
+	} else {
+		3
+	};
+	let pid = spawn_at_with_files(ROOT_CAP, path, &[path, name], &[], [None; 3], &files[..n]);
+	if let Some(file) = trust {
+		file.close();
+	}
 	home.0.close();
 	reader.close();
 	if pid <= 0 || serix_wait(pid) != (pid, 0) {
@@ -85,6 +96,18 @@ fn session(name: &str, key: &[u8; 32]) {
 }
 
 pub fn supervise(has_data: bool) -> ! {
+	/* A configured trusted LAN time source is optional for offline sessions. */
+	if let Some(peer) =
+		option_env!("SERIX_TIME_PEER").and_then(|s| s.parse::<core::net::SocketAddrV4>().ok())
+	{
+		let start = serix_clock_ticks();
+		while net::serix_ipv4(ROOT_CAP) == net::AGAIN && serix_clock_ticks() - start < 3500 {
+			serix_sleep_ticks(1);
+		}
+		if let Ok(ms) = net::sntp(ROOT_CAP, peer.ip().octets(), peer.port(), 1500) {
+			serix_set_wall_ms(ROOT_CAP, ms);
+		}
+	}
 	let mut records = [0; 48 * 16 + 1];
 	let mut n = 0;
 	if has_data

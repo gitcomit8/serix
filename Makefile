@@ -236,6 +236,9 @@ payload: ext4d policyd init rsh
 ifdef SERIX_ACCOUNTS
 	strip -o $(PAYLOAD_STAGE)/root/system/services/session target/x86_64-unknown-none/release/examples/session
 	cp "$(SERIX_ACCOUNTS)" $(PAYLOAD_STAGE)/root/etc/serix/accounts
+ifdef SERIX_ACCOUNT_CA
+	cp "$(SERIX_ACCOUNT_CA)" $(PAYLOAD_STAGE)/root/etc/serix/ca.der
+endif
 endif
 ifdef SERIX_TEST_IP
 	strip -o $(PAYLOAD_STAGE)/root/system/services/netcheck target/x86_64-unknown-none/release/examples/netcheck

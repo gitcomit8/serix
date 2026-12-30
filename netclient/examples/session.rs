@@ -10,7 +10,44 @@ static ALLOCATOR: heap::BumpAllocator = heap::BumpAllocator;
 fn panic(_: &core::panic::PanicInfo) -> ! {
 	exit(1)
 }
-entry!(main);
+/* File and TLS scratch buffers share a private stack in the application image. */
+#[repr(align(16))]
+struct Workspace([u8; 262144]);
+static mut WORK: Workspace = Workspace([0; 262144]);
+#[unsafe(naked)]
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+	core::arch::naked_asm!("mov rdi, rsp","lea rsp, [rip + {} + 262144]","call {}",sym WORK,sym main);
+}
+
+fn clone_repo(home: DirHandle, command: &str, ca: &[u8]) {
+	let mut args = command.split_whitespace();
+	let (Some(peer), Some(hostname), Some(path), Some(dest), None) = (
+		args.next(),
+		args.next(),
+		args.next(),
+		args.next(),
+		args.next(),
+	) else {
+		println!("clone IP-port hostname path destination");
+		return;
+	};
+	let Ok(peer) = peer.parse::<core::net::SocketAddrV4>() else {
+		return;
+	};
+	let remote = netclient::git::Remote {
+		cap: slot(9),
+		ip: peer.ip().octets(),
+		port: peer.port(),
+		hostname,
+		path,
+		ca,
+	};
+	match remote.clone_into(home, dest) {
+		Ok(()) => println!("Clone complete"),
+		Err(e) => println!("Clone failed {:?}", e),
+	}
+}
 
 fn slot(slot: usize) -> CapabilityRef {
 	CapabilityRef {
@@ -64,6 +101,12 @@ extern "C" fn main(rsp: usize) -> ! {
 	assert_eq!(read(slot(10), &mut key), 32);
 	serix_close(slot(10));
 	let home = DirHandle(Handle::result(((1u64 << 32) | 8) as isize).unwrap());
+	let mut ca = [0; 2048];
+	let n = read(slot(11), &mut ca);
+	let trust = ca.get(..n).unwrap_or_default();
+	if !trust.is_empty() {
+		serix_close(slot(11));
+	}
 	println!("Logged in as {}", name);
 	loop {
 		print!("home> ");
@@ -87,6 +130,7 @@ extern "C" fn main(rsp: usize) -> ! {
 					}
 				);
 			}
+			"clone" => clone_repo(home, rest, trust),
 			"whoami" => println!("{}", name),
 			"put" => {
 				let Some((file, text)) = rest.split_once(' ') else {
@@ -114,7 +158,7 @@ extern "C" fn main(rsp: usize) -> ! {
 					println!("Denied");
 				}
 			}
-			_ => println!("whoami put cat store verify logout"),
+			_ => println!("whoami put cat store verify clone logout"),
 		}
 	}
 }
