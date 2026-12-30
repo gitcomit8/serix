@@ -926,7 +926,7 @@ extern "C" fn syscall_dispatcher(
 				if !matches!(
 					path.as_str(),
 					"/system/services/ext4d" | "/system/services/policyd" | "/usr/bin/rsh"
-						| "/system/services/netcheck"
+						| "/system/services/netcheck" | "/system/services/session"
 				) {
 					return deny(ERRNO_EPERM);
 				}
@@ -1040,6 +1040,11 @@ extern "C" fn syscall_dispatcher(
 				| Rights::LOOKUP
 				| Rights::CREATE_OUTPUT
 				| Rights::NETWORK | Rights::SET_TIME;
+			let allowed = if bootstrap && path == "/system/services/session" {
+				allowed | Rights::METADATA
+			} else {
+				allowed
+			};
 			let mut mappings = [[0u64; 3]; 16];
 			if files_len != 0 {
 				let bytes = unsafe {
@@ -1252,7 +1257,7 @@ extern "C" fn syscall_dispatcher(
 				}
 				vfs::FileType::Directory => {
 					let rights = Rights::READ | Rights::LOOKUP | Rights::SEEK;
-					if child.is_read_only() { rights } else if admin { rights | Rights::CREATE_OUTPUT | Rights::METADATA } else { rights | Rights::CREATE_OUTPUT }
+					if child.is_read_only() { rights } else if admin || authority.contains(Rights::METADATA) { rights | Rights::CREATE_OUTPUT | Rights::METADATA } else { rights | Rights::CREATE_OUTPUT }
 				},
 				_ if nr == SYS_OPENDIR || path.ends_with('/') => return ERRNO_ENOTDIR,
 				_ => Rights::READ | Rights::WRITE | Rights::SEEK,

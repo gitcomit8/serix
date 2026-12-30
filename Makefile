@@ -104,15 +104,25 @@ CLIENT_FLAGS = --cfg getrandom_backend=\"rdrand\" --cfg aes_backend=\"soft\" \
 	--cfg chacha20_force_soft --cfg poly1305_backend=\"soft\" \
 	--cfg aes_force_soft --cfg polyval_force_soft --cfg sha2_force_soft
 
+ifdef SERIX_ACCOUNTS
+ACCOUNT_FEATURES = --features accounts
+ACCOUNT_FLAGS = --cfg sha2_force_soft
+endif
+
 init:
-	RUSTFLAGS="-C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
+	RUSTFLAGS="$(ACCOUNT_FLAGS) -C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
-	    -p ulib \
+	    -p ulib $(ACCOUNT_FEATURES) \
 	    --example init --example rsh --example coreutils --example volumetest \
 	    --example portability --example edit \
 	    --release \
 	    --target x86_64-unknown-none
 
+ifdef SERIX_ACCOUNTS
+	RUSTFLAGS="$(CLIENT_FLAGS) -C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
+	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
+	    -p netclient --example session --release --target x86_64-unknown-none
+endif
 ifdef SERIX_TEST_IP
 	RUSTFLAGS="$(CLIENT_FLAGS) -C relocation-model=static -C link-arg=-Tuser.ld -C link-arg=-no-pie" \
 	  cargo build -Zbuild-std=core,alloc,compiler_builtins -Zbuild-std-features=compiler-builtins-mem \
@@ -223,6 +233,10 @@ payload: ext4d policyd init rsh
 	cp "$(RSH_BIN)" $(PAYLOAD_STAGE)/root/usr/bin/rsh
 	cp target/x86_64-unknown-none/release/examples/volumetest $(PAYLOAD_STAGE)/root/ubin/selftest
 	cp target/x86_64-unknown-none/release/examples/edit $(PAYLOAD_STAGE)/root/ubin/edit
+ifdef SERIX_ACCOUNTS
+	strip -o $(PAYLOAD_STAGE)/root/system/services/session target/x86_64-unknown-none/release/examples/session
+	cp "$(SERIX_ACCOUNTS)" $(PAYLOAD_STAGE)/root/etc/serix/accounts
+endif
 ifdef SERIX_TEST_IP
 	strip -o $(PAYLOAD_STAGE)/root/system/services/netcheck target/x86_64-unknown-none/release/examples/netcheck
 	cp "$(SERIX_TEST_CA)" $(PAYLOAD_STAGE)/root/etc/serix/test-ca.der

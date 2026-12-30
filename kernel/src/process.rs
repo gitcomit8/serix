@@ -767,6 +767,14 @@ pub fn spawn_inode(
 			tcb.name = "init";
 			rights =
 				rights | Rights::NETWORK | Rights::SET_TIME | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL | Rights::PIPE | Rights::SIGNAL;
+		} else if path == "/system/services/session" {
+			/* Session slot 3 must never confer global lookup, even transiently. */
+			let home = files.iter().find(|f| f.slot == 8).ok_or("missing session home")?;
+			if !home.rights.contains(Rights::LOOKUP)
+				|| home.file.inode.metadata() != vfs::FileType::Directory {
+				return Err("invalid session home");
+			}
+			node = home.file.inode.clone();
 		} else if path == "/usr/bin/rsh" {
 			rights = rights | Rights::WAIT | Rights::POWER | Rights::PIPE | Rights::SIGNAL;
 		} else if path == "/system/services/ext4d" {

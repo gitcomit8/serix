@@ -2,6 +2,9 @@
 #![no_main]
 
 extern crate alloc;
+#[cfg(feature = "accounts")]
+#[path = "support/accounts.rs"]
+mod accounts;
 use alloc::format;
 use ulib::*;
 
@@ -231,7 +234,8 @@ extern "C" fn main(rsp: usize) -> ! {
 	}
 	let mut restarts = 0;
 	let mut policy = start_policy(&mut restarts, option_env!("SERIX_TEST_POLICY_EXIT").is_some());
-	if !has_data || !data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0) {
+	let mounted = has_data && data.is_some_and(|path| serix_mount(ROOT_CAP, path, "/mnt", 0) == 0);
+	if !mounted {
 		println!("[init] no data disk, continuing");
 	} else {
 		let home_ready = !provision || provision_home();
@@ -305,6 +309,8 @@ extern "C" fn main(rsp: usize) -> ! {
 		}
 		println!("[init] network checks passed");
 	}
+	#[cfg(feature = "accounts")]
+	accounts::supervise(mounted);
 	/* Prefer the native executable directory while supporting older live payloads. */
 	let bin = opendir(ROOT_CAP, "/ubin")
 		.or_else(|error| if error == -3 { opendir(ROOT_CAP, "/bin") } else { Err(error) })
