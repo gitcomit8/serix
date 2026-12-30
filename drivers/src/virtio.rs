@@ -267,7 +267,7 @@ impl VirtioBlock {
 	where
 		F: FnMut(u64, u64) -> *mut u8,
 	{
-		if dev.vendor_id != 0x1AF4 || dev.device_id < 0x1040 {
+		if dev.vendor_id != 0x1AF4 || dev.device_id != 0x1042 {
 			return None;
 		}
 
