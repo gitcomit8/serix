@@ -15,6 +15,8 @@ pub mod fd;
 mod gdt;
 mod kshell;
 mod net;
+#[cfg(feature = "offline-update")]
+mod update;
 mod power;
 pub mod les_bridge;
 pub mod pipe;
@@ -110,6 +112,9 @@ fn ascii_footer() -> &'static str {
 pub extern "C" fn _start() -> ! {
 	hal::init_serial();
 	serial_println!("Serix Kernel v{} Starting...", VERSION);
+	if let Some(label) = option_env!("SERIX_BUILD_LABEL") {
+		serial_println!("[boot] image {}", label);
+	}
 
 	/* Initialize Global Descriptor Table */
 	gdt::init(0);

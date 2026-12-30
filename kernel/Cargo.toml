@@ -23,3 +23,7 @@ loader = { path = "../loader" }
 keyboard = { path = "../keyboard" }
 fs = { path = "../fs", features = ["kernel"] }
 smoltcp = { version = "0.12", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-udp", "socket-tcp", "socket-dhcpv4", "socket-dns"] }
+ed25519-dalek = { version = "3", default-features = false, optional = true }
+
+[features]
+offline-update = ["dep:ed25519-dalek"]

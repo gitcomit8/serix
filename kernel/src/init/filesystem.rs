@@ -77,19 +77,23 @@ impl fs::BlockDev for LiveImage {
 
 /* live_image - Borrow the resident module. The allocator uses only USABLE frames. */
 fn live_image() -> Option<LiveImage> {
+	resident_module(b"/boot/payload.img").map(LiveImage)
+}
+
+fn resident_module(suffix: &[u8]) -> Option<&'static [u8]> {
 	let file = LIVE_MODULE
 		.get_response()?
 		.modules()
 		.iter()
 		.copied()
-		.find(|file| file.path().to_bytes().ends_with(b"/boot/payload.img"))?;
+		.find(|file| file.path().to_bytes().ends_with(suffix))?;
 	let len = usize::try_from(file.size()).ok()?;
 	if len == 0 || len > isize::MAX as usize || len % 512 != 0 || file.addr().is_null() {
 		return None;
 	}
-	Some(LiveImage(unsafe {
+	Some(unsafe {
 		core::slice::from_raw_parts(file.addr(), len)
-	}))
+	})
 }
 
 /*
@@ -124,6 +128,13 @@ pub(super) fn expose_block_devices() -> Vec<(String, String, bool)> {
 	for index in 0..nvme_count {
 		let dev: Arc<dyn fs::BlockDev> = Arc::new(fs::NvmeBlockDev::new(index));
 		physical.push((fs::nvme_name(index), dev));
+	}
+	#[cfg(feature = "offline-update")]
+	if let Some(package) = resident_module(b"/boot/update.bin") {
+		match crate::update::install(package, &physical[..virtio_count]) {
+			Ok(version) => serial_println!("[update] verified and installed version {}", version),
+			Err(reason) => serial_println!("[update] rejected {}", reason),
+		}
 	}
 	let live = live_image().map(|image| {
 		let dev: Arc<dyn fs::BlockDev> = Arc::new(image);
