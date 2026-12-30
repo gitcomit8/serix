@@ -74,6 +74,7 @@ struct Stack {
 	iface: Interface,
 	sockets: SocketSet<'static>,
 	dhcp: SocketHandle,
+	dns: Option<Ipv4Address>,
 	entries: Vec<Entry>,
 	next: u64,
 }
@@ -89,6 +90,7 @@ impl Stack {
 			iface,
 			sockets,
 			dhcp,
+			dns: None,
 			entries: Vec::new(),
 			next: 1,
 		}
@@ -100,7 +102,9 @@ impl Stack {
 		if let Some(event) = self.sockets.get_mut::<dhcpv4::Socket>(self.dhcp).poll() {
 			self.iface.routes_mut().remove_default_ipv4_route();
 			self.iface.update_ip_addrs(|ips| ips.clear());
+			self.dns = None;
 			if let dhcpv4::Event::Configured(c) = event {
+				self.dns = c.dns_servers.first().copied();
 				self.iface.update_ip_addrs(|ips| {
 					let _ = ips.push(c.address.into());
 				});
@@ -125,6 +129,9 @@ impl Stack {
 		arg: u64,
 		data: &mut [u8],
 	) -> Result<i64, i64> {
+		if op == 6 {
+			return self.dns.map(|ip| u32::from(ip) as i64).ok_or(AGAIN);
+		}
 		if op == 0 {
 			return self
 				.iface

@@ -24,18 +24,27 @@ def run(args, cpu):
         try:
             end = time.monotonic() + 75
             seen = False
+            names = []
             while time.monotonic() < end and proc.poll() is None:
                 text = log.read_text(errors="replace")
                 if "panic" in text.lower() or "[netcheck] failure" in text:
                     break
                 if "rsh>" in text:
-                    if seen and "[init] network checks passed" in text and "[netcheck] denied" in text:
-                        print(f"PASS {cpu} CPU socket access, DHCP and UDP", flush=True)
+                    if seen and names == ["serix", "silent", "silent", "serix"] and "[init] network checks passed" in text and "[netcheck] denied" in text:
+                        print(f"PASS {cpu} CPU socket access, DHCP, UDP and DNS", flush=True)
                         return
                     break
                 try:
                     data, peer = udp.recvfrom(2048)
                 except TimeoutError:
+                    continue
+                if data[12:] in (b"\x05serix\x04test\0\0\1\0\1", b"\x06silent\x04test\0\0\1\0\1"):
+                    name = data[13:13 + data[12]].decode()
+                    names.append(name)
+                    if name == "serix":
+                        reply = data[:2] + bytes.fromhex("8180 0001 0001 0000 0000") + data[12:]
+                        reply += bytes.fromhex("c00c 0001 0001 0000003c 0004 0a000202")
+                        udp.sendto(reply, peer)
                     continue
                 if data != b"Serix UDP":
                     raise RuntimeError("incorrect UDP data")

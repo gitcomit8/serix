@@ -56,5 +56,15 @@ extern "C" fn main(rsp: usize) -> ! {
 	assert_eq!(&buf[..9], b"UDP reply");
 	assert_eq!(serix_socket_close(CAP, id), 0);
 	println!("[netcheck] UDP passed");
+	assert_eq!(serix_nameserver(CAP), 0x0a000203);
+	for name in ["serix.test", "silent.test", "serix.test"] {
+		let ip = resolve_at(CAP, HOST, 24531, name, 400);
+		if name == "silent.test" {
+			assert_eq!(ip, Err(-110));
+		} else {
+			assert_eq!(ip, Ok(HOST));
+		}
+	}
+	println!("[netcheck] DNS passed");
 	exit(0)
 }

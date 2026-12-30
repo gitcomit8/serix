@@ -6,7 +6,7 @@ The API is experimental and versioned with the kernel. Build programs against th
 
 ## Register convention
 
-`SYSCALL`: `RAX` number, `RDI`, `RSI`, `RDX`, `R10`, `R8` arguments 1–5. `RCX` and `R11` clobbered. Return value in `RAX` as signed negative error or nonnegative success. There are 48 defined numbers in the current development ABI. The kernel dispatcher does not accept a sixth argument; spawn and mount use fixed-size request blocks.
+`SYSCALL`: `RAX` number, `RDI`, `RSI`, `RDX`, `R10`, `R8` arguments 1–5. `RCX` and `R11` clobbered. Return value in `RAX` as signed negative error or nonnegative success. There are 49 defined numbers in the current development ABI. The kernel dispatcher does not accept a sixth argument; spawn and mount use fixed-size request blocks.
 
 Except for numbers 0–3, 7, 8 and 42, arguments 1 and 2 are the capability slot and generation. They identify authority in the calling task's C-space. An opaque file/directory token is `(generation << 32) | slot`, with the sign bit reserved for errors. `ulib::Handle` and `DirHandle` decode tokens and expose `cap()` for later calls. Standard streams occupy slots 0, 1 and 2 at generation 1. Slot 3 is task-specific; ordinary children hold root lookup, while service roles have different grants. Never invent generations for opened handles.
 
@@ -144,6 +144,7 @@ The low word selects the operation. The last argument encodes a peer as
 | 3 | Set remote endpoint |
 | 4 | Send bytes from user buffer |
 | 5 | Receive into user buffer |
+| 6 | First DHCP nameserver address or -11 |
 
 The stack polls on calls, with one ingress frame per call. Retry -11 under a
 deadline. There are eight sockets system-wide. A missing NIC or PM timer returns -19.
