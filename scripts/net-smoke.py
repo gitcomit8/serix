@@ -82,6 +82,9 @@ def run(args, cpus, mode, directory):
                     result = "Some(())" if mode == "echo" else "None"
                     valid = ("virtio-net:" not in text if mode == "absent" else
                              f"virtio-net: exchange {result}" in text)
+                    inventory = ("No PCI network controllers detected" if mode == "absent"
+                                 else "class=0200 id=1af4:1041 sub=")
+                    valid = valid and inventory in text
                     count = int(mixed)
                     disks = f"VFS: {count} block device(s) detected ({count} VirtIO, 0 NVMe)"
                     if valid and "panic" not in text.lower() and disks in text:

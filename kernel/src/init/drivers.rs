@@ -8,11 +8,19 @@
  * - VirtIO queue setup and interrupt registration
  */
 
+use alloc::string::String;
+use core::fmt::Write;
 use drivers::pci;
 use drivers::virtio::VirtioBlock;
 use hal::serial_println;
 use x86_64::VirtAddr;
 use x86_64::structures::paging::Size4KiB;
+
+static NETWORK: spin::Once<String> = spin::Once::new();
+
+pub(super) fn network_inventory() -> &'static str {
+	NETWORK.get().map(String::as_str).unwrap_or("")
+}
 
 /*
  * driver_init - Initialize hardware drivers
@@ -34,7 +42,26 @@ pub unsafe fn driver_init(
 	let devices = pci::enumerate_pci();
 	serial_println!("PCI BUS SCANNED: {} devices found", devices.len());
 	graphics::kprintln!("PCI: {} devices found", devices.len());
+	let mut network = String::new();
 	for dev in &devices {
+		/* Report the exact PCI function, including OEM subsystem IDs. Class 02:80
+		 * alone does not identify the radio or its required firmware. */
+		if matches!(dev.class_code, 0x02 | 0x0d) && dev.read_u8(0x0e) & 0x7f == 0 {
+			let _ = writeln!(
+				network,
+				"{:02x}:{:02x}.{} class={:02x}{:02x} id={:04x}:{:04x} sub={:04x}:{:04x} rev={:02x}",
+				dev.bus,
+				dev.device,
+				dev.function,
+				dev.class_code,
+				dev.subclass,
+				dev.vendor_id,
+				dev.device_id,
+				dev.read_u16(0x2c),
+				dev.read_u16(0x2e),
+				dev.read_u8(0x08)
+			);
+		}
 		let class = dev.class();
 		if matches!(class, pci::DeviceClass::Nvme | pci::DeviceClass::Xhci) {
 			let bar0 = dev.bar_info(0);
@@ -50,6 +77,12 @@ pub unsafe fn driver_init(
 			);
 		}
 	}
+
+	if network.is_empty() {
+		network.push_str("No PCI network controllers detected\n");
+	}
+	serial_println!("[net] PCI inventory\n{}", network);
+	NETWORK.call_once(|| network);
 
 	/* MMIO mapper closure — maps physical bars to virtual addresses */
 	let mut mmio_mapper = |phys: u64, size: u64| -> *mut u8 {

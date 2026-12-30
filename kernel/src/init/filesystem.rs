@@ -43,6 +43,8 @@ pub fn init_filesystem() {
 	serix
 		.insert("cap-audit", Arc::new(crate::procfs::make_audit_file()))
 		.unwrap();
+	let network = super::drivers::network_inventory();
+	serix.insert("network", Arc::new(vfs::RamFile::new_with_data(network.as_bytes()))).unwrap();
 	proc.insert("serix", serix).unwrap();
 	vfs::mount_with_flags("/proc", proc, true);
 	crate::ramfs::mount();
