@@ -238,6 +238,8 @@ and children must receive only the rights granted to them.
 
 ## 5. Get online and isolate users
 
+See the [M5 implementation and test plan](M5.md).
+
 Bring up Ethernet first. Implement packet I/O, sockets, DHCP, DNS, TCP/UDP, clock sync,
 TLS, SSH and Git. Add Wi-Fi for the reference laptop. Define login, user identities,
 private homes, network capabilities, credential storage and signed update verification.
