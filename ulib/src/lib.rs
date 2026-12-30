@@ -1270,3 +1270,12 @@ pub fn open_output(parent: DirHandle, name: &str, append: bool) -> Result<Handle
 	let result = unsafe { syscall5(SYS_OPEN_OUTPUT, cap.slot, cap.generation as usize, name.as_ptr() as usize, name.len(), append as usize) as isize };
 	Handle::result(result)
 }
+
+/* UTC milliseconds since the Unix epoch, or -11 before synchronization. */
+pub fn serix_wall_ms() -> i64 {
+	unsafe { syscall0(45) as i64 }
+}
+
+pub fn serix_set_wall_ms(cap: CapabilityRef, ms: u64) -> i64 {
+	unsafe { syscall3(46, cap.slot, cap.generation as usize, ms as usize) as i64 }
+}

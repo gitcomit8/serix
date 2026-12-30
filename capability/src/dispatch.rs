@@ -94,6 +94,8 @@ pub const SYS_CLONE: u64 = 38;
 pub const SYS_FD_FLAGS: u64 = 41;
 pub const SYS_THREAD_WORD: u64 = 42;
 pub const SYS_FOREGROUND: u64 = 43;
+pub const SYS_WALL_MS: u64 = 45;
+pub const SYS_SET_WALL_MS: u64 = 46;
 pub const SYS_SOCKET: u64 = 44;
 
 /* ------------------------------------------------------------------ */
@@ -120,11 +122,12 @@ pub const fn authorization_for(nr: u64) -> SyscallAuthorization {
 	use crate::Rights;
 	match nr {
 		SYS_EXIT | SYS_YIELD | SYS_GETPID | SYS_GETPPID | SYS_CLOCK_TICKS | SYS_SLEEP_TICKS
-		| SYS_THREAD_WORD => SyscallAuthorization::Unprotected,
+		| SYS_THREAD_WORD | SYS_WALL_MS => SyscallAuthorization::Unprotected,
 		SYS_SPAWN | SYS_EXEC | SYS_FORK | SYS_CLONE => SyscallAuthorization::Capability {
 			rights: Rights::SPAWN,
 		},
 		SYS_SIGNAL | SYS_FOREGROUND => SyscallAuthorization::Capability { rights: Rights::SIGNAL },
+		SYS_SET_WALL_MS => SyscallAuthorization::Capability { rights: Rights::SET_TIME },
 		SYS_SOCKET => SyscallAuthorization::Capability { rights: Rights::NETWORK },
 		SYS_WAIT => SyscallAuthorization::Capability {
 			rights: Rights::WAIT,
@@ -279,6 +282,7 @@ mod tests {
 			(41, Rights(0)),
 			(43, Rights::SIGNAL),
 			(44, Rights::NETWORK),
+			(46, Rights::SET_TIME),
 			(90, Rights::MMAP),
 			(91, Rights::MUNMAP),
 			(92, Rights::READ),
@@ -290,7 +294,7 @@ mod tests {
 		for nr in 0..=100 {
 			let descriptor = authorization_for(nr);
 			let Some(&(_, rights)) = expected.iter().find(|&&(n, _)| n == nr) else {
-				assert_eq!(descriptor, if nr < 4 || matches!(nr, 7 | 8 | 42) { Unprotected } else { Unknown });
+				assert_eq!(descriptor, if nr < 4 || matches!(nr, 7 | 8 | 42 | 45) { Unprotected } else { Unknown });
 				continue;
 			};
 			let inode = CapabilityType::Inode { ptr: 42 };

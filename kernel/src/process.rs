@@ -757,7 +757,7 @@ pub fn spawn_inode(
 		if init {
 			tcb.name = "init";
 			rights =
-				rights | Rights::NETWORK | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL | Rights::PIPE | Rights::SIGNAL;
+				rights | Rights::NETWORK | Rights::SET_TIME | Rights::PLATFORM_ADMIN | Rights::WAIT | Rights::SPAWN | Rights::CONTROL | Rights::PIPE | Rights::SIGNAL;
 		} else if path == "/usr/bin/rsh" {
 			rights = rights | Rights::WAIT | Rights::POWER | Rights::PIPE | Rights::SIGNAL;
 		} else if path == "/system/services/ext4d" {

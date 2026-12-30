@@ -295,7 +295,8 @@ extern "C" fn main(rsp: usize) -> ! {
 	}
 	if option_env!("SERIX_TEST_IP").is_some() {
 		let path = "/system/services/netcheck";
-		let grant = [InheritFile::new(ROOT_CAP, 8, net::NETWORK)];
+		let grant = [InheritFile::new(ROOT_CAP, 8, net::NETWORK),
+			InheritFile::new(ROOT_CAP, 9, 1 << 23)];
 		for mode in ["deny", "allow"] {
 			let files = if mode == "deny" { &grant[..0] } else { &grant[..] };
 			let pid = spawn_at_with_files(ROOT_CAP, path, &[path, mode], &[], [None; 3], files);

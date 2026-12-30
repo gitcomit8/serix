@@ -94,5 +94,19 @@ extern "C" fn main(rsp: usize) -> ! {
 	transfer(true);
 	transfer(false);
 	println!("[netcheck] TCP passed");
+	assert!(serix_set_wall_ms(CAP, 1) < 0);
+	assert_eq!(serix_wall_ms(), -11);
+	let sample = sntp(CAP, HOST, 24531, 1000).unwrap();
+	let clock = CapabilityRef {
+		slot: 9,
+		generation: 1,
+	};
+	let start = serix_clock_ticks();
+	assert_eq!(serix_set_wall_ms(clock, sample), 0);
+	serix_sleep_ticks(8);
+	let wall = serix_wall_ms();
+	assert!(wall > sample as i64 && wall - (sample as i64) < 1000);
+	assert!(serix_clock_ticks() >= start + 8);
+	println!("[netcheck] wall {}", wall);
 	exit(0)
 }

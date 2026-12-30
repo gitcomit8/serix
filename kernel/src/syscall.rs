@@ -544,6 +544,10 @@ extern "C" fn syscall_dispatcher(
 		}
 	}
 	match nr {
+		SYS_WALL_MS => hal::acpi_time::wall_ms().unwrap_or((-11i64) as u64),
+		SYS_SET_WALL_MS => {
+			if hal::acpi_time::set_wall_ms(arg3) { 0 } else { ERRNO_EINVAL }
+		}
 		SYS_SOCKET => crate::net::call(arg3, arg4, arg5),
 		SYS_READ => {
 			let len = arg4 as usize;
@@ -1035,7 +1039,7 @@ extern "C" fn syscall_dispatcher(
 				| Rights::DUP
 				| Rights::LOOKUP
 				| Rights::CREATE_OUTPUT
-				| Rights::NETWORK;
+				| Rights::NETWORK | Rights::SET_TIME;
 			let mut mappings = [[0u64; 3]; 16];
 			if files_len != 0 {
 				let bytes = unsafe {
@@ -1073,9 +1077,10 @@ extern "C" fn syscall_dispatcher(
 						tid,
 						reference,
 						SyscallAuthorization::Capability {
-							/* Init may attenuate only its network bit without granting
+							/* Init may attenuate network or clock rights without granting
 							 * duplication of the platform administration handle. */
-							rights: if bootstrap && requested == Rights::NETWORK {
+							rights: if bootstrap && (requested == Rights::NETWORK
+								|| requested == Rights::SET_TIME) {
 								requested
 							} else {
 								requested | Rights::DUP

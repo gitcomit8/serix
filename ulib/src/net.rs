@@ -158,3 +158,49 @@ pub fn serix_tcp(cap: CapabilityRef) -> i64 {
 pub fn serix_shutdown(cap: CapabilityRef, id: i64) -> i64 {
 	call(cap, 8, id, 0, 0)
 }
+
+/* SNTP bootstrap for trusted networks. Check the origin cookie and server state.
+ * Interpret seconds in the NTP era spanning Unix years 1970 through 2106. */
+pub fn sntp(cap: CapabilityRef, server: [u8; 4], port: u16, timeout: u64) -> Result<u64, i64> {
+	let id = serix_udp(cap);
+	if id < 0 {
+		return Err(id);
+	}
+	let result = (|| {
+		let status = serix_connect(cap, id, server, port);
+		if status < 0 {
+			return Err(status);
+		}
+		let mut req = [0; 48];
+		req[0] = 0x23;
+		let start = super::serix_clock_ticks();
+		req[40..].copy_from_slice(&(start.rotate_left(32) ^ id as u64).to_be_bytes());
+		let sent = serix_send(cap, id, &req);
+		if sent < 0 {
+			return Err(sent);
+		}
+		let mut reply = [0; 48];
+		while super::serix_clock_ticks().wrapping_sub(start) < timeout {
+			let n = serix_recv(cap, id, &mut reply);
+			if n < 0 && n != AGAIN {
+				return Err(n);
+			}
+			if n == 48
+				&& reply[0] >> 6 != 3
+				&& reply[0] & 63 == 0x24
+				&& (1..=15).contains(&reply[1])
+				&& reply[24..32] == req[40..]
+				&& reply[40..] != [0; 8]
+			{
+				let seconds = u32::from_be_bytes(reply[40..44].try_into().unwrap());
+				let fraction = u32::from_be_bytes(reply[44..].try_into().unwrap());
+				return Ok(seconds.wrapping_sub(2_208_988_800) as u64 * 1000
+					+ ((fraction as u64 * 1000) >> 32));
+			}
+			super::serix_sleep_ticks(1);
+		}
+		Err(-110)
+	})();
+	serix_socket_close(cap, id);
+	result
+}

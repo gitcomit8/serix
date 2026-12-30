@@ -210,6 +210,7 @@ impl Rights {
 	pub const PIPE: Self = Self(1 << 19);
 	pub const CREATE_OUTPUT: Self = Self(1 << 20);
 	pub const SIGNAL: Self = Self(1 << 21);
+	pub const SET_TIME: Self = Self(1 << 23);
 	pub const NETWORK: Self = Self(1 << 22);
 
 	/* Check if this rights set contains all bits in `other` */

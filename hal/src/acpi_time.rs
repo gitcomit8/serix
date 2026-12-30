@@ -91,3 +91,20 @@ pub fn milliseconds() -> Option<u64> {
 	let ticks = ELAPSED.load(core::sync::atomic::Ordering::Relaxed);
 	Some((ticks as u128 * 1000 / 3_579_545) as u64)
 }
+
+static UNIX_OFFSET: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/* The monotonic counter is never stepped. Zero offset denotes an unset clock. */
+pub fn set_wall_ms(unix_ms: u64) -> bool {
+	let Some(now) = milliseconds() else { return false };
+	if unix_ms <= now || unix_ms > 253_402_300_799_999 {
+		return false;
+	}
+	UNIX_OFFSET.store(unix_ms - now, core::sync::atomic::Ordering::Release);
+	true
+}
+
+pub fn wall_ms() -> Option<u64> {
+	let base = UNIX_OFFSET.load(core::sync::atomic::Ordering::Acquire);
+	(base != 0).then_some(base + milliseconds()?)
+}

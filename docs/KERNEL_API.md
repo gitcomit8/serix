@@ -6,9 +6,9 @@ The API is experimental and versioned with the kernel. Build programs against th
 
 ## Register convention
 
-`SYSCALL`: `RAX` number, `RDI`, `RSI`, `RDX`, `R10`, `R8` arguments 1–5. `RCX` and `R11` clobbered. Return value in `RAX` as signed negative error or nonnegative success. There are 49 defined numbers in the current development ABI. The kernel dispatcher does not accept a sixth argument; spawn and mount use fixed-size request blocks.
+`SYSCALL`: `RAX` number, `RDI`, `RSI`, `RDX`, `R10`, `R8` arguments 1–5. `RCX` and `R11` clobbered. Return value in `RAX` as signed negative error or nonnegative success. There are 51 defined numbers in the current development ABI. The kernel dispatcher does not accept a sixth argument; spawn and mount use fixed-size request blocks.
 
-Except for numbers 0–3, 7, 8 and 42, arguments 1 and 2 are the capability slot and generation. They identify authority in the calling task's C-space. An opaque file/directory token is `(generation << 32) | slot`, with the sign bit reserved for errors. `ulib::Handle` and `DirHandle` decode tokens and expose `cap()` for later calls. Standard streams occupy slots 0, 1 and 2 at generation 1. Slot 3 is task-specific; ordinary children hold root lookup, while service roles have different grants. Never invent generations for opened handles.
+Except for numbers 0–3, 7, 8, 42 and 45, arguments 1 and 2 are the capability slot and generation. They identify authority in the calling task's C-space. An opaque file/directory token is `(generation << 32) | slot`, with the sign bit reserved for errors. `ulib::Handle` and `DirHandle` decode tokens and expose `cap()` for later calls. Standard streams occupy slots 0, 1 and 2 at generation 1. Slot 3 is task-specific; ordinary children hold root lookup, while service roles have different grants. Never invent generations for opened handles.
 
 The dispatcher first classifies the call, validates capability membership, generation, expiry, revocation, object identity and requested rights, and then dispatches. Unsupported numbers return -38. Negative errors follow the current constants in code, including `EBADF=-9`, `EPERM=-2`, `ENOENT=-3`, `ECHILD=-10`, `EFAULT=-14`, and `EINVAL=-22`. Some errno values differ from Linux and some internal codes alias; callers should rely on this ABI and wrapper behavior.
 
@@ -60,6 +60,8 @@ For protected calls the arguments listed below follow the two capability words. 
 | 42 | THREAD_WORD | — | 0 to read, 1 plus new value to swap. Returns the previous raw word. |
 | 43 | FOREGROUND | SIGNAL | pointer to direct child PIDs and count (0–16). Zero releases the console. |
 | 44 | SOCKET | NETWORK | command, task-local socket ID and endpoint or buffer. See below. |
+| 45 | WALL_MS | — | Unix milliseconds, -11 before clock synchronization. |
+| 46 | SET_WALL_MS | SET_TIME | Unix milliseconds. Init can explicitly delegate bit 23. |
 | 90 | MMAP | MMAP | flags, file offset, length; address (experimental) |
 | 91 | MUNMAP | MUNMAP | address in VMA; 0 (experimental) |
 | 92 | FILE_READ | READ | path pointer, length, output buffer (4096 bytes); policy file bytes |

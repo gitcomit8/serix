@@ -2,6 +2,7 @@
 """Run with SERIX_TEST_IP=1 make iso. Peers bind only to loopback."""
 import argparse
 import socket
+import re
 import subprocess
 import tempfile
 import time
@@ -39,6 +40,7 @@ def run(args, cpu):
         proc = subprocess.Popen(cmd)
         try:
             end = time.monotonic() + 75
+            sample = 0
             seen = False
             names = []
             while time.monotonic() < end and proc.poll() is None:
@@ -47,12 +49,25 @@ def run(args, cpu):
                     break
                 if "rsh>" in text:
                     if seen and names == ["serix", "silent", "silent", "serix"] and "[init] network checks passed" in text and "[netcheck] denied" in text:
-                        print(f"PASS {cpu} CPU socket access, DHCP, UDP, DNS and TCP", flush=True)
+                        stamp = re.search(r"\[netcheck\] wall (\d+)", text)
+                        if not stamp or not 0 <= int(stamp[1]) - sample < 1000:
+                            raise RuntimeError("wall time outside tolerance")
+                        print(f"PASS {cpu} CPU socket access, DHCP, UDP, DNS, TCP and SNTP", flush=True)
                         return
                     break
                 try:
                     data, peer = udp.recvfrom(2048)
                 except TimeoutError:
+                    continue
+                if len(data) == 48 and data[0] == 0x23:
+                    sample = time.time_ns() // 1000000
+                    stamp = ((sample << 32) // 1000 + (2208988800 << 32)) % (1 << 64)
+                    reply = bytearray(48)
+                    reply[:2] = b"\x24\x02"
+                    reply[40:] = stamp.to_bytes(8, "big")
+                    udp.sendto(reply, peer)
+                    reply[24:32] = data[40:]
+                    udp.sendto(reply, peer)
                     continue
                 if data[12:] in (b"\x05serix\x04test\0\0\1\0\1", b"\x06silent\x04test\0\0\1\0\1"):
                     name = data[13:13 + data[12]].decode()
