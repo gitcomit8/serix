@@ -12,6 +12,7 @@ pub struct Config {
 	length: u32,
 	stride: u32,
 	mac: *mut u8,
+	status: Option<*const u16>,
 }
 
 struct Queue {
@@ -25,6 +26,7 @@ struct Queue {
 
 pub struct Ethernet {
 	pub mac: [u8; 6],
+	status: Option<*const u16>,
 	rx: Queue,
 	tx: Queue,
 }
@@ -47,6 +49,7 @@ impl Config {
 			let mut common = None;
 			let mut notify = None;
 			let mut mac = None;
+			let mut status = None;
 			let mut pos = dev.find_capability(9)?;
 			for _ in 0..48 {
 				if !(0x40..=0xfc).contains(&pos) || pos % 4 != 0 {
@@ -71,7 +74,13 @@ impl Config {
 							2 if (2..=65536).contains(&len) => {
 								notify = Some((map(addr, len as u64), len, dev.read_u32(pos + 16)))
 							}
-							4 if len >= 6 => mac = Some(map(addr, 6)),
+							4 if len >= 6 => {
+								let base = map(addr, len.min(8) as u64);
+								mac = Some(base);
+								if len >= 8 && addr % 2 == 0 {
+									status = Some(base.wrapping_add(6).cast_const().cast());
+								}
+							}
 							_ => return None,
 						}
 					}
@@ -85,6 +94,7 @@ impl Config {
 						length,
 						stride,
 						mac: mac?,
+						status,
 					};
 					dev.enable_polled_dma();
 					return Some(cfg);
@@ -106,9 +116,16 @@ impl Config {
 			write_volatile(status, STATUS_ACKNOWLEDGE);
 			let driver = STATUS_ACKNOWLEDGE | STATUS_DRIVER;
 			write_volatile(status, driver);
-			for (word, bits) in [(0, MAC), (1, 1)] {
+			let mut carrier = None;
+			for (word, mut bits) in [(0, MAC), (1, 1)] {
 				write_volatile(&raw mut (*c).device_feature_select, word);
-				if read_volatile(&raw const (*c).device_feature) & bits != bits {
+				let offered = read_volatile(&raw const (*c).device_feature);
+				/* VIRTIO_NET_F_STATUS is optional. */
+				if word == 0 && offered & (1 << 16) != 0 && self.status.is_some() {
+					carrier = self.status;
+					bits |= 1 << 16;
+				}
+				if offered & bits != bits {
 					return None;
 				}
 				write_volatile(&raw mut (*c).driver_feature_select, word);
@@ -120,6 +137,7 @@ impl Config {
 			}
 			let mac = core::array::from_fn(|i| read_volatile(self.mac.add(i)));
 			let mut nic = Ethernet {
+				status: carrier,
 				mac,
 				rx: self.queue(0, hhdm)?,
 				tx: self.queue(1, hhdm)?,
@@ -224,6 +242,12 @@ impl Queue {
 }
 
 impl Ethernet {
+	/* Devices without negotiated status are always considered connected. */
+	pub fn link_up(&self) -> bool {
+		self.status
+			.is_none_or(|p| unsafe { read_volatile(p) & 1 != 0 })
+	}
+
 	/* Poll before reserving the sole TX page for a protocol response. */
 	pub fn can_send(&mut self) -> bool {
 		self.tx.pending.is_none() || self.tx.complete().is_some()

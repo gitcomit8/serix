@@ -152,3 +152,6 @@ The low word selects the operation. The last argument encodes a peer as
 
 The stack polls on calls, with one ingress frame per call. Retry -11 under a
 deadline. There are eight sockets system-wide. A missing NIC or PM timer returns -19.
+When VirtIO reports carrier loss, the next call returns -100 and invalidates all
+socket IDs. After the carrier returns, poll operation 0 for a new DHCP lease and
+open fresh sockets. Devices without status negotiation cannot signal link loss.

@@ -130,6 +130,16 @@ extern "C" fn main(rsp: usize) -> ! {
 		println!("[netcheck] denied");
 		exit(0)
 	}
+	let inventory = Handle::result(serix_open(ROOT_CAP, "/proc/serix/network")).unwrap();
+	let mut info = [0; 256];
+	let count = read(inventory.cap(), &mut info);
+	assert!(count > 0);
+	assert!(
+		info[..count as usize]
+			.windows(12)
+			.any(|w| w == b"id=1af4:1041")
+	);
+	inventory.close();
 	let old = serix_udp(CAP);
 	assert!(old > 0);
 	assert_eq!(serix_socket_close(CAP, old), 0);
@@ -175,5 +185,26 @@ extern "C" fn main(rsp: usize) -> ! {
 	println!("[netcheck] wall {}", wall);
 	check_tls();
 	check_ssh();
+	let stale = serix_udp(CAP);
+	assert!(stale > 0);
+	println!("[netcheck] disconnect");
+	assert_eq!(retry(|| if serix_ipv4(CAP) == -100 { 0 } else { AGAIN }), 0);
+	println!("[netcheck] reconnect");
+	assert_eq!(
+		retry(|| match serix_ipv4(CAP) {
+			-100 => AGAIN,
+			n => n,
+		}),
+		0x0a00020f
+	);
+	let id = serix_udp(CAP);
+	assert!(id > stale);
+	assert_eq!(serix_socket_close(CAP, stale), -9);
+	assert_eq!(serix_connect(CAP, id, HOST, 24531), 0);
+	assert_eq!(serix_send(CAP, id, b"Serix UDP"), 9);
+	buf.fill(0);
+	assert_eq!(retry(|| serix_recv(CAP, id, &mut buf)), 9);
+	assert_eq!(&buf[..9], b"UDP reply");
+	assert_eq!(serix_socket_close(CAP, id), 0);
 	exit(0)
 }

@@ -132,25 +132,30 @@ def run(args, cpu, ctx, pinned):
         cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max,family=25",
                "-m", "4G", "-smp", str(cpu), "-display", "none", "-no-reboot",
                "-serial", f"file:{log}", "-cdrom", args.iso, "-netdev", "user,id=n",
-               "-device", "virtio-net-pci,disable-legacy=on,netdev=n"]
+               "-monitor", "stdio", "-device", "virtio-net-pci,id=nic,disable-legacy=on,netdev=n"]
         if args.ovmf:
             cmd += ["-drive", f"if=pflash,format=raw,readonly=on,file={args.ovmf}"]
-        proc = subprocess.Popen(cmd)
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
         try:
             end = time.monotonic() + 75
             sample = 0
-            seen = False
+            seen = 0
+            changes = [("disconnect", "off"), ("reconnect", "on")]
             names = []
             while time.monotonic() < end and proc.poll() is None:
                 text = log.read_text(errors="replace")
                 if "recovery kshell" in text or "panic" in text.lower() or "[netcheck] failure" in text:
                     break
+                if changes and f"[netcheck] {changes[0][0]}" in text:
+                    _, state = changes.pop(0)
+                    proc.stdin.write(f"set_link nic {state}\n".encode())
+                    proc.stdin.flush()
                 if "rsh>" in text:
-                    if seen and names == ["serix", "silent", "silent", "serix"] and "[init] network checks passed" in text and "[netcheck] denied" in text:
+                    if not changes and seen == 2 and names == ["serix", "silent", "silent", "serix"] and "[init] network checks passed" in text and "[netcheck] denied" in text:
                         stamp = re.search(r"\[netcheck\] wall (\d+)", text)
                         if not stamp or not 0 <= int(stamp[1]) - sample < 1000:
                             raise RuntimeError("wall time outside tolerance")
-                        print(f"PASS {cpu} CPU socket access, DHCP, UDP, DNS, TCP, SNTP, TLS and SSH", flush=True)
+                        print(f"PASS {cpu} CPU socket access, DHCP, UDP, DNS, TCP, SNTP, TLS, SSH and link recovery", flush=True)
                         return
                     break
                 try:
@@ -183,7 +188,7 @@ def run(args, cpu, ctx, pinned):
                 if data != b"Serix UDP":
                     raise RuntimeError("incorrect UDP data")
                 udp.sendto(b"UDP reply", peer)
-                seen = True
+                seen += 1
             raise RuntimeError(log.read_text(errors="replace")[-1500:])
         except Exception:
             time.sleep(.4)

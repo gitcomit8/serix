@@ -293,6 +293,14 @@ pub fn call(command: u64, id: u64, arg: u64) -> u64 {
 		let mut link = Link(&mut nic);
 		let now = Instant::from_millis(ms as i64);
 		let stack = stack.get_or_insert_with(|| Stack::new(&mut link, now));
+		/* Drop endpoints and restart DHCP without recycling socket IDs. */
+		if !link.0.link_up() {
+			while !stack.entries.is_empty() {
+				stack.remove(0);
+			}
+			stack.sockets.get_mut::<dhcpv4::Socket>(stack.dhcp).reset();
+			return Err(-100);
+		}
 		stack.poll(&mut link, now);
 		let result = stack.request(owner, op, id, arg, data);
 		stack.iface.poll_egress(now, &mut link, &mut stack.sockets);
