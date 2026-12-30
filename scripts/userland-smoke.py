@@ -16,11 +16,11 @@ DATA = Path("data.img")
 
 
 @contextmanager
-def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboard=False, uefi=False, snapshot=True):
+def guest(work, disks, cpus=4, iso="serix.iso", *, power_cycle=False, usb_keyboard=False, uefi=False, snapshot=True, cpu_model="max"):
     log = work / "serial"
     log.write_text("")
     monitor = work / "monitor"
-    cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max",
+    cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", cpu_model,
            "-m", "4G", "-smp", str(cpus), "-boot", "d", "-cdrom", str(iso),
            "-device", "intel-iommu", "-no-reboot", "-display", "none",
            "-serial", f"file:{log}", "-monitor", f"unix:{monitor},server,nowait"]

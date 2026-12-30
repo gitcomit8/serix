@@ -1,6 +1,9 @@
 #![no_std]
 #![no_main]
+use netclient::vault;
+use subtle::ConstantTimeEq;
 use ulib::*;
+use zeroize::{Zeroize, Zeroizing};
 #[global_allocator]
 static ALLOCATOR: heap::BumpAllocator = heap::BumpAllocator;
 #[panic_handler]
@@ -13,6 +16,42 @@ fn slot(slot: usize) -> CapabilityRef {
 	CapabilityRef {
 		slot,
 		generation: 1,
+	}
+}
+
+/* Consume a complete line without echo or allocation. */
+fn credential(key: &[u8; 32], home: DirHandle, user: &str, save: bool) -> bool {
+	print!("credential> ");
+	let mut value = Zeroizing::new([0; vault::LIMIT]);
+	let mut byte = [0];
+	let mut n = 0usize;
+	loop {
+		if read(STDIN_CAP, &mut byte) != 1 {
+			serix_yield();
+			continue;
+		}
+		match byte[0] {
+			b'\n' | b'\r' => break,
+			8 | 127 => n = n.saturating_sub(1),
+			c => {
+				if n < value.len() {
+					value[n] = c;
+				}
+				n = n.saturating_add(1);
+			}
+		}
+	}
+	byte.zeroize();
+	println!();
+	if n == 0 || n > value.len() {
+		return false;
+	}
+	if save {
+		vault::store(home, user, key, &value[..n]).is_ok()
+	} else {
+		vault::load(home, user, key).is_ok_and(|stored| {
+			n == stored[0] as usize && bool::from(value[..n].ct_eq(&stored[1..=n]))
+		})
 	}
 }
 
@@ -33,7 +72,21 @@ extern "C" fn main(rsp: usize) -> ! {
 		};
 		let (op, rest) = command.split_once(' ').unwrap_or((&command, ""));
 		match op {
-			"logout" => exit(0),
+			"logout" => {
+				key.zeroize();
+				exit(0)
+			}
+			"store" | "verify" => {
+				let ok = credential(&key, home, name, op == "store");
+				println!(
+					"{}",
+					if ok {
+						"Credential OK"
+					} else {
+						"Credential denied"
+					}
+				);
+			}
 			"whoami" => println!("{}", name),
 			"put" => {
 				let Some((file, text)) = rest.split_once(' ') else {
@@ -61,7 +114,7 @@ extern "C" fn main(rsp: usize) -> ! {
 					println!("Denied");
 				}
 			}
-			_ => println!("whoami put cat logout"),
+			_ => println!("whoami put cat store verify logout"),
 		}
 	}
 }

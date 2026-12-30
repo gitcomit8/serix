@@ -9,3 +9,6 @@ embedded-io = { version = "0.7", default-features = false }
 embedded-tls = { version = "0.19", default-features = false, features = ["rustpki"] }
 rdrand = { version = "0.8.3", default-features = false }
 sunset = { version = "0.6", default-features = false }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
+zeroize = { version = "1", default-features = false }
+subtle = { version = "2", default-features = false }
