@@ -32,6 +32,31 @@ fn retry(mut f: impl FnMut() -> i64) -> i64 {
 	}
 }
 
+/* Check each byte across arbitrary segment boundaries, including early EOF. */
+fn transfer(interrupt: bool) {
+	let id = serix_tcp(CAP);
+	assert!(id > 0);
+	assert_eq!(serix_connect(CAP, id, HOST, 24532), 0);
+	let request = if interrupt { b"cut" } else { b"get" };
+	assert_eq!(retry(|| serix_send(CAP, id, request)), 3);
+	let mut total = 0usize;
+	let mut buf = [0; 733];
+	loop {
+		let n = retry(|| serix_recv(CAP, id, &mut buf));
+		if n == 0 || n == -104 {
+			break;
+		}
+		assert!(n > 0);
+		for byte in &buf[..n as usize] {
+			assert_eq!(*byte, (total % 251) as u8);
+			total += 1;
+		}
+	}
+	assert_eq!(total, if interrupt { 2051 } else { 16384 });
+	assert_eq!(serix_shutdown(CAP, id), 0);
+	assert_eq!(serix_socket_close(CAP, id), 0);
+}
+
 extern "C" fn main(rsp: usize) -> ! {
 	unsafe { capture_args(rsp) };
 	assert!(serix_udp(ROOT_CAP) < 0);
@@ -66,5 +91,8 @@ extern "C" fn main(rsp: usize) -> ! {
 		}
 	}
 	println!("[netcheck] DNS passed");
+	transfer(true);
+	transfer(false);
+	println!("[netcheck] TCP passed");
 	exit(0)
 }

@@ -8,10 +8,26 @@ import time
 from pathlib import Path
 
 
+def transfer(listener, path, mode):
+    conn, _ = listener.accept()
+    with conn:
+        conn.settimeout(3)
+        if conn.recv(3, socket.MSG_WAITALL) != mode:
+            raise RuntimeError("wrong transfer request")
+        conn.sendall(path.read_bytes()[:2051 if mode == b"cut" else 16384])
+        conn.shutdown(socket.SHUT_WR)
+
+
 def run(args, cpu):
-    with tempfile.TemporaryDirectory() as tmp, socket.socket(type=socket.SOCK_DGRAM) as udp:
+    with tempfile.TemporaryDirectory() as tmp, socket.socket(type=socket.SOCK_DGRAM) as udp, socket.socket() as tcp:
         log = Path(tmp) / "serial"
         log.touch()
+        path = Path(tmp) / "fixture.bin"
+        path.write_bytes(bytes(i % 251 for i in range(16384)))
+        tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        tcp.bind(("127.0.0.1", 24532))
+        tcp.listen()
+        tcp.settimeout(8)
         udp.bind(("127.0.0.1", 24531))
         udp.settimeout(.1)
         cmd = ["qemu-system-x86_64", "-machine", "q35,accel=tcg", "-cpu", "max",
@@ -31,7 +47,7 @@ def run(args, cpu):
                     break
                 if "rsh>" in text:
                     if seen and names == ["serix", "silent", "silent", "serix"] and "[init] network checks passed" in text and "[netcheck] denied" in text:
-                        print(f"PASS {cpu} CPU socket access, DHCP, UDP and DNS", flush=True)
+                        print(f"PASS {cpu} CPU socket access, DHCP, UDP, DNS and TCP", flush=True)
                         return
                     break
                 try:
@@ -45,6 +61,9 @@ def run(args, cpu):
                         reply = data[:2] + bytes.fromhex("8180 0001 0001 0000 0000") + data[12:]
                         reply += bytes.fromhex("c00c 0001 0001 0000003c 0004 0a000202")
                         udp.sendto(reply, peer)
+                        if len(names) == 4:
+                            transfer(tcp, path, b"cut")
+                            transfer(tcp, path, b"get")
                     continue
                 if data != b"Serix UDP":
                     raise RuntimeError("incorrect UDP data")

@@ -149,3 +149,12 @@ pub fn resolve_at(
 	serix_socket_close(cap, id);
 	result
 }
+
+pub fn serix_tcp(cap: CapabilityRef) -> i64 {
+	call(cap, 7, 0, 0, 0)
+}
+
+/* Queue a FIN after buffered data. Keep polling until EOF before releasing the ID. */
+pub fn serix_shutdown(cap: CapabilityRef, id: i64) -> i64 {
+	call(cap, 8, id, 0, 0)
+}

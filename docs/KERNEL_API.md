@@ -145,6 +145,8 @@ The low word selects the operation. The last argument encodes a peer as
 | 4 | Send bytes from user buffer |
 | 5 | Receive into user buffer |
 | 6 | First DHCP nameserver address or -11 |
+| 7 | New TCP socket ID. Operation 3 starts connection, 4 and 5 support partial I/O. |
+| 8 | TCP half-close. Drain to EOF before releasing the socket. |
 
 The stack polls on calls, with one ingress frame per call. Retry -11 under a
 deadline. There are eight sockets system-wide. A missing NIC or PM timer returns -19.

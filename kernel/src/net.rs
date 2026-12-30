@@ -4,7 +4,7 @@ use drivers::virtio::net::Ethernet;
 use smoltcp::{
 	iface::{Config, Interface, SocketHandle, SocketSet},
 	phy::{Device, DeviceCapabilities, RxToken, TxToken},
-	socket::{dhcpv4, udp},
+	socket::{dhcpv4, tcp, udp},
 	time::Instant,
 	wire::{EthernetAddress, IpAddress, IpEndpoint, Ipv4Address},
 };
@@ -68,6 +68,8 @@ struct Entry {
 	id: u64,
 	handle: SocketHandle,
 	peer: Option<IpEndpoint>,
+	stream: bool,
+	local: u16,
 }
 
 struct Stack {
@@ -139,30 +141,36 @@ impl Stack {
 				.map(|a| u32::from(a) as i64)
 				.ok_or(AGAIN);
 		}
-		if op == 1 {
+		if matches!(op, 1 | 7) {
 			if self.entries.len() >= 8 || self.next > i64::MAX as u64 {
 				return Err(-24);
 			}
-			let buffer =
-				|| udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 2], vec![0; 3000]);
-			let mut socket = udp::Socket::new(buffer(), buffer());
-			let port = (49152..=65535)
-				.find(|port| {
-					!self
-						.entries
-						.iter()
-						.any(|e| self.sockets.get::<udp::Socket>(e.handle).endpoint().port == *port)
-				})
-				.ok_or(-24i64)?;
-			socket.bind(port).map_err(|_| INVALID)?;
-			let handle = self.sockets.add(socket);
 			let id = self.next;
 			self.next += 1;
+			let local = (0..=8)
+				.map(|n| 49152 + ((id + n) % 16384) as u16)
+				.find(|p| !self.entries.iter().any(|e| e.local == *p))
+				.ok_or(-24i64)?;
+			let stream = op == 7;
+			let handle = if stream {
+				let buffer = || tcp::SocketBuffer::new(vec![0; 4096]);
+				let mut socket = tcp::Socket::new(buffer(), buffer());
+				socket.set_timeout(Some(smoltcp::time::Duration::from_secs(15)));
+				self.sockets.add(socket)
+			} else {
+				let buffer =
+					|| udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 2], vec![0; 3000]);
+				let mut socket = udp::Socket::new(buffer(), buffer());
+				socket.bind(local).map_err(|_| INVALID)?;
+				self.sockets.add(socket)
+			};
 			self.entries.push(Entry {
 				owner,
 				id,
 				handle,
 				peer: None,
+				stream,
+				local,
 			});
 			return Ok(id as i64);
 		}
@@ -187,10 +195,42 @@ impl Stack {
 			{
 				return Err(INVALID);
 			}
-			e.peer = Some(IpEndpoint::new(IpAddress::Ipv4(ip), port));
+			let peer = IpEndpoint::new(IpAddress::Ipv4(ip), port);
+			if e.stream {
+				if e.peer.is_some() {
+					return Err(-106);
+				}
+				self.sockets
+					.get_mut::<tcp::Socket>(e.handle)
+					.connect(self.iface.context(), peer, e.local)
+					.map_err(|_| -101i64)?;
+			}
+			e.peer = Some(peer);
 			return Ok(0);
 		}
 		let peer = e.peer.ok_or(-107i64)?;
+		if e.stream {
+			let socket = self.sockets.get_mut::<tcp::Socket>(e.handle);
+			if socket.state() == tcp::State::SynSent {
+				return Err(AGAIN);
+			}
+			return match op {
+				4 if !socket.may_send() => Err(-32),
+				4 if !socket.can_send() => Err(AGAIN),
+				4 => socket.send_slice(data).map(|n| n as i64).map_err(|_| -32),
+				5 if socket.can_recv() => {
+					socket.recv_slice(data).map(|n| n as i64).map_err(|_| -104)
+				}
+				5 if socket.may_recv() => Err(AGAIN),
+				5 if socket.state() == tcp::State::Closed => Err(-104),
+				5 => Ok(0),
+				8 => {
+					socket.close();
+					Ok(0)
+				}
+				_ => Err(INVALID),
+			};
+		}
 		let socket = self.sockets.get_mut::<udp::Socket>(e.handle);
 		match op {
 			4 => {
