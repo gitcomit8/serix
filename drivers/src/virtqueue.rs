@@ -231,13 +231,13 @@ impl Virtqueue {
 	 */
 	pub fn pop_used(&mut self) -> Option<(u32, u32)> {
 		unsafe {
-			core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
 			let used_idx = read_volatile(&raw const (*self.used).idx);
 
 			if self.last_used_idx == used_idx {
 				return None;
 			}
 
+			core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
 			let ring_entry = (self.used as *mut u8).add(4) as *const VirtqUsedElem;
 			let elem = ring_entry.add((self.last_used_idx % self.queue_size) as usize);
 			let id = read_volatile(&raw const (*elem).id);
